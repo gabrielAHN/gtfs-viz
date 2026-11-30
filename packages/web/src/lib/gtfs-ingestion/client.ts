@@ -6,6 +6,7 @@ import { getExtensionRepository } from "@/lib/extensions"
 import { importGtfs } from "@gtfs-viz/duckdb-client"
 import type { SqlExecutor } from "@gtfs-viz/duckdb-client"
 import { fetchGTFSDataAvailability } from "./availability"
+import { isLikelyDuckDBMemoryError } from "./memory"
 
 export interface GTFSFile {
   name: string
@@ -498,11 +499,22 @@ export const prepareGTFSZipForWebImport = async (
   }
 }
 
-export const isLikelyDuckDBMemoryError = (error: unknown): boolean => {
-  const message = error instanceof Error ? error.message : String(error)
-  return /out of memory|memory access out of bounds|allocation failed|cannot enlarge memory|wasm memory|array buffer allocation|maximum call stack|worker.*terminated/i.test(
-    message,
+export { isLikelyDuckDBMemoryError }
+
+// The bytes of one GTFS file from an analysed zip, by its base name, read the way registerGTFSFiles
+// reads them.
+export async function readGTFSZipFile(
+  validation: ValidationResult,
+  fileName: string,
+): Promise<ArrayBuffer> {
+  const zip = validation.zipSource || validation.zip
+  if (!zip) throw new Error("ZIP file not available from validation")
+  if ("getFileBuffer" in zip) return await zip.getFileBuffer(fileName)
+  const entry = Object.values(zip.files).find(
+    (candidate) => !candidate.dir && zipEntryName(candidate.name) === fileName,
   )
+  if (!entry) throw new Error(`${fileName} is not in the ZIP file`)
+  return await entry.async("arraybuffer")
 }
 
 export async function validateGTFSZip(
