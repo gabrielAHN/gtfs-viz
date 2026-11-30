@@ -6,11 +6,14 @@ import { Button } from "@/components/ui/button"
 interface UploadFileProps {
   handleFileUpload: React.ChangeEventHandler<HTMLInputElement>
   handleValidatedFileUpload?: React.ChangeEventHandler<HTMLInputElement>
+  // The "Import with validation" button, which gets focus back when the report closes.
+  validateButtonRef?: React.Ref<HTMLButtonElement>
 }
 
 export default function UploadFile({
   handleFileUpload,
   handleValidatedFileUpload,
+  validateButtonRef,
 }: UploadFileProps) {
   const fileInputRef = React.useRef<HTMLInputElement | null>(null)
   const validatedInputRef = React.useRef<HTMLInputElement | null>(null)
@@ -40,6 +43,7 @@ export default function UploadFile({
             data-testid="validated-upload-input"
           />
           <Button
+            ref={validateButtonRef}
             variant={"outline"}
             className="w-[30vh]"
             onClick={() => validatedInputRef.current?.click()}

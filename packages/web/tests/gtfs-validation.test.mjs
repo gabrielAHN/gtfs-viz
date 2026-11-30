@@ -303,7 +303,9 @@ test("an error closes the connection and drops the files", async () => {
   })
   const outcome = await v.validateGTFSFeed(db, feed(), opts())
   assert.equal(outcome.status, "failed")
-  assert.equal(outcome.message, "Validation failed: Binder Error: no such column")
+  // The dialog's title already says "Validation failed".
+  assert.equal(outcome.message, "Binder Error: no such column")
+  assert.equal(outcome.detail, "Binder Error: no such column")
   assertCleanedUp(db)
 })
 
@@ -326,7 +328,7 @@ test("an out-of-memory error says to validate with gtfs-tools", async () => {
 })
 
 test("the size guard refuses a big stop_times.txt before registering anything", async () => {
-  assert.equal(v.VALIDATION_STOP_TIMES_LIMIT_BYTES, 40_000_000)
+  assert.equal(v.VALIDATION_STOP_TIMES_LIMIT_BYTES, 75_000_000)
   const db = fakeDb()
   const outcome = await v.validateGTFSFeed(
     db,
@@ -336,16 +338,41 @@ test("the size guard refuses a big stop_times.txt before registering anything", 
   assert.equal(outcome.status, "too-large")
   assert.equal(outcome.fileName, "stop_times.txt")
   assert.equal(outcome.sizeBytes, 155_350_633)
-  assert.equal(outcome.limitBytes, 40_000_000)
+  assert.equal(outcome.limitBytes, 75_000_000)
   assert.equal(
     outcome.message,
-    "stop_times.txt is 155.4 MB, over the 40 MB limit for validating in the browser. Validate this feed with gtfs-tools instead: gtfs-tools validate bart.zip",
+    "stop_times.txt is 155.4 MB, over the 75 MB limit for validating in the browser. Validate this feed with gtfs-tools instead: gtfs-tools validate bart.zip",
   )
   assert.deepEqual(db.log, [])
 
   // At the limit it runs.
   const atLimit = fakeDb()
-  const ok = await v.validateGTFSFeed(atLimit, feed({ "stop_times.txt": 40_000_000 }), opts())
+  const ok = await v.validateGTFSFeed(atLimit, feed({ "stop_times.txt": 75_000_000 }), opts())
+  assert.equal(ok.status, "complete")
+})
+
+test("the size guard also refuses a stop_times.txt that reads larger than the zip listed", async () => {
+  // A zip's directory can understate a file's size (or list 0); what counts is the bytes read.
+  const db = fakeDb()
+  const listed = feed({ "stop_times.txt": 10 })
+  const read = listed.read
+  listed.read = async (name) => (name === "stop_times.txt" ? new Uint8Array(17) : read(name))
+  const outcome = await v.validateGTFSFeed(db, listed, opts({ stopTimesLimitBytes: 16 }))
+  assert.equal(outcome.status, "too-large")
+  assert.equal(outcome.fileName, "stop_times.txt")
+  assert.equal(outcome.sizeBytes, 17)
+  assert.equal(outcome.limitBytes, 16)
+  assert.match(outcome.message, /^stop_times\.txt is 0 MB, over the 0 MB limit/)
+  // Never registered, and what was registered before it is dropped.
+  assert.ok(!db.log.includes(`register ${PREFIX}/stop_times.txt`))
+  assert.ok(!db.log.some((line) => line.startsWith("SELECT step")))
+  assertCleanedUp(db)
+
+  // Bytes at the limit run.
+  const atLimit = fakeDb()
+  const exact = feed({ "stop_times.txt": 10 })
+  exact.read = async (name) => (name === "stop_times.txt" ? new Uint8Array(16) : read(name))
+  const ok = await v.validateGTFSFeed(atLimit, exact, opts({ stopTimesLimitBytes: 16 }))
   assert.equal(ok.status, "complete")
 })
 
@@ -442,6 +469,32 @@ test("the notices CSV quotes quotes, commas and newlines (RFC 4180)", async () =
   assert.equal(
     raw,
     'code,severity,filename,csv_row_number,notice\r\nc,INFO,"a,b.txt",1,"x\ny""z"\r\n',
+  )
+  // A bare line break, with no quote or comma beside it, is quoted too.
+  const lines = v.renderNoticesCsv(
+    [{ severity: "INFO", code: "c", totalNotices: 2 }],
+    [
+      { code: "c", severity: "INFO", filename: "a.txt", csvRowNumber: 1, notice: "a\nb" },
+      { code: "c", severity: "INFO", filename: "a.txt", csvRowNumber: 2, notice: "a\rb" },
+    ],
+  )
+  assert.equal(
+    lines,
+    'code,severity,filename,csv_row_number,notice\r\nc,INFO,a.txt,1,"a\nb"\r\nc,INFO,a.txt,2,"a\rb"\r\n',
+  )
+})
+
+test("counts add up each severity's notices", () => {
+  // Distinct totals per severity, so a mix-up between two of them shows.
+  assert.deepEqual(
+    v.countNotices([
+      { severity: "ERROR", code: "a", totalNotices: 2 },
+      { severity: "WARNING", code: "b", totalNotices: 3 },
+      { severity: "INFO", code: "c", totalNotices: 5 },
+      { severity: "WARNING", code: "d", totalNotices: 7 },
+      { severity: "INFO", code: "e", totalNotices: 11 },
+    ]),
+    { errors: 2, warnings: 10, infos: 16 },
   )
 })
 

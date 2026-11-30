@@ -108,6 +108,9 @@ export default function FileImporter() {
   const [isValidating, setIsValidating] = useState(false)
   const [validationAnnouncement, setValidationAnnouncement] = useState("")
   const validationControllerRef = useRef<AbortController | null>(null)
+  // The validation still running in the database, which may be a cancelled one finishing its query.
+  const runningValidationRef = useRef<Promise<unknown> | null>(null)
+  const validateButtonRef = useRef<HTMLButtonElement | null>(null)
   const wipeOnLandingRef = useRef(false)
   useEffect(() => {
     if (!duckDB?.initialized || duckDB.isCliLaunch || LoadingState || wipeOnLandingRef.current)
@@ -385,7 +388,16 @@ export default function FileImporter() {
       })
       if (controller.signal.aborted) return
 
-      const outcome = await validateGTFSFeed(
+      // A cancelled run stops only once its current query (a statement, or a whole PRAGMA) ends, and
+      // the database runs one query at a time: say so rather than seem stuck behind it.
+      const previous = runningValidationRef.current
+      if (previous) {
+        setUploadMessage("Stopping the previous validation…")
+        await previous.catch(() => undefined)
+        if (controller.signal.aborted) return
+      }
+
+      const run = validateGTFSFeed(
         db,
         {
           label: file.name,
@@ -410,6 +422,10 @@ export default function FileImporter() {
           },
         },
       )
+      runningValidationRef.current = run
+      const outcome = await run.finally(() => {
+        if (runningValidationRef.current === run) runningValidationRef.current = null
+      })
       if (controller.signal.aborted || outcome.status === "cancelled") return
 
       if (outcome.status !== "complete") logger.warn("Validation did not complete:", outcome)
@@ -1134,6 +1150,7 @@ export default function FileImporter() {
           <UploadFile
             handleFileUpload={handleFileUpload}
             handleValidatedFileUpload={duckDB?.isCliLaunch ? undefined : handleValidatedFileUpload}
+            validateButtonRef={validateButtonRef}
           />
           <ExampleDatasets handleExampleFileUpload={handleExampleFileUpload} />
         </>
@@ -1166,6 +1183,7 @@ export default function FileImporter() {
       </p>
       <ValidationReportDialog
         report={validationReport}
+        returnFocusTo={validateButtonRef}
         onImport={importValidatedFile}
         onClose={() => {
           setValidationReport(null)

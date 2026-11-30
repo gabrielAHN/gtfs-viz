@@ -119,14 +119,19 @@ try {
     const dialog = page.getByRole("dialog", { name: "Validation report" })
     await dialog.waitFor({ timeout: 60_000 })
     const alert = await dialog.getByRole("alert").textContent()
-    assert.match(alert, /stop_times\.txt is [\d.]+ MB, over the 40 MB limit/)
+    assert.match(alert, /stop_times\.txt is [\d.]+ MB, over the [\d.]+ MB limit/)
     assert.match(alert, /gtfs-tools validate /)
     assert.ok(await dialog.getByRole("button", { name: "Import feed" }).isVisible())
     step("size guard", { alert })
     await page.waitForTimeout(400)
     await shot("04-size-guard")
-    await dialog.getByRole("button", { name: "Close" }).click()
+    await page.keyboard.press("Escape")
     await dialog.waitFor({ state: "detached", timeout: 10_000 })
+    await page.waitForTimeout(200)
+    // Focus goes back to the button that started the validation, not to the page.
+    const focused = await page.evaluate(() => document.activeElement?.textContent?.trim() ?? null)
+    step("size guard closed", { focused })
+    assert.equal(focused, "Import with validation", "focus returns to Import with validation")
   }
 
   // (1) Validate, read the report, download both files, import.

@@ -7,6 +7,7 @@
 //                             `noticeCount` the run must equal
 //   GTFS_VALIDATION_MODE      "statements" or "pragma": the path the client must take
 //   GTFS_VALIDATION_VARIANT   "eh" (default) or "mvp"
+//   GTFS_VALIDATION_STOP_TIMES_LIMIT_BYTES  the size guard's limit (default: the app's), to measure bigger feeds
 //   GTFS_VALIDATION_OUT       a new directory for result.json, report.json, notices.csv, samples.csv
 //   GTFS_CHROMIUM             Chromium executable (default: Playwright's)
 // The page sets up DuckDB as the app does (threads 1, memory_limit 1600MB, preserve_insertion_order
@@ -61,6 +62,9 @@ test(
     })
     const date = env.GTFS_VALIDATION_DATE || "2026-11-25"
     const variant = env.GTFS_VALIDATION_VARIANT || "eh"
+    const limit = env.GTFS_VALIDATION_STOP_TIMES_LIMIT_BYTES
+      ? Number(env.GTFS_VALIDATION_STOP_TIMES_LIMIT_BYTES)
+      : null
     const outDir = env.GTFS_VALIDATION_OUT ? resolve(env.GTFS_VALIDATION_OUT) : null
     if (outDir) await mkdir(outDir, { recursive: false })
 
@@ -171,7 +175,7 @@ test(
       })
       await page.goto(origin)
       out = await page.evaluate(
-        async ({ variant, repository, files, date }) => {
+        async ({ variant, repository, files, date, limit }) => {
           const duckdb = await import("/duckdb/duckdb-browser.mjs")
           const validation = await import("/client.mjs")
           const worker = new Worker(`/duckdb/duckdb-browser-${variant}.worker.js`)
@@ -275,6 +279,7 @@ test(
             const outcome = await validation.validateGTFSFeed(tracked, feed, {
               date,
               includeNotices: true,
+              ...(limit ? { stopTimesLimitBytes: limit } : {}),
               onProgress: (p) => {
                 console.log(`PROGRESS:${JSON.stringify(p)}`)
                 if (p.stage === "validate" && !during) {
@@ -347,7 +352,7 @@ test(
             worker.terminate()
           }
         },
-        { variant, repository, files, date },
+        { variant, repository, files, date, limit },
       )
     } finally {
       sampling = false

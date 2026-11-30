@@ -9,7 +9,7 @@ Notable changes to GTFS Viz: the web app, the docs site, `@gtfs-viz/duckdb-clien
 ### Added
 
 - **Import with validation** checks a GTFS zip in the browser before importing it. GTFS DuckDB runs the MobilityData validator's rules for the eight files the app imports, on a DuckDB connection of its own that is closed afterwards. A report shows the counts by severity and the notices by code, downloads the report as JSON (the shape gtfs-tools writes) and the notices as CSV, and **Import feed** continues with the normal import.
-- Feeds whose `stop_times.txt` is over 40 MB are not validated in the browser; the report says so and names `gtfs-tools validate` instead, as it does when the browser runs out of memory. Validation needs GTFS DuckDB 1.1.0 or later.
+- Feeds whose `stop_times.txt` is over 75 MB are not validated in the browser; the report says so and names `gtfs-tools validate` instead, as it does when the browser runs out of memory. Validation needs GTFS DuckDB 1.1.0 or later.
 - The docs' Web app page explains validating before importing.
 
 ## 2026-11-06

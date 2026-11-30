@@ -30,6 +30,9 @@ interface ValidationReportDialogProps {
   report: ValidationReportState | null
   onImport: (file: File) => void
   onClose: () => void
+  // Where focus goes when the dialog closes. The element focused when it opened (the progress view's
+  // Cancel button) is gone by then, so without this focus falls back to the page.
+  returnFocusTo?: React.RefObject<HTMLElement | null>
 }
 
 const SEVERITY_LABELS: Record<Severity, string> = {
@@ -92,6 +95,7 @@ export default function ValidationReportDialog({
   report,
   onImport,
   onClose,
+  returnFocusTo,
 }: ValidationReportDialogProps) {
   const outcome = report?.outcome
   const complete = outcome?.status === "complete" ? outcome : null
@@ -114,7 +118,16 @@ export default function ValidationReportDialog({
   return (
     <Dialog open={Boolean(report)} onOpenChange={(open) => !open && onClose()}>
       {report && outcome && (
-        <DialogContent hideCloseButton className="max-w-2xl max-h-[90vh] flex flex-col">
+        <DialogContent
+          hideCloseButton
+          className="max-w-2xl max-h-[90vh] flex flex-col"
+          onCloseAutoFocus={(event) => {
+            const target = returnFocusTo?.current
+            if (!target?.isConnected) return
+            event.preventDefault()
+            target.focus()
+          }}
+        >
           <DialogHeader>
             <DialogTitle>Validation report</DialogTitle>
             <DialogDescription>

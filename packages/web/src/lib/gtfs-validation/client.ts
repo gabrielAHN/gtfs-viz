@@ -6,8 +6,10 @@ import { isLikelyDuckDBMemoryError } from "@/lib/gtfs-ingestion/memory"
 import { countNotices, type Counts, type NoticeRow, type Severity, type SummaryRow } from "./report"
 
 // The largest stop_times.txt (uncompressed) validated in the browser. DuckDB-WASM cannot spill to disk,
-// and the stop_times rules ran out of memory on a 155 MB file; 37 MB worked.
-export const VALIDATION_STOP_TIMES_LIMIT_BYTES = 40 * 1000 * 1000
+// and with the app's memory limit a 155 MB file ran out of memory (in the travel speed rule), while
+// 37, 55, 78 and 110 MB files validated in Chromium. The limit leaves room below that for the app's
+// own tables, which share the memory.
+export const VALIDATION_STOP_TIMES_LIMIT_BYTES = 75 * 1000 * 1000
 
 // The files PRAGMA gtfs_import reads, which are the files the validator checks.
 export const VALIDATED_FILES = [
@@ -309,6 +311,17 @@ export async function validateGTFSFeed(
       })
       const bytes = await feed.read(name)
       checkCancelled()
+      // A zip's directory can understate a file's size, so the bytes read are checked too.
+      if (name === "stop_times.txt" && bytes.byteLength > limitBytes) {
+        return {
+          ...base,
+          status: "too-large",
+          message: tooLargeMessage(name, bytes.byteLength, limitBytes, label),
+          fileName: name,
+          sizeBytes: bytes.byteLength,
+          limitBytes,
+        }
+      }
       const path = `${prefix}/${name}`
       registered.push(path)
       await db.registerFileBuffer(path, bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes))
@@ -375,10 +388,11 @@ export async function validateGTFSFeed(
         detail: errorText(error),
       }
     }
+    // The report's title says "Validation failed"; the message is DuckDB's error.
     return {
       ...base,
       status: "failed",
-      message: `Validation failed: ${errorText(error)}`,
+      message: errorText(error),
       detail: errorText(error),
     }
   } finally {

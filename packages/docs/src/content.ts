@@ -231,7 +231,7 @@ export const parts: Part[] = [
                   "It checks the eight files GTFS Viz imports: `stops.txt`, `pathways.txt`, `routes.txt`, `trips.txt`, `stop_times.txt`, `shapes.txt`, `calendar.txt` and `calendar_dates.txt`. Rules about other files are not run.",
                   "Rules that depend on the date, such as `expired_calendar`, use today's date in your time zone.",
                   "Validation runs on its own DuckDB connection, and its working tables close with it, so it never changes your tables or an imported dataset.",
-                  "The browser has a size limit: it validates feeds whose `stop_times.txt` is 40 MB or less. For bigger feeds, or when the browser runs out of memory, use gtfs-tools on your machine.",
+                  "The browser has a size limit: it validates feeds whose `stop_times.txt` is 75 MB or less. For bigger feeds, or when the browser runs out of memory, use gtfs-tools on your machine.",
                   "It needs GTFS DuckDB 1.1.0 or later. With an older build the report says validation is not available, and you can still import.",
                 ],
               },
