@@ -317,6 +317,7 @@ test(
               appTable,
               leftover,
               importerFile,
+              macrosAdded,
             }
           } finally {
             await db.terminate()
