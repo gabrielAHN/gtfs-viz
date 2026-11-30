@@ -1,0 +1,403 @@
+// The validation client (src/lib/gtfs-validation) in real DuckDB-WASM, in headless Chromium.
+// Skipped unless GTFS_VALIDATION_REPOSITORY names a staged gtfs extension repository with validation
+// (v1.4.3/wasm_{eh,mvp}/gtfs.duckdb_extension.wasm) and GTFS_VALIDATION_FEED a directory holding the
+// feed's .txt files. Optional:
+//   GTFS_VALIDATION_DATE      YYYY-MM-DD (default 2026-11-25)
+//   GTFS_VALIDATION_EXPECTED  a result.json whose `summary` rows (severity, code, total_notices) and
+//                             `noticeCount` the run must equal
+//   GTFS_VALIDATION_MODE      "statements" or "pragma": the path the client must take
+//   GTFS_VALIDATION_VARIANT   "eh" (default) or "mvp"
+//   GTFS_VALIDATION_OUT       a new directory for result.json, report.json, notices.csv, samples.csv
+//   GTFS_CHROMIUM             Chromium executable (default: Playwright's)
+// The page sets up DuckDB as the app does (threads 1, memory_limit 1600MB, preserve_insertion_order
+// false), loads gtfs on the app's connection, adds an app table and a root-named file as the importer
+// registers them, then validates and checks that only the run's own files and connection went away.
+import assert from "node:assert/strict"
+import { execFile } from "node:child_process"
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises"
+import { createServer } from "node:http"
+import { createRequire } from "node:module"
+import { dirname, join, resolve } from "node:path"
+import test from "node:test"
+import { fileURLToPath } from "node:url"
+import { promisify } from "node:util"
+
+const env = process.env
+const staged = env.GTFS_VALIDATION_REPOSITORY
+const feedDir = env.GTFS_VALIDATION_FEED
+const skip =
+  staged && feedDir
+    ? false
+    : "set GTFS_VALIDATION_REPOSITORY (staged gtfs repository) and GTFS_VALIDATION_FEED (feed dir)"
+
+const VALIDATED = [
+  "stops.txt",
+  "pathways.txt",
+  "routes.txt",
+  "trips.txt",
+  "stop_times.txt",
+  "shapes.txt",
+  "calendar.txt",
+  "calendar_dates.txt",
+]
+
+test(
+  "validates a feed in DuckDB-WASM and leaves the app's database as it was",
+  { skip, timeout: 900_000 },
+  async () => {
+    const run = promisify(execFile)
+    const webRoot = fileURLToPath(new URL("..", import.meta.url))
+    const require = createRequire(join(webRoot, "../../package.json"))
+    const { chromium } = require("@playwright/test")
+    const { build } = require("esbuild")
+    const wasmDist = dirname(require.resolve("@duckdb/duckdb-wasm/dist/duckdb-browser.mjs"))
+    const bundle = async (options) =>
+      (await build({ bundle: true, format: "esm", platform: "browser", write: false, ...options }))
+        .outputFiles[0].contents
+    const duckdbModule = await bundle({ entryPoints: [join(wasmDist, "duckdb-browser.mjs")] })
+    const clientModule = await bundle({
+      entryPoints: [join(webRoot, "src/lib/gtfs-validation/index.ts")],
+      alias: { "@": join(webRoot, "src") },
+    })
+    const date = env.GTFS_VALIDATION_DATE || "2026-11-25"
+    const variant = env.GTFS_VALIDATION_VARIANT || "eh"
+    const outDir = env.GTFS_VALIDATION_OUT ? resolve(env.GTFS_VALIDATION_OUT) : null
+    if (outDir) await mkdir(outDir, { recursive: false })
+
+    const present = new Set(await readdir(feedDir))
+    const files = VALIDATED.filter((name) => present.has(name))
+    const types = { wasm: "application/wasm", js: "text/javascript", mjs: "text/javascript" }
+    const serveFile = async (res, path) => {
+      const body = await readFile(path)
+      res.writeHead(200, {
+        "Content-Type": types[path.split(".").pop()] || "application/octet-stream",
+        "Content-Length": body.length,
+        "Cache-Control": "no-store",
+      })
+      res.end(body)
+    }
+    const app = createServer(async (req, res) => {
+      try {
+        const name = new URL(req.url, "http://localhost").pathname
+        if (name === "/") {
+          res.writeHead(200, { "Content-Type": "text/html" })
+          res.end("<!doctype html><title>gtfs validation</title><main>validation test</main>")
+        } else if (name === "/duckdb/duckdb-browser.mjs" || name === "/client.mjs") {
+          res.writeHead(200, { "Content-Type": "text/javascript" })
+          res.end(name === "/client.mjs" ? clientModule : duckdbModule)
+        } else if (
+          /^\/duckdb\/(duckdb-browser-(eh|mvp)\.worker\.js|duckdb-(eh|mvp)\.wasm)$/.test(name)
+        ) {
+          await serveFile(res, join(wasmDist, name.slice("/duckdb/".length)))
+        } else if (name.startsWith("/feed/") && files.includes(name.slice(6))) {
+          await serveFile(res, join(feedDir, name.slice(6)))
+        } else {
+          res.writeHead(404)
+          res.end()
+        }
+      } catch (error) {
+        res.writeHead(500)
+        res.end(String(error))
+      }
+    })
+    await new Promise((r) => app.listen(0, "127.0.0.1", r))
+    const origin = `http://127.0.0.1:${app.address().port}`
+    const repo = createServer(async (req, res) => {
+      res.setHeader("Access-Control-Allow-Origin", origin)
+      const match = /^\/v1\.4\.3\/wasm_(eh|mvp)\/gtfs\.duckdb_extension\.wasm$/.exec(req.url)
+      if (!match) {
+        res.writeHead(404)
+        res.end()
+        return
+      }
+      await serveFile(res, join(staged, `v1.4.3/wasm_${match[1]}/gtfs.duckdb_extension.wasm`))
+    })
+    await new Promise((r) => repo.listen(0, "127.0.0.1", r))
+    const repository = `http://127.0.0.1:${repo.address().port}`
+
+    // RSS of this run's browser process tree, every 0.5 s.
+    let rootPid = null
+    const samples = []
+    const t0 = Date.now()
+    let sampling = true
+    const treeRss = async () => {
+      const { stdout } = await run("/bin/ps", ["-axo", "pid=,ppid=,rss="])
+      const kids = new Map()
+      const rss = new Map()
+      for (const line of stdout.split("\n")) {
+        const [pid, ppid, kb] = line.trim().split(/\s+/).map(Number)
+        if (!pid) continue
+        rss.set(pid, kb)
+        kids.set(ppid, [...(kids.get(ppid) || []), pid])
+      }
+      let total = 0
+      const stack = [rootPid]
+      while (stack.length) {
+        const pid = stack.pop()
+        total += rss.get(pid) || 0
+        stack.push(...(kids.get(pid) || []))
+      }
+      return total * 1024
+    }
+    const sampler = (async () => {
+      while (sampling) {
+        if (rootPid) {
+          try {
+            samples.push([(Date.now() - t0) / 1000, await treeRss()])
+          } catch {}
+        }
+        await new Promise((r) => setTimeout(r, 500))
+      }
+    })()
+
+    let browser
+    let out
+    const progress = []
+    try {
+      const marker = `--gtfs-validation-test-${process.pid}-${Date.now()}`
+      browser = await chromium.launch({
+        headless: true,
+        ...(env.GTFS_CHROMIUM ? { executablePath: env.GTFS_CHROMIUM } : {}),
+        args: [marker],
+      })
+      try {
+        const { stdout } = await run("/usr/bin/pgrep", ["-f", marker.slice(2)])
+        rootPid = Number(stdout.split("\n").filter(Boolean)[0]) || null
+      } catch {}
+      const page = await browser.newPage()
+      page.on("console", (message) => {
+        if (message.text().startsWith("PROGRESS:"))
+          progress.push(JSON.parse(message.text().slice(9)))
+      })
+      await page.goto(origin)
+      out = await page.evaluate(
+        async ({ variant, repository, files, date }) => {
+          const duckdb = await import("/duckdb/duckdb-browser.mjs")
+          const validation = await import("/client.mjs")
+          const worker = new Worker(`/duckdb/duckdb-browser-${variant}.worker.js`)
+          const db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), worker)
+          const rows = async (conn, sql) =>
+            (await conn.query(sql))
+              .toArray()
+              .map((r) =>
+                JSON.parse(
+                  JSON.stringify(r.toJSON(), (_, v) => (typeof v === "bigint" ? Number(v) : v)),
+                ),
+              )
+          const listed = async () => (await db.globFiles("*")).map((f) => f.fileName).sort()
+          try {
+            await db.instantiate(`${location.origin}/duckdb/duckdb-${variant}.wasm`)
+            await db.open({ allowUnsignedExtensions: true })
+            // The app's connection, set up as context/duckdbConfig.tsx and lib/extensions.ts do.
+            const conn = await db.connect()
+            await conn.query("SET threads = 1")
+            await conn.query("SET memory_limit = '1600MB'")
+            await conn.query("SET preserve_insertion_order = false")
+            await conn.query(`INSTALL gtfs FROM '${repository}'`)
+            await conn.query("LOAD gtfs")
+            const engine = await rows(
+              conn,
+              "SELECT version() AS version, current_setting('memory_limit') AS memory_limit, (SELECT extension_version FROM duckdb_extensions() WHERE extension_name = 'gtfs') AS gtfs",
+            )
+            // The app's own state: a table, and a file registered at a root name as the importer does.
+            await conn.query("CREATE TABLE app_marker AS SELECT 42 AS v")
+            await db.registerFileBuffer(
+              "stops.txt",
+              new TextEncoder().encode("stop_id\nimporter\n"),
+            )
+            const before = await listed()
+
+            // The client's view of the database, recording what it opens and registers.
+            const opened = []
+            const registeredNames = []
+            const dropped = []
+            const tracked = {
+              connect: async () => {
+                const c = await db.connect()
+                opened.push(c)
+                return c
+              },
+              registerFileBuffer: (name, buffer) => {
+                registeredNames.push(name)
+                return db.registerFileBuffer(name, buffer)
+              },
+              dropFile: (name) => {
+                dropped.push(name)
+                return db.dropFile(name)
+              },
+            }
+            const sizes = {}
+            const feed = {
+              label: "feed.zip",
+              files: await Promise.all(
+                files.map(async (name) => {
+                  const head = await fetch(`/feed/${name}`, { method: "HEAD" })
+                  sizes[name] = Number(head.headers.get("content-length"))
+                  return { name, sizeBytes: sizes[name] }
+                }),
+              ),
+              read: async (name) =>
+                new Uint8Array(await (await fetch(`/feed/${name}`)).arrayBuffer()),
+            }
+            const started = performance.now()
+            // While the rules run, the run's files are listed under its directory.
+            let during = null
+            const outcome = await validation.validateGTFSFeed(tracked, feed, {
+              date,
+              includeNotices: true,
+              onProgress: (p) => {
+                console.log(`PROGRESS:${JSON.stringify(p)}`)
+                if (p.stage === "validate" && !during) {
+                  const dir = registeredNames[0].split("/")[0]
+                  during = db
+                    .globFiles(`${dir}/*`)
+                    .then((list) => list.map((f) => f.fileName).sort())
+                }
+              },
+            })
+            const seconds = Math.round(performance.now() - started) / 1000
+            const after = await listed()
+            const dir = registeredNames[0]?.split("/")[0]
+            const afterInDir = (await db.globFiles(`${dir}/*`)).map((f) => f.fileName)
+
+            let closedError = null
+            try {
+              await opened[0].query("SELECT 1")
+            } catch (error) {
+              closedError = String(error)
+            }
+            const appTable = await rows(conn, "SELECT v FROM app_marker")
+            const fresh = await db.connect()
+            const leftover = await rows(
+              fresh,
+              "SELECT table_name, temporary FROM duckdb_tables() WHERE table_name LIKE 'gtfs_v%'",
+            )
+            await fresh.close()
+            const importerFile = new TextDecoder().decode(await db.copyFileToBuffer("stops.txt"))
+
+            const report =
+              outcome.status === "complete"
+                ? validation.buildReport(
+                    outcome.summary,
+                    outcome.notices,
+                    outcome.label,
+                    outcome.date,
+                  )
+                : null
+            const csv =
+              outcome.status === "complete"
+                ? validation.renderNoticesCsv(outcome.summary, outcome.notices)
+                : null
+            return {
+              engine,
+              sizes,
+              seconds,
+              outcome: { ...outcome, notices: undefined },
+              noticeCount: outcome.notices?.length ?? null,
+              report,
+              csv,
+              before,
+              after,
+              during: await during,
+              afterInDir,
+              registeredNames,
+              dropped,
+              connectionsOpened: opened.length,
+              closedError,
+              appTable,
+              leftover,
+              importerFile,
+            }
+          } finally {
+            await db.terminate()
+            worker.terminate()
+          }
+        },
+        { variant, repository, files, date },
+      )
+    } finally {
+      sampling = false
+      await sampler
+      await browser?.close()
+      await Promise.all(
+        [app, repo].map(
+          (s) =>
+            new Promise((r) => {
+              s.close(r)
+              s.closeAllConnections()
+            }),
+        ),
+      )
+    }
+
+    const peak = samples.reduce((m, [, value]) => Math.max(m, value), 0)
+    const summary = {
+      feedDir,
+      staged,
+      variant,
+      date,
+      files,
+      ...out,
+      report: undefined,
+      csv: undefined,
+      progressEvents: progress.length,
+      progressStages: [...new Set(progress.map((p) => p.stage))],
+      peakBrowserRssGiB: +(peak / 1024 ** 3).toFixed(3),
+      wallS: (Date.now() - t0) / 1000,
+    }
+    if (outDir) {
+      await writeFile(join(outDir, "result.json"), `${JSON.stringify(summary, null, 2)}\n`)
+      await writeFile(join(outDir, "progress.json"), `${JSON.stringify(progress, null, 2)}\n`)
+      if (out.report) {
+        await writeFile(join(outDir, "report.json"), `${JSON.stringify(out.report, null, 2)}\n`)
+      }
+      if (out.csv) await writeFile(join(outDir, "notices.csv"), out.csv)
+      await writeFile(
+        join(outDir, "samples.csv"),
+        `t,rss\n${samples.map((s) => s.join(",")).join("\n")}\n`,
+      )
+    }
+    console.log(JSON.stringify({ ...summary, outcome: { ...summary.outcome, summary: undefined } }))
+
+    assert.equal(out.outcome.status, "complete", out.outcome.message)
+    if (env.GTFS_VALIDATION_MODE) assert.equal(out.outcome.mode, env.GTFS_VALIDATION_MODE)
+    assert.equal(
+      out.noticeCount,
+      out.outcome.summary.reduce((sum, row) => sum + row.totalNotices, 0),
+      "the summary counts every notice",
+    )
+    if (env.GTFS_VALIDATION_EXPECTED) {
+      const expected = JSON.parse(await readFile(env.GTFS_VALIDATION_EXPECTED, "utf8"))
+      assert.deepEqual(
+        out.outcome.summary.map((row) => [row.severity, row.code, row.totalNotices]),
+        expected.summary.map((row) => [row.severity, row.code, row.total_notices]),
+      )
+      assert.equal(out.noticeCount, expected.noticeCount)
+    }
+
+    // Registered under the run's own directory, and every one of them dropped.
+    assert.equal(out.registeredNames.length, files.length)
+    const dir = out.registeredNames[0].split("/")[0]
+    assert.match(dir, /^gtfs-validate-[a-z0-9]+-\d+$/)
+    assert.deepEqual(
+      out.registeredNames,
+      files.map((name) => `${dir}/${name}`),
+    )
+    assert.deepEqual(out.dropped, out.registeredNames)
+    assert.deepEqual(out.during, [...out.registeredNames].sort(), "the files were registered")
+    assert.deepEqual(out.afterInDir, [], "no registered file is left")
+    assert.deepEqual(out.after, out.before, "the importer's file is kept")
+    assert.equal(out.importerFile, "stop_id\nimporter\n")
+
+    // One connection, closed; its TEMP tables gone; the app's table untouched.
+    assert.equal(out.connectionsOpened, 1)
+    assert.ok(out.closedError, "the validation connection is closed")
+    assert.deepEqual(out.leftover, [])
+    assert.deepEqual(out.appTable, [{ v: 42 }])
+
+    // Progress: registration, then validation, then notices.
+    assert.deepEqual(summary.progressStages, ["prepare", "register", "validate", "notices"])
+    assert.match(out.csv.split("\r\n")[0], /^code,severity,filename,csv_row_number,notice$/)
+    assert.equal(out.csv.split("\r\n").length - 2, out.noticeCount)
+  },
+)

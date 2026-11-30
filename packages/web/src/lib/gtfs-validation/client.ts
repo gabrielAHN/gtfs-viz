@@ -29,14 +29,14 @@ export interface ValidationQueryResult {
 
 export interface ValidationConnection {
   query(sql: string): Promise<ValidationQueryResult>
-  close(): Promise<void>
+  close(): Promise<unknown>
 }
 
 // The parts of AsyncDuckDB the client uses.
 export interface ValidationDatabase {
   connect(): Promise<ValidationConnection>
-  registerFileBuffer(name: string, buffer: Uint8Array): Promise<void>
-  dropFile(name: string): Promise<void>
+  registerFileBuffer(name: string, buffer: Uint8Array): Promise<unknown>
+  dropFile(name: string): Promise<unknown>
 }
 
 export interface ValidationFeedFile {
@@ -113,12 +113,16 @@ const sqlText = (value: string) => `'${value.replace(/'/g, "''")}'`
 const megabytes = (bytes: number) => `${Number((bytes / 1e6).toFixed(1))} MB`
 
 // The zip argument shown in the gtfs-tools command: the file's own name when it is plain.
-const feedArgument = (label: string) =>
-  /^[\w.+-]+\.zip$/i.test(label) ? label : "<feed.zip>"
+const feedArgument = (label: string) => (/^[\w.+-]+\.zip$/i.test(label) ? label : "<feed.zip>")
 
 export const gtfsToolsCommand = (label: string) => `gtfs-tools validate ${feedArgument(label)}`
 
-export const tooLargeMessage = (fileName: string, sizeBytes: number, limitBytes: number, label: string) =>
+export const tooLargeMessage = (
+  fileName: string,
+  sizeBytes: number,
+  limitBytes: number,
+  label: string,
+) =>
   `${fileName} is ${megabytes(sizeBytes)}, over the ${megabytes(limitBytes)} limit for validating in the browser. Validate this feed with gtfs-tools instead: ${gtfsToolsCommand(label)}`
 
 export const outOfMemoryMessage = (label: string) =>
@@ -157,7 +161,9 @@ export const toSummaryRows = (rows: Record<string, unknown>[]): SummaryRow[] =>
       typeof code !== "string" ||
       !Number.isFinite(totalNotices)
     ) {
-      throw new Error("The validator returned a summary row without severity, code and total_notices")
+      throw new Error(
+        "The validator returned a summary row without severity, code and total_notices",
+      )
     }
     return { severity: severity as Severity, code, totalNotices }
   })

@@ -431,7 +431,10 @@ test("the notices CSV quotes quotes, commas and newlines (RFC 4180)", async () =
     [{ severity: "INFO", code: "c", totalNotices: 1 }],
     [{ code: "c", severity: "INFO", filename: "a,b.txt", csvRowNumber: 1, notice: 'x\ny"z' }],
   )
-  assert.equal(raw, 'code,severity,filename,csv_row_number,notice\r\nc,INFO,"a,b.txt",1,"x\ny""z"\r\n')
+  assert.equal(
+    raw,
+    'code,severity,filename,csv_row_number,notice\r\nc,INFO,"a,b.txt",1,"x\ny""z"\r\n',
+  )
 })
 
 test("an empty summary is a clean pass", async () => {
