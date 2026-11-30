@@ -71,7 +71,12 @@ const STATEMENTS = [
 ]
 
 // A fake AsyncDuckDB: logs every call, holds registered files, and answers the client's queries.
-const fakeDb = ({ functions = ["gtfs_validate_sql", "gtfs_validate"], onQuery } = {}) => {
+const JSON_CHECK = "SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'json'"
+const fakeDb = ({
+  functions = ["gtfs_validate_sql", "gtfs_validate"],
+  jsonLoaded = true,
+  onQuery,
+} = {}) => {
   const log = []
   const files = new Map([["stops.txt", "importer's own file"]])
   const connections = []
@@ -88,6 +93,8 @@ const fakeDb = ({ functions = ["gtfs_validate_sql", "gtfs_validate"], onQuery } 
           log.push(sql)
           const custom = await onQuery?.(sql)
           if (custom) return custom
+          if (sql === JSON_CHECK) return result_([{ loaded: jsonLoaded }])
+          if (sql === "LOAD json") jsonLoaded = true
           if (sql.includes("duckdb_functions()")) {
             return result_(
               functions.map((name) => ({ function_name: name, function_type: types[name] })),
@@ -153,6 +160,7 @@ test("prefers gtfs_validate_sql and runs its statements one by one, in step orde
   assert.deepEqual(db.log, [
     "connect",
     "SELECT function_name, function_type FROM duckdb_functions() WHERE function_name IN ('gtfs_validate_sql', 'gtfs_validate')",
+    JSON_CHECK,
     // Only the validated files present, in the import's file order, under the run's prefix.
     `register ${PREFIX}/stops.txt`,
     `register ${PREFIX}/stop_times.txt`,
@@ -447,4 +455,29 @@ test("an empty summary is a clean pass", async () => {
   assert.deepEqual(outcome.counts, { errors: 0, warnings: 0, infos: 0 })
   const report = v.buildReport(outcome.summary, [], outcome.label, outcome.date)
   assert.deepEqual(report.notices, [])
+})
+
+test("loads DuckDB's json extension when it is not loaded, before registering anything", async () => {
+  const db = fakeDb({ jsonLoaded: false })
+  const outcome = await v.validateGTFSFeed(db, feed(), opts())
+  assert.equal(outcome.status, "complete")
+  const at = db.log.indexOf(JSON_CHECK)
+  assert.deepEqual(db.log.slice(at, at + 3), [JSON_CHECK, "INSTALL json", "LOAD json"])
+  assert.ok(db.log.findIndex((line) => line.startsWith("register")) > at + 2)
+  assertCleanedUp(db)
+})
+
+test("reports validation as unavailable when json cannot be loaded, and cleans up", async () => {
+  const db = fakeDb({
+    jsonLoaded: false,
+    onQuery: (sql) => {
+      if (sql === "LOAD json") throw new Error("HTTP 404 json.duckdb_extension.wasm")
+    },
+  })
+  const outcome = await v.validateGTFSFeed(db, feed(), opts())
+  assert.equal(outcome.status, "unavailable")
+  assert.equal(outcome.message, v.JSON_UNAVAILABLE_MESSAGE)
+  assert.match(outcome.detail, /404/)
+  assert.ok(!db.log.some((line) => line.startsWith("register")))
+  assertCleanedUp(db)
 })

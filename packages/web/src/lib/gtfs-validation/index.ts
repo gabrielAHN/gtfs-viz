@@ -1,9 +1,11 @@
 export {
+  JSON_UNAVAILABLE_MESSAGE,
   UNAVAILABLE_MESSAGE,
   VALIDATED_FILES,
   VALIDATION_MIN_EXTENSION_VERSION,
   VALIDATION_STOP_TIMES_LIMIT_BYTES,
   detectValidationMode,
+  ensureJsonExtension,
   gtfsToolsCommand,
   localDate,
   outOfMemoryMessage,

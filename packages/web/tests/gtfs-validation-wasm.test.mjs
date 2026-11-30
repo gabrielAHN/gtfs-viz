@@ -195,6 +195,9 @@ test(
             await conn.query("SET preserve_insertion_order = false")
             await conn.query(`INSTALL gtfs FROM '${repository}'`)
             await conn.query("LOAD gtfs")
+            // The app turns extension autoloading off after start (context/duckdbConfig.tsx).
+            await conn.query("SET autoinstall_known_extensions = false")
+            await conn.query("SET autoload_known_extensions = false")
             const engine = await rows(
               conn,
               "SELECT version() AS version, current_setting('memory_limit') AS memory_limit, (SELECT extension_version FROM duckdb_extensions() WHERE extension_name = 'gtfs') AS gtfs",
@@ -206,6 +209,19 @@ test(
               new TextEncoder().encode("stop_id\nimporter\n"),
             )
             const before = await listed()
+            const memory = async () =>
+              (
+                await rows(conn, "SELECT sum(memory_usage_bytes)::BIGINT AS m FROM duckdb_memory()")
+              )[0].m
+            const memoryBefore = await memory()
+            const macroNames = async () =>
+              (
+                await rows(
+                  conn,
+                  "SELECT DISTINCT function_name FROM duckdb_functions() WHERE function_type IN ('macro', 'table_macro')",
+                )
+              ).map((r) => r.function_name)
+            const macrosBeforeNames = new Set(await macroNames())
             const macroCount = async () =>
               (
                 await rows(
@@ -217,12 +233,18 @@ test(
 
             // The client's view of the database, recording what it opens and registers.
             const opened = []
+            const closed = []
             const registeredNames = []
             const dropped = []
             const tracked = {
               connect: async () => {
                 const c = await db.connect()
                 opened.push(c)
+                const close = c.close.bind(c)
+                c.close = async () => {
+                  await close()
+                  closed.push(opened.indexOf(c))
+                }
                 return c
               },
               registerFileBuffer: (name, buffer) => {
@@ -268,12 +290,9 @@ test(
             const dir = registeredNames[0]?.split("/")[0]
             const afterInDir = (await db.globFiles(`${dir}/*`)).map((f) => f.fileName)
 
-            let closedError = null
-            try {
-              await opened[0].query("SELECT 1")
-            } catch (error) {
-              closedError = String(error)
-            }
+            // Querying a closed DuckDB-WASM connection traps the module, so closing is shown by the
+            // close call having resolved and by the buffer memory its TEMP tables held being freed.
+            const memoryAfter = await memory()
             const appTable = await rows(conn, "SELECT v FROM app_marker")
             const fresh = await db.connect()
             const leftover = await rows(
@@ -284,6 +303,7 @@ test(
             const importerFile = new TextDecoder().decode(await db.copyFileToBuffer("stops.txt"))
             // The validator's macros are catalog entries, not per-connection: recorded, not asserted.
             const macrosAdded = (await macroCount()) - macrosBefore
+            const macroNamesAdded = (await macroNames()).filter((n) => !macrosBeforeNames.has(n))
 
             const report =
               outcome.status === "complete"
@@ -313,11 +333,14 @@ test(
               registeredNames,
               dropped,
               connectionsOpened: opened.length,
-              closedError,
+              closed,
+              memoryBefore,
+              memoryAfter,
               appTable,
               leftover,
               importerFile,
               macrosAdded,
+              macroNamesAdded,
             }
           } finally {
             await db.terminate()
@@ -402,7 +425,11 @@ test(
 
     // One connection, closed; its TEMP tables gone; the app's table untouched.
     assert.equal(out.connectionsOpened, 1)
-    assert.ok(out.closedError, "the validation connection is closed")
+    assert.deepEqual(out.closed, [0], "the validation connection is closed")
+    assert.ok(
+      out.memoryAfter <= out.memoryBefore + 4 * 1024 ** 2,
+      `buffer memory is back to where it was (${out.memoryBefore} -> ${out.memoryAfter} bytes)`,
+    )
     assert.deepEqual(out.leftover, [])
     assert.deepEqual(out.appTable, [{ v: 42 }])
 

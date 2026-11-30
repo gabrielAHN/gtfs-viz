@@ -203,6 +203,20 @@ export async function detectValidationMode(
   return null
 }
 
+export const JSON_UNAVAILABLE_MESSAGE =
+  "Validation needs DuckDB's json extension, and it could not be loaded here."
+
+// The validator stores notices as JSON. DuckDB-WASM ships json as a loadable extension, and the app
+// turns extension autoloading off after start, so load it explicitly (once per database).
+export async function ensureJsonExtension(conn: ValidationConnection): Promise<void> {
+  const loaded = rowsOf(
+    await conn.query("SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'json'"),
+  )
+  if (loaded.some((row) => row.loaded === true)) return
+  await conn.query("INSTALL json")
+  await conn.query("LOAD json")
+}
+
 const NOTICES_SQL =
   "SELECT code, severity, filename, csv_row_number, notice::VARCHAR AS notice FROM gtfs_validation_notices ORDER BY code, filename NULLS FIRST, csv_row_number NULLS FIRST, notice::VARCHAR"
 
@@ -272,6 +286,17 @@ export async function validateGTFSFeed(
     conn = await db.connect()
     const mode = await detectValidationMode(conn)
     if (!mode) return { ...base, status: "unavailable", message: UNAVAILABLE_MESSAGE }
+    try {
+      await ensureJsonExtension(conn)
+    } catch (error) {
+      checkCancelled()
+      return {
+        ...base,
+        status: "unavailable",
+        message: JSON_UNAVAILABLE_MESSAGE,
+        detail: errorText(error),
+      }
+    }
 
     for (const [index, name] of files.entries()) {
       checkCancelled()

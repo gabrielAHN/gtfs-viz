@@ -38,10 +38,10 @@ const SEVERITY_LABELS: Record<Severity, string> = {
   INFO: "Info",
 }
 
-const SEVERITY_BADGES: Record<Severity, "destructive" | "default" | "secondary"> = {
+const SEVERITY_BADGES: Record<Severity, "destructive" | "default" | "outline"> = {
   ERROR: "destructive",
   WARNING: "default",
-  INFO: "secondary",
+  INFO: "outline",
 }
 
 const PROBLEM_TITLES: Record<Exclude<ValidationOutcome["status"], "complete">, string> = {
@@ -72,6 +72,20 @@ const download = (fileName: string, text: string, type: string) => {
   link.click()
   link.remove()
   setTimeout(() => URL.revokeObjectURL(url), 0)
+}
+
+// The messages end with the gtfs-tools command to run instead; set it as code so it can be copied.
+function ProblemMessage({ message }: { message: string }) {
+  const at = message.indexOf("gtfs-tools validate ")
+  if (at < 0) return <>{message}</>
+  return (
+    <>
+      {message.slice(0, at)}
+      <code className="block mt-1 rounded bg-background px-2 py-1 font-mono text-xs text-foreground break-all select-all">
+        {message.slice(at)}
+      </code>
+    </>
+  )
 }
 
 export default function ValidationReportDialog({
@@ -114,7 +128,11 @@ export default function ValidationReportDialog({
               <ul className="grid grid-cols-3 gap-2 text-center" aria-label="Notices by severity">
                 {(
                   [
-                    ["Errors", complete.counts.errors, "text-destructive"],
+                    [
+                      "Errors",
+                      complete.counts.errors,
+                      complete.counts.errors > 0 ? "text-destructive" : "text-foreground",
+                    ],
                     ["Warnings", complete.counts.warnings, "text-foreground"],
                     ["Infos", complete.counts.infos, "text-muted-foreground"],
                   ] as const
@@ -169,7 +187,7 @@ export default function ValidationReportDialog({
                   {PROBLEM_TITLES[problem.status]}
                 </p>
                 <p className="text-sm text-yellow-800 dark:text-yellow-200 break-words">
-                  {problem.message}
+                  <ProblemMessage message={problem.message} />
                 </p>
                 <p className="text-xs text-yellow-700 dark:text-yellow-300">
                   You can still import the feed.

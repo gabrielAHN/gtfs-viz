@@ -3,7 +3,9 @@
 // repository with validation and feed zips.
 //
 //   GTFS_VALIDATION_REPOSITORY=<staged repo> GTFS_VALIDATION_ZIP=<feed.zip> \
-//     [GTFS_VALIDATION_LARGE_ZIP=<zip with stop_times.txt over the limit>] [GTFS_CHROMIUM=<exe>] \
+//     [GTFS_VALIDATION_LARGE_ZIP=<zip with stop_times.txt over the limit>] \
+//     [GTFS_VALIDATION_CANCEL_ZIP=<a zip slow enough to cancel; default GTFS_VALIDATION_ZIP>] \
+//     [GTFS_CHROMIUM=<exe>] \
 //     node packages/web/tests/import-validation-ui.mjs <new out dir>
 //
 // Scenarios: (1) validate, report dialog, both downloads, Import feed, imported app; (2) Cancel during
@@ -97,7 +99,7 @@ try {
   await shot("01-importer")
 
   // (2) Cancel during validation: back to the importer, and no report opens afterwards.
-  await pick(zip)
+  await pick(env.GTFS_VALIDATION_CANCEL_ZIP || zip)
   const cancel = page.getByRole("button", { name: "Cancel" })
   await cancel.waitFor({ timeout: 30_000 })
   await shot("02-cancel-progress")
@@ -121,6 +123,7 @@ try {
     assert.match(alert, /gtfs-tools validate /)
     assert.ok(await dialog.getByRole("button", { name: "Import feed" }).isVisible())
     step("size guard", { alert })
+    await page.waitForTimeout(400)
     await shot("04-size-guard")
     await dialog.getByRole("button", { name: "Close" }).click()
     await dialog.waitFor({ state: "detached", timeout: 10_000 })
