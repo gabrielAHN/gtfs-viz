@@ -218,6 +218,31 @@ export const parts: Part[] = [
             ],
           },
           {
+            id: "validate-a-feed",
+            title: "Validate before importing",
+            blocks: [
+              {
+                type: "text",
+                text: "Choose **Import with validation** to check a zip before you import it. GTFS DuckDB runs the MobilityData GTFS validator's rules in the browser, so the feed never leaves your machine. The report counts errors, warnings and infos and lists them by code. **Download report (JSON)** saves the same report `gtfs-tools validate --format json` writes, and **Download notices (CSV)** saves one row per notice. **Import feed** then imports the same zip as an upload does.",
+              },
+              {
+                type: "list",
+                items: [
+                  "It checks the eight files GTFS Viz imports: `stops.txt`, `pathways.txt`, `routes.txt`, `trips.txt`, `stop_times.txt`, `shapes.txt`, `calendar.txt` and `calendar_dates.txt`. Rules about other files are not run.",
+                  "Rules that depend on the date, such as `expired_calendar`, use today's date in your time zone.",
+                  "Validation runs on its own DuckDB connection, and its working tables close with it, so it never changes your tables or an imported dataset.",
+                  "The browser has a size limit: it validates feeds whose `stop_times.txt` is 40 MB or less. For bigger feeds, or when the browser runs out of memory, use gtfs-tools on your machine.",
+                  "It needs GTFS DuckDB 1.1.0 or later. With an older build the report says validation is not available, and you can still import.",
+                ],
+              },
+              {
+                type: "code",
+                lang: "bash",
+                code: "gtfs-tools validate feed.zip --format json > report.json",
+              },
+            ],
+          },
+          {
             id: "pages",
             title: "Pages",
             blocks: [

@@ -206,6 +206,14 @@ test(
               new TextEncoder().encode("stop_id\nimporter\n"),
             )
             const before = await listed()
+            const macroCount = async () =>
+              (
+                await rows(
+                  conn,
+                  "SELECT count(*)::INTEGER AS n FROM duckdb_functions() WHERE function_type IN ('macro', 'table_macro')",
+                )
+              )[0].n
+            const macrosBefore = await macroCount()
 
             // The client's view of the database, recording what it opens and registers.
             const opened = []
@@ -274,6 +282,8 @@ test(
             )
             await fresh.close()
             const importerFile = new TextDecoder().decode(await db.copyFileToBuffer("stops.txt"))
+            // The validator's macros are catalog entries, not per-connection: recorded, not asserted.
+            const macrosAdded = (await macroCount()) - macrosBefore
 
             const report =
               outcome.status === "complete"
