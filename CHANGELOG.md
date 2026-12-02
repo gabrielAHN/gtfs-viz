@@ -8,7 +8,7 @@ Notable changes to GTFS Viz: the web app, the docs site, `@gtfs-viz/duckdb-clien
 
 ### Added
 
-- Every import in the browser, uploaded or from Example Datasets, validates the feed first and then imports it. GTFS DuckDB runs the MobilityData validator's rules for the eight files the app imports in DuckDB-WASM, on a DuckDB connection of its own that is closed afterwards. It adds a few seconds before the import, and its progress shows as `Validating <file>`.
+- Every import in the browser, uploaded or from Example Datasets, validates the feed first and then imports it. GTFS DuckDB runs the MobilityData validator's rules for the eight files the app imports in DuckDB-WASM, on a DuckDB connection of its own that is closed afterwards. It takes a few seconds for a small feed and longer for a large one, and its progress shows as `Validating <file>`.
 - A **Validation status** item in the header, after Export, shows the result: the error count, the warning count, or OK. The Validation status page shows the counts by severity and the notices by code, downloads the report as JSON (the shape gtfs-tools writes) and the notices as CSV, and keeps the report when the page is reloaded.
 - When a zip fails to import (the import or table creation fails, it has no `stops.txt`, or it has no stations, stops or routes), the validation report opens by itself with the reason, and **View validation report** opens it again.
 - **Skip validation** stops the validation and imports the feed right away; the Validation status page then says validation was skipped.

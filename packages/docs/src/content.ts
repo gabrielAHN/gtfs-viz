@@ -225,7 +225,7 @@ export const parts: Part[] = [
             blocks: [
               {
                 type: "text",
-                text: "Every feed you open in the browser, uploaded or from **Example Datasets**, is validated before it is imported. GTFS DuckDB runs the MobilityData GTFS validator's rules in DuckDB-WASM, so the feed never leaves your machine; it adds a few seconds before the import. **Skip validation** stops it and imports the feed right away.",
+                text: "Every feed you open in the browser, uploaded or from **Example Datasets**, is validated before it is imported. GTFS DuckDB runs the MobilityData GTFS validator's rules in DuckDB-WASM, so the feed never leaves your machine; it takes a few seconds for a small feed and longer for a large one. **Skip validation** stops it and imports the feed right away.",
               },
               {
                 type: "text",

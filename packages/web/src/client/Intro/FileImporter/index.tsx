@@ -147,8 +147,8 @@ export default function FileImporter() {
   // Cancel and Skip validation each stop the running validation.
   const validationControllerRef = useRef<AbortController | null>(null)
   const skipControllerRef = useRef<AbortController | null>(null)
-  // The validation still running in the database, which may be a cancelled one finishing its query.
-  const runningValidationRef = useRef<Promise<unknown> | null>(null)
+  // The validation still running, which may be a cancelled one finishing its query, and its database.
+  const runningValidationRef = useRef<{ run: Promise<unknown>; db: unknown } | null>(null)
   const uploadButtonRef = useRef<HTMLButtonElement | null>(null)
   const viewReportButtonRef = useRef<HTMLButtonElement | null>(null)
   // The database changes on every reset; async import steps read the current one from here.
@@ -392,14 +392,16 @@ export default function FileImporter() {
     setUploadMessage(`Validating ${file.name}: Loading the validator`)
 
     // A cancelled run stops only once its current query (a statement, or a whole PRAGMA) ends, and
-    // the database runs one query at a time: say so rather than seem stuck behind it.
+    // the database runs one query at a time: say so rather than seem stuck behind it. A run in a
+    // database that a reset has replaced is not waited for: a terminated DuckDB-WASM database never
+    // answers the queries it still had.
+    let database = await currentDatabase(signal)
     const previous = runningValidationRef.current
-    if (previous) {
+    if (previous && database && previous.db === database.db) {
       setUploadMessage("Stopping the previous validation…")
-      await previous.catch(() => undefined)
+      await previous.run.catch(() => undefined)
+      database = await currentDatabase(signal)
     }
-
-    const database = await currentDatabase(signal)
     if (!database && !signal.aborted) throw new Error("The browser database is not ready.")
     const validationConn = database?.conn
 
@@ -428,9 +430,10 @@ export default function FileImporter() {
         },
       },
     )
-    runningValidationRef.current = run
+    const running = { run, db: database?.db }
+    runningValidationRef.current = running
     return await run.finally(() => {
-      if (runningValidationRef.current === run) runningValidationRef.current = null
+      if (runningValidationRef.current === running) runningValidationRef.current = null
     })
   }
 
@@ -505,11 +508,14 @@ export default function FileImporter() {
       setImportedFile(file)
       setAbortController(null)
     } finally {
-      if (validationControllerRef.current === cancelController)
-        validationControllerRef.current = null
+      // Once Cancel or a newer import has taken over, the validating state is theirs.
+      const current = validationControllerRef.current === cancelController
+      if (current) validationControllerRef.current = null
       if (skipControllerRef.current === skipController) skipControllerRef.current = null
-      setIsValidating(false)
-      setSkipRequested(false)
+      if (current) {
+        setIsValidating(false)
+        setSkipRequested(false)
+      }
     }
   }
 
