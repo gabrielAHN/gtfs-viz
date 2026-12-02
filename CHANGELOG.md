@@ -4,13 +4,17 @@ Notable changes to GTFS Viz: the web app, the docs site, `@gtfs-viz/duckdb-clien
 
 [GTFS Tools](https://github.com/gabrielAHN/gtfs-tools) has its own changelog.
 
-## 2026-11-30
+## 2026-12-02
 
 ### Added
 
-- **Import with validation** checks a GTFS zip in the browser before importing it. GTFS DuckDB runs the MobilityData validator's rules for the eight files the app imports, on a DuckDB connection of its own that is closed afterwards. A report shows the counts by severity and the notices by code, downloads the report as JSON (the shape gtfs-tools writes) and the notices as CSV, and **Import feed** continues with the normal import.
-- Feeds whose `stop_times.txt` is over 75 MB are not validated in the browser; the report says so and names `gtfs-tools validate` instead, as it does when the browser runs out of memory. Validation needs GTFS DuckDB 1.1.0 or later.
-- The docs' Web app page explains validating before importing.
+- Every import in the browser, uploaded or from Example Datasets, validates the feed first and then imports it. GTFS DuckDB runs the MobilityData validator's rules for the eight files the app imports in DuckDB-WASM, on a DuckDB connection of its own that is closed afterwards. It adds a few seconds before the import, and its progress shows as `Validating <file>`.
+- A **Validation status** item in the header, after Export, shows the result: the error count, the warning count, or OK. The Validation status page shows the counts by severity and the notices by code, downloads the report as JSON (the shape gtfs-tools writes) and the notices as CSV, and keeps the report when the page is reloaded.
+- When a zip fails to import (the import or table creation fails, it has no `stops.txt`, or it has no stations, stops or routes), the validation report opens by itself with the reason, and **View validation report** opens it again.
+- **Skip validation** stops the validation and imports the feed right away; the Validation status page then says validation was skipped.
+- Feeds whose `stop_times.txt` is over 75 MB are not validated in the browser and still import; the report says so and names `gtfs-tools validate` instead, as it does when the browser runs out of memory. Validation needs GTFS DuckDB 1.1.0 or later. The gtfs-tools dashboard has no Validation status item.
+- The docs' Web app page explains validation and the Validation status page.
+- The docs cover GTFS DuckDB's validation functions (`gtfs_validate`, `gtfs_validate_sql` and `gtfs_validation_rules`, a new Validation group) and gtfs-tools' `validate` command, and list GTFS DuckDB 1.1.0 and gtfs-tools 1.6.0 as in review.
 
 ## 2026-11-06
 

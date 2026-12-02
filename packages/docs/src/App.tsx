@@ -380,9 +380,15 @@ function BlockView({ block }: { block: Block }) {
   }
 }
 
+// "In review" uses the page's text colour: the theme's secondary foreground is too light on its
+// amber (about 2:1).
 function StatusBadge({ release }: { release: Release }) {
+  const released = release.status === "Released"
   return (
-    <Badge variant={release.status === "Released" ? "default" : "secondary"}>
+    <Badge
+      variant={released ? "default" : "secondary"}
+      className={released ? undefined : "text-foreground"}
+    >
       {release.status}
     </Badge>
   )
@@ -635,7 +641,7 @@ function FunctionRow({ fn, open }: { fn: GtfsFunction; open: boolean }) {
           <code className="break-all rounded bg-muted px-1">{fn.signature}</code>
         </p>
         <CodeBlock code={fn.example} />
-        {fn.kind === "table" && (
+        {fn.kind !== "scalar" && fn.returns.length > 0 && (
           <div className="flex flex-wrap items-center gap-1">
             <span className="mr-1 text-muted-foreground">Returns</span>
             {fn.returns.map((column) => (
@@ -743,7 +749,9 @@ function FunctionsOverview() {
       </div>
       <p className="text-base text-muted-foreground">
         {internalCount} more functions are internal: caches, map bounds and filter menus for GTFS
-        Viz's maps, and helpers behind other functions. They are not covered here.
+        Viz's maps, helpers behind other functions, and the validator's internal steps (the{" "}
+        <code>gtfs_validate_rules_*</code>, <code>gtfs_vc_*</code>, <code>gtfs_vr_*</code> and other{" "}
+        <code>gtfs_validation_*</code> macros). They are not covered here.
       </p>
     </div>
   )

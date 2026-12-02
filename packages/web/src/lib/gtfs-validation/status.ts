@@ -1,0 +1,212 @@
+// The validation report of the dataset being imported or shown, for the header's Validation status
+// item, the Validation status page and the importer's failure viewer. Kept in sessionStorage (the lifetime of
+// gtfs_data_initialized), so a reload keeps the report. Never throws.
+import { useSyncExternalStore } from "react"
+import type { ValidationOutcome } from "./client"
+
+export type StoredValidation = {
+  version: 1
+  // The zip's file name.
+  label: string
+  outcome: ValidationOutcome
+  // The user chose Skip validation.
+  skipped?: boolean
+  importError?: { title: string; message: string }
+  // Restored without notices (too large for sessionStorage).
+  noticesDropped?: boolean
+}
+
+export const VALIDATION_STATUS_STORAGE_KEY = "gtfs_validation_status"
+
+const OUTCOME_STATUSES = new Set([
+  "complete",
+  "too-large",
+  "unavailable",
+  "out-of-memory",
+  "cancelled",
+  "failed",
+])
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+
+const isCount = (value: unknown) => typeof value === "number" && Number.isFinite(value)
+
+const isOutcome = (value: unknown): value is ValidationOutcome => {
+  if (!isObject(value)) return false
+  if (typeof value.status !== "string" || !OUTCOME_STATUSES.has(value.status)) return false
+  if (typeof value.label !== "string" || typeof value.date !== "string") return false
+  if (value.status !== "complete") return typeof value.message === "string"
+  const counts = value.counts
+  return (
+    Array.isArray(value.summary) &&
+    value.summary.every(
+      (row) =>
+        isObject(row) &&
+        typeof row.severity === "string" &&
+        typeof row.code === "string" &&
+        isCount(row.totalNotices),
+    ) &&
+    isObject(counts) &&
+    isCount(counts.errors) &&
+    isCount(counts.warnings) &&
+    isCount(counts.infos) &&
+    (value.notices === null || Array.isArray(value.notices))
+  )
+}
+
+export const isStoredValidation = (value: unknown): value is StoredValidation => {
+  if (!isObject(value) || value.version !== 1 || typeof value.label !== "string") return false
+  if (!isOutcome(value.outcome)) return false
+  if (value.skipped !== undefined && typeof value.skipped !== "boolean") return false
+  if (value.noticesDropped !== undefined && typeof value.noticesDropped !== "boolean") return false
+  const importError = value.importError
+  if (
+    importError !== undefined &&
+    !(
+      isObject(importError) &&
+      typeof importError.title === "string" &&
+      typeof importError.message === "string"
+    )
+  ) {
+    return false
+  }
+  return true
+}
+
+const storage = (): Storage | null => {
+  try {
+    return typeof sessionStorage === "undefined" ? null : sessionStorage
+  } catch {
+    return null
+  }
+}
+
+const remove = () => {
+  try {
+    storage()?.removeItem(VALIDATION_STATUS_STORAGE_KEY)
+  } catch {}
+}
+
+const write = (value: StoredValidation): boolean => {
+  const store = storage()
+  if (!store) return false
+  try {
+    store.setItem(VALIDATION_STATUS_STORAGE_KEY, JSON.stringify(value))
+    return true
+  } catch {
+    return false
+  }
+}
+
+// Stored JSON that is malformed or of another version or shape is ignored and removed.
+const restore = (): StoredValidation | null => {
+  let text: string | null = null
+  try {
+    text = storage()?.getItem(VALIDATION_STATUS_STORAGE_KEY) ?? null
+  } catch {
+    return null
+  }
+  if (text === null) return null
+  try {
+    const value: unknown = JSON.parse(text)
+    if (isStoredValidation(value)) return value
+  } catch {}
+  remove()
+  return null
+}
+
+// The full value stays in memory for this page. When sessionStorage is full, the stored copy drops
+// the notice list (the summary still fits); if even that fails, nothing is stored, so a reload never
+// shows an older feed's report.
+const persist = (value: StoredValidation | null) => {
+  if (!value) {
+    remove()
+    return
+  }
+  if (write(value)) return
+  if (value.outcome.status === "complete" && value.outcome.notices !== null) {
+    const reduced: StoredValidation = {
+      ...value,
+      outcome: { ...value.outcome, notices: null },
+      noticesDropped: true,
+    }
+    if (write(reduced)) return
+  }
+  remove()
+}
+
+let current: StoredValidation | null = restore()
+const listeners = new Set<() => void>()
+
+const emit = () => {
+  for (const listener of [...listeners]) {
+    try {
+      listener()
+    } catch {}
+  }
+}
+
+export const getValidationStatus = (): StoredValidation | null => current
+
+export const setValidationStatus = (value: StoredValidation | null): void => {
+  current = value
+  persist(value)
+  emit()
+}
+
+// Changes the stored validation, if there is one.
+export const updateValidationStatus = (patch: Partial<Omit<StoredValidation, "version">>): void => {
+  if (!current) return
+  const next: StoredValidation = { ...current, ...patch }
+  for (const key of Object.keys(patch) as (keyof StoredValidation)[]) {
+    if (next[key] === undefined) delete next[key]
+  }
+  setValidationStatus(next)
+}
+
+export const subscribeValidationStatus = (listener: () => void): (() => void) => {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
+export const useValidationStatus = (): StoredValidation | null =>
+  useSyncExternalStore(subscribeValidationStatus, getValidationStatus, getValidationStatus)
+
+export type StatusBadge = {
+  // No badge when null.
+  variant: "destructive" | "secondary" | "outline" | null
+  text: string | null
+  // The Validation status link's accessible name.
+  label: string
+}
+
+const plural = (count: number, word: string) =>
+  `${count.toLocaleString()} ${word}${count === 1 ? "" : "s"}`
+
+const PROBLEM_LABELS: Record<Exclude<ValidationOutcome["status"], "complete">, string> = {
+  cancelled: "Validation status: validation skipped",
+  "too-large": "Validation status: too large to validate in the browser",
+  unavailable: "Validation status: validation not available",
+  "out-of-memory": "Validation status: browser ran out of memory",
+  failed: "Validation status: validation failed",
+}
+
+export const statusBadge = (value: StoredValidation | null): StatusBadge => {
+  if (!value) return { variant: null, text: null, label: "Validation status: no validation report" }
+  const { outcome } = value
+  if (value.skipped) return { variant: null, text: null, label: PROBLEM_LABELS.cancelled }
+  if (outcome.status !== "complete") {
+    return { variant: null, text: null, label: PROBLEM_LABELS[outcome.status] }
+  }
+  const { errors, warnings } = outcome.counts
+  if (errors === 0 && warnings === 0) {
+    return { variant: "outline", text: "OK", label: "Validation status: no errors or warnings" }
+  }
+  const label = `Validation status: ${plural(errors, "error")}, ${plural(warnings, "warning")}`
+  return errors > 0
+    ? { variant: "destructive", text: errors.toLocaleString(), label }
+    : { variant: "secondary", text: warnings.toLocaleString(), label }
+}

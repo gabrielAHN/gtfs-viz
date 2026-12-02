@@ -10,6 +10,40 @@ import { Separator } from "@/components/ui/separator"
 import { cn } from "@/lib/utils"
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
+import {
+  setValidationStatus,
+  statusBadge,
+  useValidationStatus,
+  type StatusBadge,
+} from "@/lib/gtfs-validation/status"
+
+// The Validation status badge's colours. The theme's badge foregrounds are too light on its amber and red
+// (about 2:1 and 3.4:1), so the count uses the page's text colour: at least 4.5:1 in both themes
+// (dark red: 6.2:1 for white text, on a darker shade of the theme's destructive red).
+const STATUS_BADGE_COLORS: Record<NonNullable<StatusBadge["variant"]>, string> = {
+  destructive:
+    "border-transparent bg-destructive text-foreground dark:bg-[hsl(350_70%_42%)] dark:text-destructive-foreground",
+  secondary: "border-transparent bg-secondary text-foreground",
+  outline: "border-border bg-background text-foreground",
+}
+
+// The count (or OK) on the Validation status item. The link's accessible name already says it.
+function StatusCount({ badge, className }: { badge: StatusBadge; className?: string }) {
+  if (!badge.variant || !badge.text) return null
+  return (
+    <span
+      aria-hidden="true"
+      data-testid="status-badge"
+      className={cn(
+        "ml-2 inline-flex items-center rounded-full border px-1.5 py-0 text-xs font-semibold leading-5 tabular-nums",
+        STATUS_BADGE_COLORS[badge.variant],
+        className,
+      )}
+    >
+      {badge.text}
+    </span>
+  )
+}
 
 function Header() {
   const router = useRouter()
@@ -34,11 +68,15 @@ function Header() {
   const isStationsActive = currentPath.startsWith("/stations")
   const isStopsActive = currentPath.startsWith("/stops")
   const isExportActive = currentPath.startsWith("/export")
+  const isStatusActive = currentPath.startsWith("/status")
+  const validation = useValidationStatus()
+  const badge = statusBadge(validation)
 
   const handleImport = useCallback(async () => {
     if (isResetting || !duckDB) return
 
     duckDB.setIsResetting(true)
+    setValidationStatus(null)
     duckDB.setLoadingMessage("Resetting database...")
     duckDB.setLoadingSubMessage("Clearing all data and preparing for import")
 
@@ -251,6 +289,22 @@ function Header() {
                   <span>📁</span>
                   <span>Export</span>
                 </Link>
+
+                {!isCliLaunch && (
+                  <Link
+                    to="/status"
+                    onClick={handleNavigate}
+                    aria-label={badge.label}
+                    className={cn(
+                      "flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors",
+                      isStatusActive ? "bg-primary text-primary-foreground" : "hover:bg-muted",
+                    )}
+                  >
+                    <span>📋</span>
+                    <span>Validation status</span>
+                    <StatusCount badge={badge} className="ml-auto" />
+                  </Link>
+                )}
               </div>
             </div>
 
@@ -392,6 +446,24 @@ function Header() {
                   <span className="mr-1.5">📁</span>
                   Export
                 </Link>
+
+                {!isCliLaunch && (
+                  <Link
+                    to="/status"
+                    aria-label={badge.label}
+                    title={badge.label}
+                    className={cn(
+                      "inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md px-4 py-2 text-sm font-medium transition-colors",
+                      isStatusActive
+                        ? "bg-primary font-semibold text-primary-foreground hover:bg-primary/90"
+                        : "bg-muted/50 text-muted-foreground hover:bg-primary/80 hover:text-primary-foreground",
+                    )}
+                  >
+                    <span className="mr-1.5">📋</span>
+                    Validation status
+                    <StatusCount badge={badge} />
+                  </Link>
+                )}
               </div>
             </TooltipProvider>
           </div>
