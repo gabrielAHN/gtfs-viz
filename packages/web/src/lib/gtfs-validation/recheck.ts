@@ -916,10 +916,13 @@ export const recheckAfterSave = (pending: PendingRecheck | null | undefined): Pr
       draining = null
     })
   }
+  let timer: ReturnType<typeof setTimeout> | undefined
   return Promise.race([
     finished,
-    new Promise<void>((resolve) => setTimeout(resolve, RECHECK_SAVE_WAIT_MS)),
-  ])
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, RECHECK_SAVE_WAIT_MS)
+    }),
+  ]).finally(() => clearTimeout(timer))
 }
 
 // Resolves once no recheck is queued or running (tests).

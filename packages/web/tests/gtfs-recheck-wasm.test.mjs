@@ -163,8 +163,15 @@ async function pageRun({ files, date, plan, compare, label }) {
     // The recheck validates with the app's runner; the harness keeps its last sub-feed to explain
     // a difference.
     let lastSub = null
+    let runnerCalls = 0
+    // behaviour checks swap these in
+    let runnerDelay = 0
+    let runnerFails = false
     app.configureRecheckRunner(async (name, feed, day) => {
+      runnerCalls++
       lastSub = feed
+      if (runnerDelay) await new Promise((r) => setTimeout(r, runnerDelay))
+      if (runnerFails) throw new Error("test: the validation database is gone")
       return runner(name, feed, day)
     })
     const decode = (feed, name) => {
@@ -332,6 +339,7 @@ async function pageRun({ files, date, plan, compare, label }) {
     }
 
     let fatal = null
+    const behaviour = []
     try {
       if (plan === "bart") {
         const a10 = await stopRow("A10-1")
@@ -481,6 +489,103 @@ async function pageRun({ files, date, plan, compare, label }) {
         await step("revert the moved stop (Export page)", "revertEditRows", () =>
           app.revertEditRows(conn, [{ table: "EditStopTable", field: "stop_id", value: "A10-1" }]),
         )
+        const callsBefore = runnerCalls
+        await step(
+          "three saves at once (queued scopes join one recheck)",
+          "3 × mutationEditStationFn",
+          () =>
+            Promise.all([
+              editStop("A10-1", {
+                lat: String(a20.stop_lat + 0.000005),
+                lon: String(a20.stop_lon),
+              }),
+              editStop("A30-1", { name: "Queued one" }),
+              editStop("A50-1", { name: "Queued two" }),
+            ]),
+        )
+        behaviour.push({
+          name: "three overlapping saves: at most two rechecks",
+          runnerCalls: runnerCalls - callsBefore,
+          ok: runnerCalls - callsBefore <= 2,
+        })
+
+        // Below, the stored validation stops matching the feed on purpose: no more comparisons.
+        const checkOnly = async (name, run, expect) => {
+          const before = app.getValidationStatus()
+          const start = performance.now()
+          let error = null
+          try {
+            await run(before)
+          } catch (failure) {
+            error = String(failure?.stack || failure)
+          }
+          const saveMs = performance.now() - start
+          const runningAtResolve = app.getRecheckState().running
+          await app.rechecksIdle()
+          const result = {
+            name,
+            error,
+            saveMs: Math.round(saveMs),
+            runningAtResolve,
+            lastError: app.getRecheckState().lastError,
+            sameStored: app.getValidationStatus() === before,
+            storedAfter: app.getValidationStatus() === null ? null : "a stored validation",
+          }
+          result.ok = expect(result, before)
+          behaviour.push(result)
+          note(`${name}: ${result.ok ? "ok" : "NOT OK"} ${JSON.stringify(result)}`)
+        }
+        runnerFails = true
+        await checkOnly(
+          "a failed recheck leaves the save and the stored validation alone",
+          () => editStop("A30-1", { name: "Fails" }),
+          (r) =>
+            r.error === null &&
+            r.sameStored &&
+            /validation database is gone/.test(r.lastError ?? ""),
+        )
+        runnerFails = false
+        runnerDelay = 16_000
+        await checkOnly(
+          "a recheck over 15 s: the save resolves, the recheck finishes in the background",
+          () => editStop("A30-1", { name: "Slow" }),
+          (r) =>
+            r.error === null &&
+            r.saveMs >= 14_500 &&
+            r.saveMs < 16_000 &&
+            r.runningAtResolve === 1 &&
+            !r.sameStored,
+        )
+        runnerDelay = 3_000
+        let replaced = null
+        await checkOnly(
+          "an import while a recheck runs discards it",
+          async (before) => {
+            const save = editStop("A30-1", { name: "Discarded" })
+            await new Promise((r) => setTimeout(r, 1_500))
+            replaced = { ...before, label: "another.zip" }
+            app.setValidationStatus(replaced)
+            await save
+          },
+          (r) => r.error === null && app.getValidationStatus() === replaced,
+        )
+        await checkOnly(
+          "a reset while a recheck runs discards it",
+          async () => {
+            const save = editStop("A30-1", { name: "Reset" })
+            await new Promise((r) => setTimeout(r, 1_500))
+            app.setValidationStatus(null)
+            await save
+          },
+          (r) => r.error === null && r.storedAfter === null,
+        )
+        runnerDelay = 0
+        const calls = runnerCalls
+        await checkOnly(
+          "no stored validation: no recheck",
+          () => editStop("A30-1", { name: "Nothing" }),
+          (r) => r.error === null && runnerCalls === calls && r.storedAfter === null,
+        )
       } else {
         // The busiest stop (most stop_times) moves 300 m; then one trip's times are squeezed.
         const [busy] = await rows(
@@ -505,6 +610,7 @@ async function pageRun({ files, date, plan, compare, label }) {
     }
     return {
       fatal,
+      behaviour,
       importMs,
       s0: {
         notices: s0.notices,
@@ -712,6 +818,7 @@ test(
       },
       scenarios,
       fatal: out.fatal,
+      behaviour: out.behaviour,
       log: out.log,
       console: consoleLines.slice(0, 200),
       wallS: (Date.now() - t0) / 1000,
@@ -736,6 +843,18 @@ test(
     }
 
     assert.equal(out.fatal, null, "the edit plan ran to its end")
+    for (const b of out.behaviour) {
+      console.log(
+        JSON.stringify({
+          behaviour: b.name,
+          ok: b.ok,
+          saveMs: b.saveMs,
+          runnerCalls: b.runnerCalls,
+        }),
+      )
+    }
+    for (const b of out.behaviour) assert.ok(b.ok, `${b.name}: ${JSON.stringify(b)}`)
+    if (plan === "bart") assert.equal(out.behaviour.length, 6)
     for (const s of scenarios) {
       assert.equal(s.error, null, `${s.name}: the save failed`)
       assert.equal(s.recheck?.error ?? null, null, `${s.name}: the recheck failed`)
