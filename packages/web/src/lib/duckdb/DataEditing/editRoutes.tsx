@@ -1,5 +1,6 @@
 import { executeQuery, formatSqlValue } from "@/lib/duckdb/QueryHelper"
 import { createEditRouteTable } from "@/lib/extensions"
+import { withRecheck } from "@/lib/gtfs-validation/recheck"
 
 const routeColorValue = (value: unknown, fallback: string) => {
   if (typeof value !== "string" || value.trim() === "") return fallback
@@ -55,7 +56,7 @@ const deleteEditRowsForRoute = async (conn: any, routeId: string) => {
   await executeQuery(conn, `DELETE FROM EditRouteTable WHERE route_id = ${formatSqlValue(routeId)}`)
 }
 
-export const mutationAddRouteFn = async ({ conn, formData }: any) => {
+const mutationAddRouteFnWrites = async ({ conn, formData }: any) => {
   await createEditRouteTable(conn)
   const routeId = String(formData.routeId || "").trim()
   if (!routeId) throw new Error("Route ID is required")
@@ -64,7 +65,7 @@ export const mutationAddRouteFn = async ({ conn, formData }: any) => {
   return { routeId }
 }
 
-export const mutationEditRouteFn = async ({ conn, formData, SelectRoute }: any) => {
+const mutationEditRouteFnWrites = async ({ conn, formData, SelectRoute }: any) => {
   await createEditRouteTable(conn)
   const routeId = String(SelectRoute?.route_id || "").trim()
   if (!routeId) throw new Error("Route ID is required")
@@ -75,7 +76,7 @@ export const mutationEditRouteFn = async ({ conn, formData, SelectRoute }: any) 
   return { routeId }
 }
 
-export const mutationDeleteRouteFn = async ({ conn, SelectRoute }: any) => {
+const mutationDeleteRouteFnWrites = async ({ conn, SelectRoute }: any) => {
   await createEditRouteTable(conn)
   const routeId = String(SelectRoute?.route_id || "").trim()
   if (!routeId) throw new Error("Route ID is required")
@@ -99,3 +100,20 @@ export const mutationDeleteRouteFn = async ({ conn, SelectRoute }: any) => {
   )
   return { routeId }
 }
+
+// The saves above, each rechecking the stored validation for the route (gtfs-validation/recheck.ts
+// adds same-named routes, and the route's trips when its type changes or it goes away).
+export const mutationAddRouteFn = (props: any) =>
+  withRecheck(props.conn, { routes: [String(props.formData?.routeId ?? "").trim()] }, () =>
+    mutationAddRouteFnWrites(props),
+  )
+
+export const mutationEditRouteFn = (props: any) =>
+  withRecheck(props.conn, { routes: [String(props.SelectRoute?.route_id ?? "").trim()] }, () =>
+    mutationEditRouteFnWrites(props),
+  )
+
+export const mutationDeleteRouteFn = (props: any) =>
+  withRecheck(props.conn, { routes: [String(props.SelectRoute?.route_id ?? "").trim()] }, () =>
+    mutationDeleteRouteFnWrites(props),
+  )

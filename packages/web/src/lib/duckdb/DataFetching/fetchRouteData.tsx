@@ -6,9 +6,18 @@ import {
   refreshMaterializedTable,
 } from "@/lib/duckdb/DataEditing/insertData"
 import { logger } from "@/lib/logger"
+import type { RecheckSeeds } from "@/lib/gtfs-validation/recheck"
 import { markPersistedStopTimeEdits } from "@/lib/tripUtils"
 import { queryWithSpatial } from "@/lib/cli/nativeDuckDb"
 import { getPathfindingFunctions } from "./pathways/hybridPathfinding"
+
+// The recheck loads on the first save: the route queries here are also used (and tested) without
+// the validation modules.
+const withRecheck = async <T,>(
+  conn: any,
+  seeds: RecheckSeeds,
+  write: () => Promise<T>,
+): Promise<T> => (await import("@/lib/gtfs-validation/recheck")).withRecheck(conn, seeds, write)
 
 export const fetchRouteData = async (props) => {
   const { conn, StationView } = props
@@ -354,7 +363,7 @@ export const fetchAllTripsData = async (conn: any) => {
   return executeQuery(conn, "SELECT * FROM TripsTable")
 }
 
-export const saveCalendarEdit = async (
+const saveCalendarEditWrites = async (
   conn: any,
   data: {
     service_id: string
@@ -397,7 +406,7 @@ export const saveCalendarEdit = async (
   await refreshMaterializedTable(conn, "CalendarTable")
 }
 
-export const deleteCalendar = async (conn: any, serviceId: string) => {
+const deleteCalendarWrites = async (conn: any, serviceId: string) => {
   const id = serviceId.replace(/'/g, "''")
   await conn.query(`DELETE FROM EditCalendarTable WHERE service_id = '${id}'`)
   await conn.query(`INSERT INTO EditCalendarTable (row_id, service_id, monday, tuesday, wednesday, thursday, friday, saturday, sunday, start_date, end_date, status)
@@ -405,7 +414,7 @@ export const deleteCalendar = async (conn: any, serviceId: string) => {
   await refreshMaterializedTable(conn, "CalendarTable")
 }
 
-export const saveTripEdit = async (
+const saveTripEditWrites = async (
   conn: any,
   data: {
     trip_id: string
@@ -438,7 +447,7 @@ export const saveTripEdit = async (
   await refreshMaterializedTable(conn, "TripsTable")
 }
 
-export const deleteTrip = async (conn: any, tripId: string) => {
+const deleteTripWrites = async (conn: any, tripId: string) => {
   const tid = tripId.replace(/'/g, "''")
   await conn.query(`DELETE FROM EditTripsTable WHERE trip_id = '${tid}'`)
   await conn.query(`INSERT INTO EditTripsTable (row_id, route_id, service_id, trip_id, status)
@@ -453,7 +462,7 @@ export const fetchTripsTimeBounds = async (conn: any) => {
   return { minTime: Number(row.min_time), maxTime: Number(row.max_time) }
 }
 
-export const saveStopTimesEdits = async (
+const saveStopTimesEditsWrites = async (
   conn: any,
   tripId: string,
   stops: Array<{
@@ -1213,7 +1222,7 @@ export const fetchTripsForService = async (conn: any, serviceId: string) => {
   )
 }
 
-export const deleteServiceCascade = async (conn: any, serviceId: string, routeId: string) => {
+const deleteServiceCascadeWrites = async (conn: any, serviceId: string, routeId: string) => {
   const esc = serviceId.replace(/'/g, "''")
   const tripsForService = await executeQuery(
     conn,
@@ -1240,11 +1249,11 @@ export const deleteServiceCascade = async (conn: any, serviceId: string, routeId
       `INSERT INTO EditTripsTable (row_id, route_id, service_id, trip_id, status) VALUES ('del_${tid}', '${rid}', '${sid}', '${tid}', 'deleted')`,
     )
   }
-  await deleteCalendar(conn, serviceId)
+  await deleteCalendarWrites(conn, serviceId)
   await refreshMaterializedTable(conn, "TripsTable")
 }
 
-export const deleteTripCascade = async (conn: any, tripId: string) => {
+const deleteTripCascadeWrites = async (conn: any, tripId: string) => {
   const tid = tripId.replace(/'/g, "''")
   // Remove any existing edit rows for this trip's stop times
   await conn.query(`DELETE FROM EditStopTimesTable WHERE trip_id = '${tid}'`)
@@ -1258,5 +1267,65 @@ export const deleteTripCascade = async (conn: any, tripId: string) => {
   } catch {
     /* stop_times table may not exist */
   }
-  await deleteTrip(conn, tripId)
+  await deleteTripWrites(conn, tripId)
 }
+
+// The saves above, each rechecking the stored validation for what it touched (the trip, its old and
+// new stops, route, service and shape are read before and after the writes in
+// gtfs-validation/recheck.ts).
+export const saveCalendarEdit = (
+  conn: any,
+  data: Parameters<typeof saveCalendarEditWrites>[1],
+  isNew: boolean,
+) =>
+  withRecheck(conn, { services: [data.service_id] }, () =>
+    saveCalendarEditWrites(conn, data, isNew),
+  )
+
+export const deleteCalendar = (conn: any, serviceId: string) =>
+  withRecheck(conn, { services: [serviceId] }, () => deleteCalendarWrites(conn, serviceId))
+
+export const saveTripEdit = (
+  conn: any,
+  data: Parameters<typeof saveTripEditWrites>[1],
+  isNew: boolean,
+) =>
+  withRecheck(
+    conn,
+    {
+      trips: [data.trip_id],
+      routes: [data.route_id],
+      services: [data.service_id],
+      shapes: [data.shape_id],
+    },
+    () => saveTripEditWrites(conn, data, isNew),
+  )
+
+export const deleteTrip = (conn: any, tripId: string) =>
+  withRecheck(conn, { trips: [tripId] }, () => deleteTripWrites(conn, tripId))
+
+export const saveStopTimesEdits = (
+  conn: any,
+  tripId: string,
+  stops: Parameters<typeof saveStopTimesEditsWrites>[2],
+  rerouteMetadata?: Parameters<typeof saveStopTimesEditsWrites>[3],
+) =>
+  withRecheck(conn, { trips: [tripId], stops: stops.map((stop) => stop.stop_id) }, () =>
+    saveStopTimesEditsWrites(conn, tripId, stops, rerouteMetadata),
+  )
+
+// The service and every trip it had (the cascade deletes them all).
+export const deleteServiceCascade = async (conn: any, serviceId: string, routeId: string) => {
+  let trips: string[] = []
+  try {
+    trips = (await fetchTripsForService(conn, serviceId)).map((row: any) => String(row.trip_id))
+  } catch (error) {
+    logger.warn("Recheck: could not list the service's trips:", error)
+  }
+  return withRecheck(conn, { services: [serviceId], trips }, () =>
+    deleteServiceCascadeWrites(conn, serviceId, routeId),
+  )
+}
+
+export const deleteTripCascade = (conn: any, tripId: string) =>
+  withRecheck(conn, { trips: [tripId] }, () => deleteTripCascadeWrites(conn, tripId))

@@ -1,5 +1,6 @@
 import type { ReactNode } from "react"
 import { Button } from "@/components/ui/button"
+import { useRecheckState } from "@/lib/gtfs-validation/recheckState"
 
 interface FormActionsProps {
   isBusy: boolean
@@ -34,6 +35,9 @@ export function FormActions({
   children,
 }: FormActionsProps) {
   const canSave = isValid && hasChanges && !isBusy
+  // After the writes, a save rechecks the edited parts of the stored validation (recheck.ts).
+  const { running } = useRecheckState()
+  const label = isBusy && running > 0 ? "Checking…" : busyLabel
 
   return (
     <div className="relative min-h-0">
@@ -56,7 +60,7 @@ export function FormActions({
           <div className="sticky top-1/3 flex items-center justify-center py-8">
             <div className="rounded-md border bg-background px-5 py-3 text-sm font-medium shadow-md flex items-center gap-3">
               <div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-              {busyLabel}
+              {label}
             </div>
           </div>
         </div>

@@ -1,12 +1,13 @@
 import { insertTableRow, editTableRow, editNewTableRow, deleteEditRow } from "./insertData"
 import { executeQuery } from "../QueryHelper"
 import { logger } from "@/lib/logger"
+import { withRecheck } from "@/lib/gtfs-validation/recheck"
 
 /**
  * Insert a new pathway connection
  * Uses EditPathwayTable to track new pathways
  */
-export const insertPathway = async (props: {
+const insertPathwayWrites = async (props: {
   conn: any
   pathway_id: string
   from_stop_id: string
@@ -86,7 +87,7 @@ export const insertPathway = async (props: {
  * Update an existing pathway connection
  * Uses EditPathwayTable to track edits
  */
-export const updatePathway = async (props: {
+const updatePathwayWrites = async (props: {
   conn: any
   SelectPathway: any
   formData: {
@@ -195,7 +196,7 @@ export const updatePathway = async (props: {
  * Delete a pathway connection
  * Uses EditPathwayTable to track deletions
  */
-export const deletePathway = async (props: { conn: any; SelectPathway: any }) => {
+const deletePathwayWrites = async (props: { conn: any; SelectPathway: any }) => {
   const { conn, SelectPathway } = props
 
   try {
@@ -309,3 +310,37 @@ export const generatePathwayId = async (props: { conn: any; prefix?: string }) =
     return `${prefix}_${Date.now()}`
   }
 }
+
+// The saves above, each rechecking the stored validation for the pathway and its end stops before
+// and after (gtfs-validation/recheck.ts adds the stations around them).
+export const insertPathway = (props: Parameters<typeof insertPathwayWrites>[0]) =>
+  withRecheck(
+    props.conn,
+    { pathways: [props.pathway_id], stops: [props.from_stop_id, props.to_stop_id] },
+    () => insertPathwayWrites(props),
+  )
+
+export const updatePathway = (props: Parameters<typeof updatePathwayWrites>[0]) =>
+  withRecheck(
+    props.conn,
+    {
+      pathways: [props.SelectPathway?.pathway_id],
+      stops: [
+        props.SelectPathway?.from_stop_id,
+        props.SelectPathway?.to_stop_id,
+        props.formData?.from_stop_id,
+        props.formData?.to_stop_id,
+      ],
+    },
+    () => updatePathwayWrites(props),
+  )
+
+export const deletePathway = (props: { conn: any; SelectPathway: any }) =>
+  withRecheck(
+    props.conn,
+    {
+      pathways: [props.SelectPathway?.pathway_id],
+      stops: [props.SelectPathway?.from_stop_id, props.SelectPathway?.to_stop_id],
+    },
+    () => deletePathwayWrites(props),
+  )
