@@ -123,12 +123,14 @@ test("row-level notices match by their row key; every row-number key is removed"
         { filename: "stop_times.txt" },
       ),
     },
-    missingName("S1", 7),
+    // the same fields as S1's stored notice, about another row: not S1's notice found again
+    missingName("S3", 7),
   ]
   const after = m.applyRecheck(
     before,
     [
       { kind: "stop", id: "S1" },
+      { kind: "stop", id: "S3" },
       { kind: "trip", id: "T1" },
     ],
     rows,
@@ -144,11 +146,43 @@ test("row-level notices match by their row key; every row-number key is removed"
     [
       "missing_recommended_field",
       { filename: "stops.txt", fieldName: "stop_name" },
-      { stop_id: "S1", parent_station: "" },
+      { stop_id: "S3", parent_station: "" },
     ],
   ])
   assert.ok(after.outcome.notices.slice(1).every((row) => row.origin === "edit"))
   assert.ok(after.outcome.notices.slice(1).every((row) => row.csvRowNumber === null))
+})
+
+test("a notice the recheck finds again unchanged keeps its row number and is not marked Edited", () => {
+  const before = stored([missingName("S1", 2), close("A", "B"), close("A", "B"), expired])
+  const rows = [
+    // S1's notice again, at the sub-feed's row number
+    missingName("S1", 9),
+    // one of the two identical stored notices: the other one goes
+    close("A", "B"),
+    close("A", "C"),
+  ]
+  const after = m.applyRecheck(
+    before,
+    [
+      { kind: "stop", id: "S1" },
+      { kind: "stop", id: "A" },
+    ],
+    rows,
+  )
+  assert.deepEqual(
+    after.outcome.notices.map((row) => [row.code, row.origin ?? "", row.csvRowNumber]),
+    [
+      ["missing_recommended_field", "", 2],
+      ["stops_too_close", "", null],
+      ["expired_calendar", "", null],
+      ["stops_too_close", "edit", null],
+    ],
+  )
+  assert.equal(after.outcome.notices[0], before.outcome.notices[0])
+  assert.equal(after.outcome.notices[1], before.outcome.notices[1])
+  assert.deepEqual(JSON.parse(after.outcome.notices[3].notice), { stopId1: "A", stopId2: "C" })
+  assert.deepEqual(after.outcome.counts, { errors: 0, warnings: 4, infos: 0 })
 })
 
 test("leaves a stored validation without notices as it is", () => {
@@ -197,4 +231,54 @@ test("replaceAllNotices keeps the stored rows a full validation repeats and adds
   assert.equal(after.outcome.notices[0], before.outcome.notices[0])
   assert.doesNotMatch(after.outcome.notices[2].notice, /csvRowNumber/)
   assert.deepEqual(after.outcome.counts, { errors: 1, warnings: 1, infos: 1 })
+})
+
+// The import reads a row key only for notices whose fields do not name their entity, and leaves
+// empty values out; a recheck reads every key column of every row-level notice's row.
+const sameDesc = (id, row, extra = {}) =>
+  notice(
+    "same_name_and_description_for_stop",
+    "WARNING",
+    { csvRowNumber: row, stopId: id, stopDesc: "Lake Merritt" },
+    { filename: "stops.txt", csvRowNumber: row, ...extra },
+  )
+
+test("a notice is found again whichever of its row's columns were read", () => {
+  const before = stored([
+    sameDesc("LAKE_1", 40),
+    notice(
+      "missing_recommended_field",
+      "WARNING",
+      { filename: "stops.txt", csvRowNumber: 9, fieldName: "stop_name" },
+      { filename: "stops.txt", csvRowNumber: 9, rowKey: { stop_id: "S1" } },
+    ),
+  ])
+  const rows = [
+    sameDesc("LAKE_1", 3, { rowKey: { stop_id: "LAKE_1", parent_station: "LAKE" } }),
+    missingName("S1", 4),
+  ]
+  const after = m.applyRecheck(
+    before,
+    [
+      { kind: "stop", id: "LAKE_1" },
+      { kind: "stop", id: "S1" },
+    ],
+    rows,
+  )
+  assert.equal(after.outcome.notices.length, 2)
+  assert.equal(after.outcome.notices[0], before.outcome.notices[0])
+  assert.equal(after.outcome.notices[1], before.outcome.notices[1])
+  assert.equal(
+    after.outcome.notices.some((row) => row.origin === "edit"),
+    false,
+  )
+})
+
+test("replaceAllNotices tells apart notices that differ only in their row", () => {
+  // S1's name was fixed: a full validation finds only S2's missing name, with the same fields.
+  const before = stored([missingName("S1", 2), missingName("S2", 3)])
+  const after = m.replaceAllNotices(before, [missingName("S2", 5)])
+  assert.equal(after.outcome.notices.length, 1)
+  assert.equal(after.outcome.notices[0], before.outcome.notices[1])
+  assert.deepEqual(after.outcome.notices[0].rowKey, { stop_id: "S2", parent_station: "" })
 })
