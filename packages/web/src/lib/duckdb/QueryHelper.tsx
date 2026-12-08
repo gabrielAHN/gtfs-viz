@@ -184,6 +184,11 @@ export const fetchDistinctColumnValues = async (
   return executeColumnQuery(conn, query, column)
 }
 
+// The merged rows of a table: the Edit table's new/edited rows plus the imported rows that no edit
+// replaces or deletes. The Edit tables' row_id is text and the imported tables' is an integer (the
+// trip, calendar and new-stop saves write 'edit_<id>', their deletes 'del_<id>'), so row ids
+// compare as text; an Edit row whose row_id is no imported row's (those saves) replaces the
+// imported row that has its merge id, as TripsView and CalendarView do.
 export const EditMergeQuery = (
   columns: string[],
   mappedColumns: string[],
@@ -194,32 +199,58 @@ export const EditMergeQuery = (
   SELECT ${columns.join(", ")}
   FROM (
     SELECT
-      edt.row_id,
+      CAST(edt.row_id AS VARCHAR) AS row_id,
       ${mappedColumns.join(", ")}
     FROM ${editTable} edt
     WHERE edt.status IN ('new', 'edit', 'new edit')
     UNION ALL
     SELECT
-      st.row_id,
+      CAST(st.row_id AS VARCHAR) AS row_id,
       ${columns.join(", ")}
     FROM ${tableName} st
     WHERE NOT EXISTS (
       SELECT 1
       FROM ${editTable} edt
-      WHERE edt.row_id = st.row_id
-        AND edt.status = 'deleted'
+      WHERE edt.status IN ('deleted', 'edit')
+        AND CAST(edt.row_id AS VARCHAR) = CAST(st.row_id AS VARCHAR)
     )
     AND NOT EXISTS (
       SELECT 1
       FROM ${editTable} edt
-      WHERE edt.row_id = st.row_id
-        AND edt.status = 'edit'
-    )
-    AND NOT EXISTS (
-      SELECT 1
-      FROM ${editTable} edt
-      WHERE edt.${merge_id} = st.${merge_id}
-        AND edt.status = 'new edit'
+      WHERE edt.status IN ('deleted', 'edit', 'new edit')
+        AND edt.${merge_id} = st.${merge_id}
+        AND (
+          edt.status = 'new edit'
+          OR NOT EXISTS (
+            SELECT 1
+            FROM ${tableName} b
+            WHERE CAST(b.row_id AS VARCHAR) = CAST(edt.row_id AS VARCHAR)
+          )
+        )
     )
   ) combined
 `
+
+// The export's query for one table, and its columns: the imported table's columns (minus the
+// removed ones), each filled from the Edit table's column of the same name. Shared by the export
+// (DataExporting/exportingData.tsx) and the recheck's sub-feed (DataExporting/subFeed.ts), so both
+// read the same rows.
+export const mergedExportQuery = async (
+  conn: any,
+  table: {
+    name: string
+    removeList: readonly string[]
+    editTable: string
+    mergeId: string
+  },
+): Promise<{ columns: string[]; query: string }> => {
+  const columns = await generateDynamicSelectQuery(conn, table.name, [...table.removeList])
+  const editColumns = await generateDynamicSelectQuery(conn, table.editTable)
+  const mapped = columns.map((col) =>
+    editColumns.includes(col) ? `COALESCE(edt.${col}, NULL) AS ${col}` : `NULL AS ${col}`,
+  )
+  return {
+    columns,
+    query: EditMergeQuery(columns, mapped, table.name, table.editTable, table.mergeId),
+  }
+}
