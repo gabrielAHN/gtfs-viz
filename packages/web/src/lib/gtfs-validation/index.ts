@@ -34,3 +34,16 @@ export {
   type SummaryRow,
   type ValidationReport,
 } from "./report"
+export {
+  FILE_ENTITIES,
+  NOTICE_SUBJECTS,
+  ROW_KEY_COLUMNS,
+  buildSubjectIndex,
+  entityKey,
+  noticeFields,
+  noticeMentions,
+  noticeSubjects,
+  parseEntityKey,
+  type EntityKind,
+  type EntityRef,
+} from "./entities"

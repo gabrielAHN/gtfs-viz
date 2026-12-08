@@ -13,6 +13,12 @@ export type NoticeRow = {
   filename: string | null
   csvRowNumber: number | null
   notice: string
+  // The ids of the notice's row (entities.ts ROW_KEY_COLUMNS), read by the validation client for
+  // row-level notices, whose fields name only the file and row number. Not part of the downloads.
+  rowKey?: Record<string, string>
+  // "edit": found when an edit was saved, by rechecking the edited rows; row numbers in the notice
+  // refer to the rechecked rows, not the imported file. Not part of the downloads.
+  origin?: "edit"
 }
 
 export type Counts = { errors: number; warnings: number; infos: number }
