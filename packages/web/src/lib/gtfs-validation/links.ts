@@ -1,0 +1,172 @@
+// Where in GTFS Viz a validation notice is best shown: its primary subject's view (a station's
+// page, a platform on its station's parts map, a stop on the stops map, a trip in the trips table,
+// a route's page, a service on its route's service tab, a pathway on its station's pathways).
+//
+// The mapping is pure. What it needs to know about the dataset (a stop's location type and
+// parent, which trip uses a shape, ...) comes in as a `LinkLookup`, which
+// lib/duckdb/DataFetching/fetchValidationLinks.ts reads from the app's current data, edits included.
+import { entityKey, parseEntityKey, type EntityRef } from "./entities"
+
+// A TanStack Router target: `to` is the route's path pattern (with `$param`s in `params`).
+export type LinkTarget = {
+  to: string
+  params?: Record<string, string>
+  search?: Record<string, string>
+}
+
+// What the dataset says about a stop, from stops.txt as edited.
+export type StopLookup = {
+  // GTFS location_type; a missing value is 0 (a stop or platform).
+  locationType: number
+  parentStation: string | null
+}
+
+export type LinkLookup = {
+  // The stops that were asked for, and their parents and grandparents (to find a station).
+  stops: ReadonlyMap<string, StopLookup>
+  // Pathways that exist, with their two ends.
+  pathways: ReadonlyMap<string, { fromStopId: string | null; toStopId: string | null }>
+  routes: ReadonlySet<string>
+  trips: ReadonlySet<string>
+  // A route one of whose trips uses the service; absent when no trip uses it.
+  serviceRoutes: ReadonlyMap<string, string>
+  // A trip that uses the shape; absent when no trip uses it.
+  shapeTrips: ReadonlyMap<string, string>
+}
+
+export const emptyLinkLookup = (): LinkLookup => ({
+  stops: new Map(),
+  pathways: new Map(),
+  routes: new Set(),
+  trips: new Set(),
+  serviceRoutes: new Map(),
+  shapeTrips: new Map(),
+})
+
+const STATION = 1
+
+// The ids a set of subjects needs the lookup to answer, by kind (what fetchValidationLinks reads).
+export type LinkIds = {
+  stops: string[]
+  pathways: string[]
+  routes: string[]
+  trips: string[]
+  services: string[]
+  shapes: string[]
+}
+
+export const linkIds = (refs: readonly EntityRef[]): LinkIds => {
+  const sets = {
+    stop: new Set<string>(),
+    pathway: new Set<string>(),
+    route: new Set<string>(),
+    trip: new Set<string>(),
+    service: new Set<string>(),
+    shape: new Set<string>(),
+  }
+  for (const ref of refs) sets[ref.kind].add(ref.id)
+  const sorted = (set: Set<string>) => [...set].sort()
+  return {
+    stops: sorted(sets.stop),
+    pathways: sorted(sets.pathway),
+    routes: sorted(sets.route),
+    trips: sorted(sets.trip),
+    services: sorted(sets.service),
+    shapes: sorted(sets.shape),
+  }
+}
+
+// The station a stop belongs to: itself when it is one, else its parent, else its grandparent
+// (a boarding area's parent is a platform), when that is a station.
+export const stationOfStop = (id: string, lookup: LinkLookup): string | null => {
+  let current = id
+  for (let depth = 0; depth < 3; depth++) {
+    const stop = lookup.stops.get(current)
+    if (!stop) return null
+    if (stop.locationType === STATION) return current
+    if (!stop.parentStation) return null
+    current = stop.parentStation
+  }
+  return null
+}
+
+const stopTarget = (id: string, lookup: LinkLookup): LinkTarget | null => {
+  const stop = lookup.stops.get(id)
+  if (!stop) return null
+  if (stop.locationType === STATION) {
+    return { to: "/stations/station/$stationId", params: { stationId: id } }
+  }
+  if (stop.parentStation) {
+    const station = stationOfStop(stop.parentStation, lookup)
+    if (station) {
+      return {
+        to: "/stations/station/$stationId/parts",
+        params: { stationId: station },
+        search: { selectedPartId: id },
+      }
+    }
+  }
+  return { to: "/stops/map", search: { selectedStopId: id } }
+}
+
+const tripTarget = (id: string, lookup: LinkLookup): LinkTarget | null =>
+  lookup.trips.has(id) ? { to: "/trips/table", search: { selectedTripId: id } } : null
+
+// The view that best shows the entity, or null when there is none: the entity no longer exists
+// (deleted, or a foreign key's missing parent), nothing in the dataset uses it (an unused shape,
+// a service without trips) or it has no view of its own.
+export const noticeLinkTarget = (ref: EntityRef, lookup: LinkLookup): LinkTarget | null => {
+  switch (ref.kind) {
+    case "stop":
+      return stopTarget(ref.id, lookup)
+    case "trip":
+      return tripTarget(ref.id, lookup)
+    case "route":
+      return lookup.routes.has(ref.id)
+        ? { to: "/routes/route/$routeId", params: { routeId: ref.id } }
+        : null
+    case "service": {
+      const routeId = lookup.serviceRoutes.get(ref.id)
+      return routeId === undefined
+        ? null
+        : {
+            to: "/routes/service",
+            search: { selectedRouteId: routeId, selectedServiceId: ref.id },
+          }
+    }
+    case "shape": {
+      const tripId = lookup.shapeTrips.get(ref.id)
+      return tripId === undefined ? null : tripTarget(tripId, lookup)
+    }
+    case "pathway": {
+      const pathway = lookup.pathways.get(ref.id)
+      if (!pathway) return null
+      const station =
+        (pathway.fromStopId && stationOfStop(pathway.fromStopId, lookup)) ||
+        (pathway.toStopId && stationOfStop(pathway.toStopId, lookup)) ||
+        null
+      return station
+        ? {
+            to: "/stations/pathways",
+            search: { selectedStationId: station, selectedPathwayId: ref.id },
+          }
+        : null
+    }
+  }
+}
+
+// The Validation page's search parameters: `code` (a notice code) and `subject` (`kind:id`).
+// Anything else, or a malformed value, is dropped.
+export type ValidationSearch = { code?: string; subject?: string }
+
+export const validationSearch = (search: Record<string, unknown>): ValidationSearch => {
+  const result: ValidationSearch = {}
+  if (typeof search.code === "string" && /^[a-z][a-z0-9_]*$/.test(search.code)) {
+    result.code = search.code
+  }
+  if (typeof search.subject === "string") {
+    const ref = parseEntityKey(search.subject)
+    if (ref) result.subject = entityKey(ref)
+  }
+  return result
+}

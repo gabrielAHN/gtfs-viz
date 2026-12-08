@@ -258,7 +258,7 @@ export type StatusBadge = {
   // No badge when null.
   variant: "destructive" | "secondary" | "outline" | null
   text: string | null
-  // The Validation status link's accessible name.
+  // The Validation menu item's accessible name.
   label: string
 }
 
@@ -266,17 +266,17 @@ const plural = (count: number, word: string) =>
   `${count.toLocaleString()} ${word}${count === 1 ? "" : "s"}`
 
 const PROBLEM_LABELS: Record<Exclude<ValidationOutcome["status"], "complete">, string> = {
-  cancelled: "Validation status: validation skipped",
-  "too-large": "Validation status: too large to validate in the browser",
-  unavailable: "Validation status: validation not available",
-  "out-of-memory": "Validation status: browser ran out of memory",
-  failed: "Validation status: validation failed",
+  cancelled: "Validation: validation skipped",
+  "too-large": "Validation: too large to validate in the browser",
+  unavailable: "Validation: validation not available",
+  "out-of-memory": "Validation: browser ran out of memory",
+  failed: "Validation: validation failed",
 }
 
 // `running`: a validation of the dataset is going on.
 export const statusBadge = (value: StoredValidation | null, running = false): StatusBadge => {
-  if (running) return { variant: "outline", text: "…", label: "Validation status: validating" }
-  if (!value) return { variant: null, text: null, label: "Validation status: not validated" }
+  if (running) return { variant: "outline", text: "…", label: "Validation: validating" }
+  if (!value) return { variant: null, text: null, label: "Validation: not validated" }
   const { outcome } = value
   if (value.skipped) return { variant: null, text: null, label: PROBLEM_LABELS.cancelled }
   if (outcome.status !== "complete") {
@@ -284,9 +284,9 @@ export const statusBadge = (value: StoredValidation | null, running = false): St
   }
   const { errors, warnings } = outcome.counts
   if (errors === 0 && warnings === 0) {
-    return { variant: "outline", text: "OK", label: "Validation status: no errors or warnings" }
+    return { variant: "outline", text: "OK", label: "Validation: no errors or warnings" }
   }
-  const label = `Validation status: ${plural(errors, "error")}, ${plural(warnings, "warning")}`
+  const label = `Validation: ${plural(errors, "error")}, ${plural(warnings, "warning")}`
   return errors > 0
     ? { variant: "destructive", text: errors.toLocaleString(), label }
     : { variant: "secondary", text: warnings.toLocaleString(), label }

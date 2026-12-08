@@ -1,0 +1,200 @@
+// The troubled rows of one notice code: each notice with the entity it is about, its fields and,
+// on the Validation page, a link to the view in GTFS Viz that best shows it.
+import { useMemo, useState } from "react"
+import { Link } from "@tanstack/react-router"
+import { useQuery } from "@tanstack/react-query"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { useDuckDB } from "@/context/duckdb.client"
+import { fetchValidationLinks } from "@/lib/duckdb/DataFetching/fetchValidationLinks"
+import { noticeFields, noticeSubjects, subjectLabel } from "@/lib/gtfs-validation/entities"
+import {
+  emptyLinkLookup,
+  linkIds,
+  noticeLinkTarget,
+  type LinkLookup,
+} from "@/lib/gtfs-validation/links"
+import type { NoticeRow } from "@/lib/gtfs-validation/report"
+
+export const NOTICE_PAGE_SIZE = 25
+
+const MAX_VALUE_CHARS = 60
+
+// A notice value as shown: strings, numbers and booleans as they are, anything else as JSON.
+const valueText = (value: unknown): string => {
+  if (value === null || value === undefined) return ""
+  if (typeof value === "string") return value
+  if (typeof value === "number" || typeof value === "boolean") return String(value)
+  try {
+    return JSON.stringify(value)
+  } catch {
+    return String(value)
+  }
+}
+
+// The union of the notices' field names, in the order they first appear.
+export const noticeColumns = (rows: readonly NoticeRow[]): string[] => {
+  const columns: string[] = []
+  const seen = new Set<string>()
+  for (const row of rows) {
+    for (const key of Object.keys(noticeFields(row))) {
+      if (!seen.has(key)) {
+        seen.add(key)
+        columns.push(key)
+      }
+    }
+  }
+  return columns
+}
+
+type NoticeSectionProps = {
+  // Element id, so the code row's button can name what it expands.
+  id: string
+  code: string
+  // The notices on screen, and how many the code has.
+  visible: readonly NoticeRow[]
+  total: number
+  onShowMore: () => void
+}
+
+type NoticeTableProps = NoticeSectionProps & {
+  // null while the links load; undefined when the table has no Open column.
+  lookup: LinkLookup | null | undefined
+}
+
+const plural = (count: number) => count.toLocaleString()
+
+function NoticeTable({ id, code, visible, total, onShowMore, lookup }: NoticeTableProps) {
+  const columns = useMemo(() => noticeColumns(visible), [visible])
+  const showLinks = lookup !== undefined
+
+  return (
+    <div id={id} className="flex flex-col gap-2 p-2" data-testid={`notices-${code}`}>
+      <div className="max-w-full overflow-x-auto rounded-md border bg-background">
+        <table className="w-max min-w-full text-left text-xs">
+          <caption className="sr-only">{`Notices of ${code}`}</caption>
+          <thead>
+            <tr className="border-b bg-muted/50 text-muted-foreground">
+              <th scope="col" className="px-2 py-1.5 font-medium">
+                Subject
+              </th>
+              {columns.map((column) => (
+                <th key={column} scope="col" className="px-2 py-1.5 font-mono font-medium">
+                  {column}
+                </th>
+              ))}
+              {showLinks && (
+                <th scope="col" className="px-2 py-1.5 font-medium">
+                  Open
+                </th>
+              )}
+            </tr>
+          </thead>
+          <tbody>
+            {visible.map((row, index) => {
+              const subject = noticeSubjects(row)[0]
+              const fields = noticeFields(row)
+              const target = subject && lookup ? noticeLinkTarget(subject, lookup) : null
+              return (
+                <tr key={index} className="border-b last:border-0 align-top">
+                  <td className="whitespace-nowrap px-2 py-1.5">
+                    {subject ? subjectLabel(subject) : "—"}
+                    {row.origin === "edit" && (
+                      <Badge variant="secondary" className="ml-2 px-1.5 py-0 text-[10px]">
+                        Edited
+                      </Badge>
+                    )}
+                  </td>
+                  {columns.map((column) => {
+                    const full = valueText(fields[column])
+                    const text =
+                      full.length > MAX_VALUE_CHARS ? `${full.slice(0, MAX_VALUE_CHARS)}…` : full
+                    return (
+                      <td
+                        key={column}
+                        title={full.length > MAX_VALUE_CHARS ? full : undefined}
+                        className="whitespace-nowrap px-2 py-1.5 font-mono"
+                      >
+                        {text}
+                      </td>
+                    )
+                  })}
+                  {showLinks && (
+                    <td className="whitespace-nowrap px-2 py-1.5">
+                      {target && subject ? (
+                        <Link
+                          to={target.to as string}
+                          params={target.params as never}
+                          search={target.search as never}
+                          aria-label={`Open ${subjectLabel(subject)}`}
+                          className="font-medium text-primary underline-offset-4 hover:underline"
+                        >
+                          Open
+                        </Link>
+                      ) : lookup === null && subject ? (
+                        <span aria-hidden="true" className="text-muted-foreground">
+                          …
+                        </span>
+                      ) : null}
+                    </td>
+                  )}
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="text-xs text-muted-foreground" aria-live="polite">
+          {`Showing ${plural(visible.length)} of ${plural(total)}`}
+        </p>
+        {total > visible.length && (
+          <Button variant="outline" size="sm" className="h-8" onClick={onShowMore}>
+            {`Show ${NOTICE_PAGE_SIZE} more`}
+          </Button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+// The notice table with Open links, whose lookup is read from the dataset for the rows on screen.
+function LinkedNoticeTable(props: NoticeSectionProps) {
+  const duckDB = useDuckDB()
+  const conn = duckDB?.conn
+  const ids = useMemo(
+    () => linkIds(props.visible.flatMap((row) => noticeSubjects(row).slice(0, 1))),
+    [props.visible],
+  )
+  const { data } = useQuery({
+    queryKey: ["validationLinks", props.code, ids],
+    queryFn: () => fetchValidationLinks(conn, ids),
+    enabled: !!conn && (duckDB?.initialized ?? false),
+    placeholderData: (previous) => previous,
+  })
+  return <NoticeTable {...props} lookup={data ?? (conn ? null : emptyLinkLookup())} />
+}
+
+type NoticeRowsProps = {
+  id: string
+  code: string
+  rows: readonly NoticeRow[]
+  // Whether the table has Open links (the Validation page); the importer's dialog has none.
+  links: boolean
+}
+
+export default function NoticeRows({ links, rows, ...props }: NoticeRowsProps) {
+  const [shown, setShown] = useState(NOTICE_PAGE_SIZE)
+  const visible = useMemo(() => rows.slice(0, shown), [rows, shown])
+  const section = {
+    ...props,
+    visible,
+    total: rows.length,
+    onShowMore: () => setShown((count) => count + NOTICE_PAGE_SIZE),
+  }
+  return links ? (
+    <LinkedNoticeTable {...section} />
+  ) : (
+    <NoticeTable {...section} lookup={undefined} />
+  )
+}
