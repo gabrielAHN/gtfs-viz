@@ -8,6 +8,12 @@ import {
 } from "@/lib/duckdb/DataEditing/insertData"
 import { formatSqlValue } from "@/lib/duckdb/QueryHelper"
 import { logger } from "@/lib/logger"
+import {
+  editTableSeeds,
+  recheckAfterSave,
+  recheckBefore,
+  withRecheck,
+} from "@/lib/gtfs-validation/recheck"
 
 const EDIT_TABLE_TO_MATERIALIZED: Record<string, string[]> = {
   EditStopTable: ["StopsTable", "StationsTable"],
@@ -17,9 +23,9 @@ const EDIT_TABLE_TO_MATERIALIZED: Record<string, string[]> = {
   EditStopTimesTable: ["TripsTable"],
 }
 
-export const mutationEditStationFn = async ({ conn, formData, SelectStation }) => {
+const mutationEditStationFnWrites = async ({ conn, formData, SelectStation }) => {
   if (SelectStation.status === "") {
-    editTableRow({
+    await editTableRow({
       conn,
       table: "EditStopTable",
       column: "row_id",
@@ -37,7 +43,7 @@ export const mutationEditStationFn = async ({ conn, formData, SelectStation }) =
       },
     })
   } else if (SelectStation.status === "new" || SelectStation.status === "new edit") {
-    editNewTableRow({
+    await editNewTableRow({
       conn,
       table: "EditStopTable",
       column: "row_id",
@@ -56,7 +62,7 @@ export const mutationEditStationFn = async ({ conn, formData, SelectStation }) =
       },
     })
   } else if (SelectStation.status === "edit") {
-    editNewTableRow({
+    await editNewTableRow({
       conn,
       table: "EditStopTable",
       column: "stop_id",
@@ -77,8 +83,8 @@ export const mutationEditStationFn = async ({ conn, formData, SelectStation }) =
   }
 }
 
-export const mutationAddStationFn = async ({ conn, formData }) => {
-  insertTableRow({
+const mutationAddStationFnWrites = async ({ conn, formData }) => {
+  await insertTableRow({
     conn,
     table: "EditStopTable",
     formData: {
@@ -96,7 +102,7 @@ export const mutationAddStationFn = async ({ conn, formData }) => {
   })
 }
 
-export const mutationExportFn = async ({
+const mutationExportFnWrites = async ({
   conn,
   mutateType,
   SelectStation,
@@ -139,7 +145,7 @@ export const mutationExportFn = async ({
   }
 }
 
-export const mutationUpgradeToStationFn = async ({ conn, SelectStation }) => {
+const mutationUpgradeToStationFnWrites = async ({ conn, SelectStation }) => {
   if (SelectStation?.location_type_name !== "Stop") {
     throw new Error(
       `Only stops with type 'Stop' can be upgraded to stations. Current type: ${SelectStation?.location_type_name}`,
@@ -151,7 +157,7 @@ export const mutationUpgradeToStationFn = async ({ conn, SelectStation }) => {
   }
 
   if (SelectStation?.status === "new edit" || SelectStation?.status === "new") {
-    editNewTableRow({
+    await editNewTableRow({
       conn,
       table: "EditStopTable",
       column: "row_id",
@@ -195,7 +201,7 @@ export const mutationUpgradeToStationFn = async ({ conn, SelectStation }) => {
           normalizeParent(original.parent_station) === null
 
         if (matchesOriginal) {
-          deleteEditRow({
+          await deleteEditRow({
             conn,
             table: "EditStopTable",
             formData: {
@@ -209,7 +215,7 @@ export const mutationUpgradeToStationFn = async ({ conn, SelectStation }) => {
       logger.warn("Could not check original state, proceeding with edit:", error)
     }
 
-    editNewTableRow({
+    await editNewTableRow({
       conn,
       table: "EditStopTable",
       old_stop: SelectStation.row_id,
@@ -227,7 +233,7 @@ export const mutationUpgradeToStationFn = async ({ conn, SelectStation }) => {
       },
     })
   } else if (SelectStation.status === "") {
-    editTableRow({
+    await editTableRow({
       conn,
       table: "EditStopTable",
       column: "row_id",
@@ -246,7 +252,7 @@ export const mutationUpgradeToStationFn = async ({ conn, SelectStation }) => {
   }
 }
 
-export const mutationDowngradeToStopFn = async ({ conn, SelectStation }) => {
+const mutationDowngradeToStopFnWrites = async ({ conn, SelectStation }) => {
   if (SelectStation?.location_type_name !== "Station") {
     throw new Error(
       `Only stations with type 'Station' can be downgraded to stops. Current type: ${SelectStation?.location_type_name}`,
@@ -272,7 +278,7 @@ export const mutationDowngradeToStopFn = async ({ conn, SelectStation }) => {
     }
 
     if (child.status === "new edit" || child.status === "new") {
-      editNewTableRow({
+      await editNewTableRow({
         conn,
         table: "EditStopTable",
         column: "row_id",
@@ -315,7 +321,7 @@ export const mutationDowngradeToStopFn = async ({ conn, SelectStation }) => {
             normalizeParent(originalChild.parent_station) === null
 
           if (matchesOriginal) {
-            deleteEditRow({
+            await deleteEditRow({
               conn,
               table: "EditStopTable",
               formData: {
@@ -329,7 +335,7 @@ export const mutationDowngradeToStopFn = async ({ conn, SelectStation }) => {
         logger.warn("Could not check child original state, proceeding with edit:", error)
       }
 
-      editNewTableRow({
+      await editNewTableRow({
         conn,
         table: "EditStopTable",
         old_stop: child.row_id,
@@ -347,7 +353,7 @@ export const mutationDowngradeToStopFn = async ({ conn, SelectStation }) => {
         },
       })
     } else if (child.status === "") {
-      editTableRow({
+      await editTableRow({
         conn,
         table: "EditStopTable",
         column: "row_id",
@@ -367,7 +373,7 @@ export const mutationDowngradeToStopFn = async ({ conn, SelectStation }) => {
   }
 
   if (SelectStation?.status === "new edit" || SelectStation?.status === "new") {
-    editNewTableRow({
+    await editNewTableRow({
       conn,
       table: "EditStopTable",
       column: "row_id",
@@ -415,7 +421,7 @@ export const mutationDowngradeToStopFn = async ({ conn, SelectStation }) => {
           normalizeParent(original.parent_station) === null
 
         if (matchesOriginal) {
-          deleteEditRow({
+          await deleteEditRow({
             conn,
             table: "EditStopTable",
             formData: {
@@ -429,7 +435,7 @@ export const mutationDowngradeToStopFn = async ({ conn, SelectStation }) => {
       logger.warn("Could not check original state for downgrade, proceeding with edit:", error)
     }
 
-    editNewTableRow({
+    await editNewTableRow({
       conn,
       table: "EditStopTable",
       old_stop: SelectStation.row_id,
@@ -447,7 +453,7 @@ export const mutationDowngradeToStopFn = async ({ conn, SelectStation }) => {
       },
     })
   } else if (SelectStation.status === "") {
-    editTableRow({
+    await editTableRow({
       conn,
       table: "EditStopTable",
       column: "row_id",
@@ -466,7 +472,7 @@ export const mutationDowngradeToStopFn = async ({ conn, SelectStation }) => {
   }
 }
 
-export const mutationDeleteStationFn = async ({ conn, SelectStation }) => {
+const mutationDeleteStationFnWrites = async ({ conn, SelectStation }) => {
   if (!SelectStation?.stop_lat || !SelectStation?.stop_lon) {
     throw new Error("Stop/Station must have valid coordinates to be deleted")
   }
@@ -480,7 +486,7 @@ export const mutationDeleteStationFn = async ({ conn, SelectStation }) => {
     .then((result) => result.toArray().map((row: any) => row.toJSON()))
 
   if (SelectStation?.status === "new edit") {
-    deleteEditRow({
+    await deleteEditRow({
       conn,
       table: "EditStopTable",
       formData: {
@@ -488,7 +494,7 @@ export const mutationDeleteStationFn = async ({ conn, SelectStation }) => {
       },
     })
   } else if (SelectStation?.status === "new") {
-    deleteEditRow({
+    await deleteEditRow({
       conn,
       table: "EditStopTable",
       formData: {
@@ -496,7 +502,7 @@ export const mutationDeleteStationFn = async ({ conn, SelectStation }) => {
       },
     })
   } else if (SelectStation?.status === "edit") {
-    deleteEditRow({
+    await deleteEditRow({
       conn,
       table: "EditStopTable",
       formData: {
@@ -514,7 +520,7 @@ export const mutationDeleteStationFn = async ({ conn, SelectStation }) => {
 
     if (originalResult.length > 0) {
       const original = originalResult[0]
-      insertTableRow({
+      await insertTableRow({
         conn,
         table: "EditStopTable",
         formData: {
@@ -531,7 +537,7 @@ export const mutationDeleteStationFn = async ({ conn, SelectStation }) => {
       })
     }
   } else if (SelectStation.status === "") {
-    insertTableRow({
+    await insertTableRow({
       conn,
       table: "EditStopTable",
       formData: {
@@ -555,7 +561,7 @@ export const mutationDeleteStationFn = async ({ conn, SelectStation }) => {
     }
 
     if (platform.status === "new edit" || platform.status === "new") {
-      deleteEditRow({
+      await deleteEditRow({
         conn,
         table: "EditStopTable",
         formData: {
@@ -563,7 +569,7 @@ export const mutationDeleteStationFn = async ({ conn, SelectStation }) => {
         },
       })
     } else if (platform.status === "edit") {
-      deleteEditRow({
+      await deleteEditRow({
         conn,
         table: "EditStopTable",
         formData: {
@@ -581,7 +587,7 @@ export const mutationDeleteStationFn = async ({ conn, SelectStation }) => {
 
       if (originalPlatformResult.length > 0) {
         const original = originalPlatformResult[0]
-        insertTableRow({
+        await insertTableRow({
           conn,
           table: "EditStopTable",
           formData: {
@@ -598,7 +604,7 @@ export const mutationDeleteStationFn = async ({ conn, SelectStation }) => {
         })
       }
     } else if (platform.status === "") {
-      insertTableRow({
+      await insertTableRow({
         conn,
         table: "EditStopTable",
         formData: {
@@ -617,7 +623,7 @@ export const mutationDeleteStationFn = async ({ conn, SelectStation }) => {
   }
 }
 
-export const deleteStop = async ({ conn, SelectStop }) => {
+const deleteStopWrites = async ({ conn, SelectStop }) => {
   const stopStatus = SelectStop?.status ?? ""
   const stopFormData = {
     row_id: SelectStop.row_id,
@@ -661,4 +667,94 @@ export const deleteStop = async ({ conn, SelectStop }) => {
       formData: stopFormData,
     })
   }
+}
+
+// The saves above, each rechecking the stored validation for the stops it touched (old and new id,
+// old and new parent; the recheck adds the stations' families, see gtfs-validation/recheck.ts).
+export const mutationEditStationFn = (props: { conn: any; formData: any; SelectStation: any }) =>
+  withRecheck(
+    props.conn,
+    {
+      stops: [
+        props.SelectStation?.stop_id,
+        props.formData?.stopId,
+        props.SelectStation?.parent_station,
+        props.formData?.parent_station,
+      ],
+    },
+    () => mutationEditStationFnWrites(props),
+  )
+
+export const mutationAddStationFn = (props: { conn: any; formData: any }) =>
+  withRecheck(props.conn, { stops: [props.formData?.stopId, props.formData?.parent_station] }, () =>
+    mutationAddStationFnWrites(props),
+  )
+
+// Reverting one row or a whole Edit table: the seeds are the edited rows being reverted.
+export const mutationExportFn = async (props: Parameters<typeof mutationExportFnWrites>[0]) => {
+  const rowToRevert = props.selectedRow ?? props.SelectStation
+  const targetTable = props.tableName ?? props.TableName ?? ""
+  const rowIdField = props.rowIdField ?? "stop_id"
+  const seeds = await editTableSeeds(
+    props.conn,
+    targetTable,
+    props.mutateType === "row"
+      ? { column: rowIdField, value: rowToRevert?.[rowIdField] }
+      : undefined,
+  )
+  const pending = await recheckBefore(props.conn, seeds)
+  await mutationExportFnWrites(props)
+  await recheckAfterSave(pending)
+}
+
+export const mutationUpgradeToStationFn = (props: { conn: any; SelectStation: any }) =>
+  withRecheck(
+    props.conn,
+    { stops: [props.SelectStation?.stop_id, props.SelectStation?.parent_station] },
+    () => mutationUpgradeToStationFnWrites(props),
+  )
+
+export const mutationDowngradeToStopFn = (props: { conn: any; SelectStation: any }) =>
+  withRecheck(props.conn, { stops: [props.SelectStation?.stop_id] }, () =>
+    mutationDowngradeToStopFnWrites(props),
+  )
+
+export const mutationDeleteStationFn = (props: { conn: any; SelectStation: any }) =>
+  withRecheck(
+    props.conn,
+    { stops: [props.SelectStation?.stop_id, props.SelectStation?.parent_station] },
+    () => mutationDeleteStationFnWrites(props),
+  )
+
+export const deleteStop = (props: { conn: any; SelectStop: any }) =>
+  withRecheck(
+    props.conn,
+    { stops: [props.SelectStop?.stop_id, props.SelectStop?.parent_station] },
+    () => deleteStopWrites(props),
+  )
+
+// Reverting several edited rows at once (the Export page's grouped changes): one recheck for all.
+export const revertEditRows = async (
+  conn: any,
+  targets: readonly { table: string; field: string; value: unknown }[],
+) => {
+  const seeds: Record<string, (string | null | undefined)[]> = {}
+  for (const target of targets) {
+    const found = await editTableSeeds(conn, target.table, {
+      column: target.field,
+      value: target.value,
+    })
+    for (const [key, ids] of Object.entries(found)) seeds[key] = [...(seeds[key] ?? []), ...ids]
+  }
+  const pending = await recheckBefore(conn, seeds)
+  for (const target of targets) {
+    await mutationExportFnWrites({
+      conn,
+      mutateType: "row",
+      selectedRow: { [target.field]: target.value },
+      tableName: target.table,
+      rowIdField: target.field,
+    })
+  }
+  await recheckAfterSave(pending)
 }

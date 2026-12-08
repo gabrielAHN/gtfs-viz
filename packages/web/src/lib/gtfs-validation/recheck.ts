@@ -141,13 +141,28 @@ export const takeSnapshot = async (
   const calendarDates = from(sources, "calendar_dates")
 
   if (seeds.stops.length && stops) {
+    // The seeds and their children and grandchildren: a station's save also writes its parts
+    // (delete, downgrade), whose rows are compared too.
+    const ids = new Set(seeds.stops)
+    if (has(sources, "stops", "parent_station")) {
+      const kids = await rowsOf(
+        conn,
+        `SELECT c.stop_id FROM ${stops} c WHERE c.parent_station IN ${inList(seeds.stops)}
+         UNION SELECT g.stop_id FROM ${stops} g JOIN ${stops} c ON g.parent_station = c.stop_id
+           WHERE c.parent_station IN ${inList(seeds.stops)}`,
+      )
+      addAll(
+        ids,
+        kids.map((row) => text(row.stop_id)),
+      )
+    }
     const rows = await rowsOf(
       conn,
       `SELECT stop_id, stop_lat, stop_lon, stop_name, ${col(sources, "stops", "location_type")} AS location_type,
               ${col(sources, "stops", "parent_station")} AS parent_station
-       FROM ${stops} s WHERE stop_id IN ${inList(seeds.stops)}`,
+       FROM ${stops} s WHERE stop_id IN ${inList(ids)}`,
     )
-    for (const id of seeds.stops) {
+    for (const id of ids) {
       const own = rows.filter((row) => text(row.stop_id) === id)
       snap.stops[id] = {
         rows: sortedJson(own),
@@ -768,6 +783,52 @@ export const recheckAfterSave = (pending: PendingRecheck | null | undefined): Pr
 // Resolves once no recheck is queued or running (tests).
 export const rechecksIdle = async (): Promise<void> => {
   while (draining) await draining
+}
+
+// The seeds of an Edit table's rows (all of them, or those whose `column` is `value`): for saves
+// that revert or clear edits (the Export page).
+const EDIT_TABLE_SEEDS: Record<string, [keyof RecheckSeeds, string][]> = {
+  EditStopTable: [["stops", "stop_id"]],
+  EditPathwayTable: [
+    ["pathways", "pathway_id"],
+    ["stops", "from_stop_id"],
+    ["stops", "to_stop_id"],
+  ],
+  EditRouteTable: [["routes", "route_id"]],
+  EditTripsTable: [["trips", "trip_id"]],
+  EditStopTimesTable: [
+    ["trips", "trip_id"],
+    ["stops", "stop_id"],
+  ],
+  EditCalendarTable: [["services", "service_id"]],
+  EditCalendarDatesTable: [["services", "service_id"]],
+}
+
+export const editTableSeeds = async (
+  conn: any,
+  table: string,
+  where?: { column: string; value: unknown },
+): Promise<RecheckSeeds> => {
+  const columns = EDIT_TABLE_SEEDS[table]
+  if (!columns || !conn) return {}
+  try {
+    const filter =
+      where && /^\w+$/.test(where.column)
+        ? ` WHERE CAST(${where.column} AS VARCHAR) = ${quote(String(where.value ?? ""))}`
+        : ""
+    const rows = await rowsOf(
+      conn,
+      `SELECT DISTINCT ${columns.map(([, column]) => column).join(", ")} FROM ${table}${filter}`,
+    )
+    const seeds: Record<string, string[]> = {}
+    for (const [key, column] of columns) {
+      seeds[key] = [...(seeds[key] ?? []), ...clean(rows.map((row) => text(row[column])))]
+    }
+    return seeds as RecheckSeeds
+  } catch (error) {
+    logger.warn(`Recheck: could not read ${table}:`, error)
+    return {}
+  }
 }
 
 // One call for a save site whose writes are a single function: snapshot, write, recheck.
