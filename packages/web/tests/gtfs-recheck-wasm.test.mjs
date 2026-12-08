@@ -17,6 +17,9 @@
 // the app's own save function, which rechecks (S_k), and F_k is a full validation of the edited
 // export; S_k and F_k, normalised (no origin, rowKey or row numbers; JSON keys sorted) and each with
 // the entities and the row it is about (noticeSubjects, rowPosition), must be equal as multisets.
+// A feed with two stop times of one trip that have the same notice (such as rows-feed) gets a first
+// step that removes one of them: as "equal" cannot tell a kept notice from the recheck's copy, the
+// other's notice must also stay as the import found it (its row number, not Edited).
 import assert from "node:assert/strict"
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises"
 import { createServer } from "node:http"
@@ -209,7 +212,8 @@ async function pageRun({ files, date, plan, compare, label }) {
       return `${row.code} ${notice}`
     }
     // Two stop times of one trip with the same row-level notice (equal apart from row numbers): the
-    // trip, and the stop_sequence of the first of the two in stored order.
+    // trip, the notice without row numbers, the first of the two in stored order (the plan removes
+    // its stop time) and the second (kept), each with its row number.
     const repeatedRowNotice = (notices) => {
       const seen = new Map()
       for (const row of notices) {
@@ -221,6 +225,9 @@ async function pageRun({ files, date, plan, compare, label }) {
             tripId: String(first.rowKey.trip_id),
             stopSequence: Number(first.rowKey.stop_sequence),
             code: first.code,
+            finding: plain(first),
+            removedRow: first.csvRowNumber,
+            keptRow: row.csvRowNumber,
           }
         seen.set(id, row)
       }
@@ -383,6 +390,8 @@ async function pageRun({ files, date, plan, compare, label }) {
 
     let fatal = null
     const behaviour = []
+    // The twin step's notices with the twin's finding, before and after its save.
+    let twinKept = null
     try {
       if (plan === "bart") {
         // Only in a feed that has two stop times of one trip with the same row-level notice, such
@@ -393,8 +402,10 @@ async function pageRun({ files, date, plan, compare, label }) {
         note(
           `two stop times with the same notice: ${twin ? JSON.stringify(twin) : "none in this feed"}`,
         )
-        if (twin)
-          await step(
+        if (twin) {
+          const sameFinding = (rows) => rows.filter((row) => plain(row) === twin.finding)
+          const before = sameFinding(app.getValidationStatus().outcome.notices).length
+          const result = await step(
             "remove one of two stop times with the same notice",
             "saveStopTimesEdits",
             async () =>
@@ -404,6 +415,17 @@ async function pageRun({ files, date, plan, compare, label }) {
                 (await tripStops(twin.tripId)).filter((s) => s.stop_sequence !== twin.stopSequence),
               ),
           )
+          // "equal" cannot tell a kept notice from the recheck's copy of it: check that the notice
+          // of the row that still has the problem stays as the import found it.
+          twinKept = {
+            ...twin,
+            before,
+            after: sameFinding(result.stored).map((row) => ({
+              origin: row.origin ?? null,
+              csvRowNumber: row.csvRowNumber ?? null,
+            })),
+          }
+        }
         const a10 = await stopRow("A10-1")
         const a20 = await stopRow("A20-1")
         await step("move a stop next to another", "mutationEditStationFn", () =>
@@ -857,6 +879,7 @@ async function pageRun({ files, date, plan, compare, label }) {
     return {
       fatal,
       behaviour,
+      twinKept,
       importMs,
       s0: {
         notices: s0.notices,
@@ -1065,6 +1088,7 @@ test(
       scenarios,
       fatal: out.fatal,
       behaviour: out.behaviour,
+      twinKept: out.twinKept,
       log: out.log,
       console: consoleLines.slice(0, 200),
       wallS: (Date.now() - t0) / 1000,
@@ -1115,5 +1139,18 @@ test(
       }
     }
     if (plan === "bart") assert.ok(scenarios.length >= 19)
+    // The twin step (rows-feed): one notice fewer with the twin's finding, none of them Edited; the
+    // kept stop time's notice keeps its row number and the removed one's is gone.
+    if (out.twinKept) {
+      const { before, after, keptRow, removedRow } = out.twinKept
+      const rows = after.map((row) => row.csvRowNumber)
+      assert.ok(
+        after.length === before - 1 &&
+          after.every((row) => row.origin !== "edit") &&
+          rows.includes(keptRow) &&
+          !rows.includes(removedRow),
+        `the twin's notice after removing one of the two: ${JSON.stringify(out.twinKept)}`,
+      )
+    }
   },
 )
