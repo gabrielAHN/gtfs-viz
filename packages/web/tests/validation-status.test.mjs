@@ -1,8 +1,9 @@
 // The stored validation behind the header's Validation status item
 // (src/lib/gtfs-validation/status.ts): persist and restore through sessionStorage, the quota
 // fallback, malformed JSON, clear and subscribe; the badge and accessible name for every outcome;
-// the zip check a browser import makes before it imports (importFlow.ts), which validates nothing;
-// validation on request (onDemand.ts) with a fake runner; and when the report dialog opens.
+// the zip check and the validation a browser import makes before it imports (importFlow.ts) with
+// fakes: unreadable, no stops.txt, valid, Skip, Cancel, outcomes that do not block; and when the
+// report dialog opens.
 import assert from "node:assert/strict"
 import { fileURLToPath } from "node:url"
 import test from "node:test"
@@ -429,13 +430,12 @@ test("no stops.txt: invalid, with the zip check's error, not imported", async ()
   assert.equal(checks, 1)
 })
 
-test("valid feed: imported without a validation", async () => {
+test("valid feed: the zip check says to import", async () => {
   const check = zipCheck()
   assert.deepEqual(await flow.checkBeforeImport({ zipCheck: check }), {
     kind: "import",
     zipCheck: check,
   })
-  assert.equal(flow.validateBeforeImport, undefined)
 })
 
 test("cancel before or during the zip check: nothing", async () => {
@@ -462,177 +462,211 @@ test("cancel before or during the zip check: nothing", async () => {
   assert.equal(checks, 0)
 })
 
-// --- validation on request (onDemand.ts) ----------------------------------------------------------
+// --- validateBeforeImport -------------------------------------------------------------------------
 
-// onDemand.ts with the status store it writes to, in one fresh module instance per test.
-const onDemandCode = await bundle(
-  null,
-  'export * from "./onDemand"\nexport { getValidationStatus, setValidationStatus } from "./status"\n',
-)
-const loadOnDemand = () => {
-  globalThis.sessionStorage = fakeStorage()
-  const code = `${onDemandCode}\n// instance ${++instance}\n`
-  return import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`)
-}
+const fileOf = (name = "bart-ok.zip") => ({ name })
 
-const file = (name = "bart-ok.zip") => ({ name })
-
-// A runner that reports progress, then waits until `finish` is called or its signal aborts.
-const controlledRunner = () => {
-  const calls = []
-  const runner = (given, signal, onProgress) =>
+// The importer's pieces as fakes: a store that records what was stored, and a validation runner that
+// waits until `finish` is called or its signal aborts (then it settles once "its database is gone").
+const harness = () => {
+  const stored = []
+  const events = []
+  const runs = []
+  const validate = ({ zipCheck: given, signal }) =>
     new Promise((resolve) => {
-      const call = {
-        file: given,
-        signal,
-        onProgress,
-        finish: (outcome) => resolve(outcome),
-      }
-      calls.push(call)
-      onProgress({ percent: 10, message: "Loading the feed" })
-      signal.addEventListener("abort", () =>
+      const run = { zipCheck: given, signal, finish: (outcome) => resolve(outcome) }
+      runs.push(run)
+      events.push("validate started")
+      signal.addEventListener("abort", () => {
+        events.push("validation database gone")
         resolve({
-          label: given.name,
+          label: "bart-ok.zip",
           date: "2026-12-01",
           status: "cancelled",
           message: "Validation cancelled.",
-        }),
-      )
+        })
+      })
     })
-  return { calls, runner }
+  return {
+    stored,
+    events,
+    runs,
+    options: (extra = {}) => ({
+      file: fileOf(),
+      zipCheck: zipCheck(),
+      validate,
+      store: (value) => {
+        events.push("stored")
+        stored.push(value)
+      },
+      onValidating: () => events.push("validating"),
+      now: () => "2026-12-01",
+      ...extra,
+    }),
+  }
 }
 
-test("nothing to validate without a source", async () => {
-  const od = await loadOnDemand()
-  let ran = 0
+test("validateBeforeImport: an unreadable zip is not validated, nothing stored", async () => {
+  const h = harness()
+  const check = {
+    valid: false,
+    errors: ["Failed to read ZIP file: End of central directory not found"],
+    warnings: [],
+    files: [],
+  }
+  const result = await flow.validateBeforeImport(h.options({ zipCheck: async () => check }))
+  assert.equal(result.kind, "unreadable")
   assert.equal(
-    await od.startValidation(async () => {
-      ran++
+    result.message,
+    "Validation failed:\nFailed to read ZIP file: End of central directory not found",
+  )
+  assert.deepEqual(h.events, [])
+  assert.deepEqual(h.stored, [])
+})
+
+test("validateBeforeImport: no stops.txt is validated and stored, not imported", async () => {
+  const h = harness()
+  const check = zipCheck({ valid: false, errors: ["Missing required file: stops.txt"], files: [] })
+  let checks = 0
+  const pending = flow.validateBeforeImport(
+    h.options({
+      zipCheck: async () => {
+        checks++
+        return check
+      },
     }),
-    null,
   )
-  assert.equal(ran, 0)
-  assert.equal(od.getValidationRun(), null)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(h.runs.length, 1)
+  // The runner gets the zip check's result: the zip is not read twice.
+  assert.equal(h.runs[0].zipCheck, check)
+  const outcome = complete({ errors: 1, warnings: 0, infos: 0 }, [])
+  h.runs[0].finish(outcome)
+  const result = await pending
+  assert.equal(result.kind, "invalid")
+  assert.equal(result.message, "Validation failed:\nMissing required file: stops.txt")
+  assert.equal(result.stored.outcome, outcome)
+  assert.deepEqual(h.stored, [{ version: 1, label: "bart-ok.zip", outcome }])
+  assert.equal(checks, 1)
 })
 
-test("a requested validation shows its progress and stores its report", async () => {
-  const od = await loadOnDemand()
-  const source = file()
-  od.setValidationSource(source)
-  assert.equal(od.getValidationSource(), source)
-  const { calls, runner } = controlledRunner()
-  const seen = []
-  od.subscribeValidationRun(() => seen.push(od.getValidationRun()))
-  const run = od.startValidation(runner)
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0].file, source)
-  assert.deepEqual(od.getValidationRun(), {
-    label: "bart-ok.zip",
-    percent: 10,
-    message: "Loading the feed",
-    afterImportFailure: false,
-  })
-  // A second request while it runs is the same run.
-  const again = od.startValidation(runner)
-  assert.equal(calls.length, 1)
-  // While it runs, sessionStorage notes it (a tab that dies meanwhile reports that on reload).
-  const note = JSON.parse(globalThis.sessionStorage.getItem("gtfs_validation_running"))
-  assert.equal(note.label, "bart-ok.zip")
-  assert.match(note.date, /^\d{4}-\d{2}-\d{2}$/)
+test("validateBeforeImport: a valid feed is validated first, stored, then imported", async () => {
+  const h = harness()
+  const check = zipCheck()
+  let checks = 0
+  const pending = flow.validateBeforeImport(
+    h.options({
+      zipCheck: async () => {
+        checks++
+        return check
+      },
+    }),
+  )
+  await new Promise((resolve) => setImmediate(resolve))
   const outcome = complete({ errors: 0, warnings: 146, infos: 45 })
-  calls[0].finish(outcome)
-  const expected = { version: 1, label: "bart-ok.zip", outcome }
-  assert.deepEqual(await run, expected)
-  assert.deepEqual(await again, expected)
-  assert.deepEqual(od.getValidationStatus(), expected)
-  assert.equal(od.getValidationRun(), null)
-  assert.equal(seen.at(-1), null)
-  assert.equal(globalThis.sessionStorage.getItem("gtfs_validation_running"), null)
+  h.runs[0].finish(outcome)
+  const result = await pending
+  assert.equal(result.kind, "import")
+  assert.equal(result.zipCheck, check)
+  assert.deepEqual(result.stored, { version: 1, label: "bart-ok.zip", outcome })
+  assert.deepEqual(h.stored, [result.stored])
+  assert.equal("skipped" in h.stored[0], false)
+  assert.deepEqual(h.events, ["validating", "validate started", "stored"])
+  assert.equal(checks, 1)
 })
 
-test("a failed import's validation stores why the import failed", async () => {
-  const od = await loadOnDemand()
-  od.setValidationSource(file("mbta.zip"))
-  const { calls, runner } = controlledRunner()
-  const importError = { title: "GTFS import failed", message: "Out of Memory Error" }
-  const run = od.startValidation(runner, { importError })
-  assert.equal(od.getValidationRun().afterImportFailure, true)
-  const outcome = problem("out-of-memory", { label: "mbta.zip", detail: "x" })
-  calls[0].finish(outcome)
-  assert.deepEqual(await run, { version: 1, label: "mbta.zip", outcome, importError })
+test("validateBeforeImport: Skip stops the validation, stores it skipped, then imports", async () => {
+  const h = harness()
+  const skip = new AbortController()
+  const pending = flow.validateBeforeImport(h.options({ skipSignal: skip.signal }))
+  await new Promise((resolve) => setImmediate(resolve))
+  skip.abort()
+  const result = await pending
+  assert.equal(result.kind, "import")
+  assert.equal(h.runs[0].signal.aborted, true)
+  assert.equal(h.stored.length, 1)
+  assert.equal(h.stored[0].skipped, true)
+  assert.equal(h.stored[0].outcome.status, "cancelled")
+  assert.equal(result.stored, h.stored[0])
+  // The import starts only after the validation database is gone and the outcome stored.
+  assert.deepEqual(h.events.slice(-2), ["validation database gone", "stored"])
 })
 
-test("cancel: nothing stored, the previous report stays", async () => {
-  const od = await loadOnDemand()
-  const previous = stored(complete({ errors: 1, warnings: 0, infos: 0 }))
-  od.setValidationStatus(previous)
-  od.setValidationSource(file())
-  const { calls, runner } = controlledRunner()
-  const run = od.startValidation(runner)
-  od.cancelValidation()
-  assert.equal(calls[0].signal.aborted, true)
-  assert.equal(await run, null)
-  assert.deepEqual(od.getValidationStatus(), previous)
-  assert.equal(od.getValidationRun(), null)
-  assert.equal(globalThis.sessionStorage.getItem("gtfs_validation_running"), null)
+test("validateBeforeImport: Skip before the validation starts still stores it skipped", async () => {
+  const h = harness()
+  const skip = new AbortController()
+  skip.abort()
+  const result = await flow.validateBeforeImport(h.options({ skipSignal: skip.signal }))
+  assert.equal(result.kind, "import")
+  assert.equal(h.runs.length, 0)
+  assert.equal(h.stored[0].skipped, true)
 })
 
-test("a new source stops the running validation, which stores nothing", async () => {
-  const od = await loadOnDemand()
-  od.setValidationSource(file("first.zip"))
-  const { calls, runner } = controlledRunner()
-  const run = od.startValidation(runner)
-  od.setValidationSource(file("second.zip"))
-  assert.equal(calls[0].signal.aborted, true)
-  assert.equal(await run, null)
-  assert.equal(od.getValidationStatus(), null)
-  // A runner that ignores the abort and finishes anyway still stores nothing for a replaced source.
-  const late = od.startValidation(async () => {
-    od.setValidationSource(null)
-    return complete({ errors: 0, warnings: 0, infos: 0 })
-  })
-  assert.equal(await late, null)
-  assert.equal(od.getValidationStatus(), null)
-})
-
-test("a runner that throws is stored as a failed validation", async () => {
-  const od = await loadOnDemand()
-  od.setValidationSource(file())
-  const result = await od.startValidation(async () => {
-    throw new Error("Could not load the gtfs extension")
-  })
-  assert.equal(result.outcome.status, "failed")
-  assert.equal(result.outcome.message, "Could not load the gtfs extension")
-  assert.match(result.outcome.date, /^\d{4}-\d{2}-\d{2}$/)
-  assert.deepEqual(od.getValidationStatus(), result)
-})
-
-test("a request right after Cancel waits for the cancelled run, then runs", async () => {
-  const od = await loadOnDemand()
-  od.setValidationSource(file())
-  const order = []
-  let release
-  const first = od.startValidation(
-    (given, signal) =>
-      new Promise((resolve) => {
-        signal.addEventListener("abort", () => {
-          release = () => {
-            order.push("first ended")
-            resolve({ label: given.name, date: "2026-12-01", status: "cancelled", message: "" })
-          }
-        })
-      }),
-  )
-  od.cancelValidation()
+test("validateBeforeImport: Skip after a finished validation keeps the real outcome", async () => {
+  const h = harness()
+  const skip = new AbortController()
+  const pending = flow.validateBeforeImport(h.options({ skipSignal: skip.signal }))
+  await new Promise((resolve) => setImmediate(resolve))
   const outcome = complete({ errors: 0, warnings: 1, infos: 0 })
-  const second = od.startValidation(async () => {
-    order.push("second ran")
-    return outcome
-  })
-  release()
-  assert.equal(await first, null)
-  assert.equal((await second).outcome, outcome)
-  assert.deepEqual(order, ["first ended", "second ran"])
+  h.runs[0].finish(outcome)
+  const result = await pending
+  skip.abort()
+  assert.equal(result.stored.outcome, outcome)
+  assert.equal("skipped" in result.stored, false)
+})
+
+test("validateBeforeImport: Cancel stores nothing and stops", async () => {
+  const h = harness()
+  const cancel = new AbortController()
+  const pending = flow.validateBeforeImport(h.options({ signal: cancel.signal }))
+  await new Promise((resolve) => setImmediate(resolve))
+  cancel.abort()
+  assert.deepEqual(await pending, { kind: "cancelled" })
+  assert.equal(h.runs[0].signal.aborted, true)
+  assert.deepEqual(h.stored, [])
+  // Before the zip check ends: no validation at all.
+  const early = harness()
+  const abort = new AbortController()
+  const result = await flow.validateBeforeImport(
+    early.options({
+      signal: abort.signal,
+      zipCheck: async () => {
+        abort.abort()
+        return zipCheck()
+      },
+    }),
+  )
+  assert.deepEqual(result, { kind: "cancelled" })
+  assert.equal(early.runs.length, 0)
+  assert.deepEqual(early.stored, [])
+})
+
+test("validateBeforeImport: an outcome other than complete is stored and does not block the import", async () => {
+  for (const status of ["too-large", "unavailable", "out-of-memory", "failed"]) {
+    const h = harness()
+    const pending = flow.validateBeforeImport(h.options())
+    await new Promise((resolve) => setImmediate(resolve))
+    const outcome = problem(status, { detail: "x", fileName: "stop_times.txt" })
+    h.runs[0].finish(outcome)
+    const result = await pending
+    assert.equal(result.kind, "import", status)
+    assert.deepEqual(h.stored, [{ version: 1, label: "bart-ok.zip", outcome }], status)
+  }
+})
+
+test("validateBeforeImport: a runner that throws is stored as a failed validation, import goes on", async () => {
+  const h = harness()
+  const result = await flow.validateBeforeImport(
+    h.options({
+      validate: async () => {
+        throw new Error("Could not load the gtfs extension")
+      },
+    }),
+  )
+  assert.equal(result.kind, "import")
+  assert.equal(h.stored[0].outcome.status, "failed")
+  assert.equal(h.stored[0].outcome.message, "Could not load the gtfs extension")
+  assert.equal(h.stored[0].outcome.date, "2026-12-01")
 })
 
 test("the report dialog opens by itself once per failed import; Close keeps it closed", () => {
