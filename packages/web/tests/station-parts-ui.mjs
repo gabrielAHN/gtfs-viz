@@ -4,6 +4,7 @@
 //
 //   GTFS_VALIDATION_REPOSITORY=<staged repo> GTFS_STATUS_FEEDS=<dir with bart-ok.zip> \
 //     [GTFS_CHROMIUM=<exe>] [GTFS_UI_EXPECT=broken] \
+//     [GTFS_UI_ZIP=<feed zip, default <GTFS_STATUS_FEEDS>/bart-ok.zip> GTFS_UI_STATION=<id, default 19TH>] \
 //     node packages/web/tests/station-parts-ui.mjs <new out dir>
 //
 // Imports bart-ok.zip, opens the station page of 19TH (a client-side navigation, so the dataset
@@ -11,6 +12,8 @@
 // "Not Found"), then its Table toggle and the old /stations/station/19TH/parts address. With
 // GTFS_UI_EXPECT=broken the same steps are only recorded (a reproduction of the bug on code
 // without the fix: the run exits 0 if the Parts tab does show "Not Found").
+// If the station has pathways its Pathways tab is checked too: it opens
+// /stations/pathways/map/directional?selectedStationId=<id>, with no "Not Found".
 // Writes <out>/result.json and the screenshots.
 import assert from "node:assert/strict"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
@@ -56,7 +59,7 @@ const server = await createServer({
   logLevel: "warn",
 })
 
-const STATION = "19TH"
+const STATION = env.GTFS_UI_STATION || "19TH"
 const result = { steps: [], errors: [], console: [] }
 const log = (line) => console.log(line)
 let browser
@@ -83,7 +86,9 @@ try {
     await page.waitForTimeout(250)
   }
   await page.waitForTimeout(1500)
-  await page.locator('input[type="file"]').setInputFiles(join(feeds, "bart-ok.zip"))
+  await page
+    .locator('input[type="file"]')
+    .setInputFiles(env.GTFS_UI_ZIP || join(feeds, "bart-ok.zip"))
   await page.waitForURL((url) => url.pathname !== "/", { timeout: 300_000 })
   await page.waitForTimeout(3000)
 
@@ -135,7 +140,8 @@ try {
       where: here,
       notFound: await notFound(),
       canvases: await page.locator("canvas").count(),
-      stationNameShown: (await page.getByText(/19th/i).count()) > 0,
+      stationNameShown:
+        (await page.getByText(new RegExp(env.GTFS_UI_NAME || "19th", "i")).count()) > 0,
       body,
     }
     entry.screenshot = await shot("2-parts-tab")
@@ -183,6 +189,38 @@ try {
       assert.equal(entry.notFound, 0, "no Not Found")
     }
     return entry
+  })
+
+  await step("the Pathways tab (the station has pathways)", async (record) => {
+    await go(`/stations/station/${STATION}/info`)
+    const tab = page.getByRole("link", { name: "Pathways", exact: true })
+    const present = await tab.waitFor({ timeout: 60_000 }).then(
+      () => true,
+      () => false,
+    )
+    if (!present) return { present, skipped: "no Pathways tab: the station has no pathways" }
+    await tab.click()
+    await page.waitForTimeout(4000)
+    const here = where()
+    const entry = {
+      present,
+      where: here,
+      notFound: await notFound(),
+      canvases: await page.locator("canvas").count(),
+      flowNodes: await page.locator(".react-flow__node").count(),
+      body: (await page.locator("body").innerText()).slice(0, 400),
+      screenshot: await shot("5-pathways-tab"),
+    }
+    Object.assign(record, entry)
+    if (!expectBroken) {
+      // The tab opens the station-wide pathways page for the station. That page sends a station
+      // whose nodes have no coordinates from the map to its flow view (/flow/column), so both are right.
+      assert.match(here.pathname, /^\/stations\/pathways\/(map\/directional|flow\/\w+)$/)
+      assert.equal(new URLSearchParams(here.search).get("selectedStationId"), STATION)
+      assert.equal(entry.notFound, 0, "no Not Found")
+      assert.ok(entry.flowNodes > 0 || entry.canvases > 0, "the pathways view drew something")
+    }
+    return {}
   })
 
   const failed = result.steps.filter((s) => s.failure)
