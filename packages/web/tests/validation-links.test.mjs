@@ -67,21 +67,18 @@ test("a station links to its page", () => {
 
 test("a stop with a parent station links to the station's parts, with the part selected", () => {
   assert.deepEqual(l.noticeLinkTarget(ref("stop", "A10-1"), data), {
-    to: "/stations/station/$stationId/parts",
-    params: { stationId: "LAKE" },
-    search: { selectedPartId: "A10-1" },
+    to: "/stations/parts/map",
+    search: { selectedStationId: "LAKE", selectedNodeId: "A10-1" },
   })
   // An entrance (location type 2), a generic node (3) and a boarding area (4, two levels down).
   assert.deepEqual(l.noticeLinkTarget(ref("stop", "12TH_1"), data), {
-    to: "/stations/station/$stationId/parts",
-    params: { stationId: "12TH" },
-    search: { selectedPartId: "12TH_1" },
+    to: "/stations/parts/map",
+    search: { selectedStationId: "12TH", selectedNodeId: "12TH_1" },
   })
-  assert.equal(l.noticeLinkTarget(ref("stop", "NODE"), data).params.stationId, "LAKE")
+  assert.equal(l.noticeLinkTarget(ref("stop", "NODE"), data).search.selectedStationId, "LAKE")
   assert.deepEqual(l.noticeLinkTarget(ref("stop", "BOARD"), data), {
-    to: "/stations/station/$stationId/parts",
-    params: { stationId: "LAKE" },
-    search: { selectedPartId: "BOARD" },
+    to: "/stations/parts/map",
+    search: { selectedStationId: "LAKE", selectedNodeId: "BOARD" },
   })
 })
 
@@ -125,12 +122,12 @@ test("a shape links to the trip link of a trip that uses it", () => {
 test("a pathway links to its station's pathways with the pathway selected", () => {
   // From a generic node of LAKE.
   assert.deepEqual(l.noticeLinkTarget(ref("pathway", "P1"), data), {
-    to: "/stations/pathways",
+    to: "/stations/pathways/map/directional",
     search: { selectedStationId: "LAKE", selectedPathwayId: "P1" },
   })
   // The from end has no station: the to end's station.
   assert.deepEqual(l.noticeLinkTarget(ref("pathway", "P2"), data), {
-    to: "/stations/pathways",
+    to: "/stations/pathways/map/directional",
     search: { selectedStationId: "12TH", selectedPathwayId: "P2" },
   })
 })

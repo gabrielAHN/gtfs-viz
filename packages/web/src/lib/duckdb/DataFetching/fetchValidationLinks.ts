@@ -15,9 +15,12 @@ const list = (ids: readonly string[]) => ids.map((id) => `'${escapeSql(id)}'`).j
 const text = (value: unknown): string | null =>
   value === null || value === undefined || value === "" ? null : String(value)
 
-const number = (value: unknown): number => {
-  const parsed = Number(value)
-  return Number.isFinite(parsed) ? parsed : 0
+// StopsView keeps the location type as its name (location_type_to_name in the gtfs extension).
+const LOCATION_TYPES: Readonly<Record<string, number>> = {
+  Station: 1,
+  "Exit/Entrance": 2,
+  "Pathway Node": 3,
+  "Boarding Area": 4,
 }
 
 // The stops with these ids and their parents and grandparents.
@@ -28,14 +31,14 @@ const fetchStops = async (conn: any, ids: readonly string[]): Promise<Map<string
     conn,
     `
     WITH a AS (
-      SELECT stop_id, location_type, parent_station FROM StopsView WHERE stop_id IN (${list(ids)})
+      SELECT stop_id, location_type_name, parent_station FROM StopsView WHERE stop_id IN (${list(ids)})
     ),
     b AS (
-      SELECT stop_id, location_type, parent_station FROM StopsView
+      SELECT stop_id, location_type_name, parent_station FROM StopsView
       WHERE stop_id IN (SELECT parent_station FROM a WHERE parent_station IS NOT NULL)
     ),
     c AS (
-      SELECT stop_id, location_type, parent_station FROM StopsView
+      SELECT stop_id, location_type_name, parent_station FROM StopsView
       WHERE stop_id IN (SELECT parent_station FROM b WHERE parent_station IS NOT NULL)
     )
     SELECT * FROM a UNION SELECT * FROM b UNION SELECT * FROM c
@@ -43,7 +46,7 @@ const fetchStops = async (conn: any, ids: readonly string[]): Promise<Map<string
   )
   for (const row of rows) {
     stops.set(String(row.stop_id), {
-      locationType: number(row.location_type),
+      locationType: LOCATION_TYPES[String(row.location_type_name)] ?? 0,
       parentStation: text(row.parent_station),
     })
   }

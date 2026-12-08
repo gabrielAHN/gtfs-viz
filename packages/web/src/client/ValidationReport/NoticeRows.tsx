@@ -166,13 +166,13 @@ function LinkedNoticeTable(props: NoticeSectionProps) {
     () => linkIds(props.visible.flatMap((row) => noticeSubjects(row).slice(0, 1))),
     [props.visible],
   )
-  const { data } = useQuery({
+  const { data, isError } = useQuery({
     queryKey: ["validationLinks", props.code, ids],
     queryFn: () => fetchValidationLinks(conn, ids),
     enabled: !!conn && (duckDB?.initialized ?? false),
     placeholderData: (previous) => previous,
   })
-  return <NoticeTable {...props} lookup={data ?? (conn ? null : emptyLinkLookup())} />
+  return <NoticeTable {...props} lookup={data ?? (conn && !isError ? null : emptyLinkLookup())} />
 }
 
 type NoticeRowsProps = {
