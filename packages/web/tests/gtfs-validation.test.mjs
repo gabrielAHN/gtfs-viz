@@ -881,3 +881,207 @@ test("resolveRowKeys: cancel while reading rows ends the run cancelled and clean
   assert.equal(outcome.status, "cancelled")
   assertCleanedUp(db)
 })
+
+// --- row keys from the raw file for rows the validator dropped ------------------------------------
+
+const clientBuild = await build({
+  entryPoints: [`${src}/lib/gtfs-validation/client.ts`],
+  bundle: true,
+  format: "esm",
+  platform: "neutral",
+  write: false,
+  alias: { "@": src },
+})
+const clientModule = await import(
+  `data:text/javascript;base64,${Buffer.from(clientBuild.outputFiles[0].contents).toString("base64")}`
+)
+
+const fieldNotice = (code, filename, csvRowNumber, fields) => ({
+  code,
+  severity: "ERROR",
+  filename,
+  csvRowNumber,
+  notice: JSON.stringify({ filename, csvRowNumber, ...fields }),
+})
+
+test("rawRowAgrees: the raw row must agree with its notice, else it is not the row", () => {
+  const agrees = clientModule.rawRowAgrees
+  const invalidUrl = fieldNotice("invalid_url", "stops.txt", 2, {
+    fieldName: "stop_url",
+    fieldValue: "not a url",
+  })
+  assert.equal(agrees(invalidUrl, { stop_id: "A", stop_url: "not a url" }), true)
+  assert.equal(agrees(invalidUrl, { stop_id: "A", stop_url: "https://x.org" }), false)
+  assert.equal(agrees(invalidUrl, { stop_id: "A", stop_url: null }), false)
+  assert.equal(agrees(invalidUrl, { stop_id: "A" }), false, "no such column")
+  // A value that is a number in the notice is text in the raw row.
+  const integer = fieldNotice("invalid_integer", "stop_times.txt", 3, {
+    fieldName: "stop_sequence",
+    fieldValue: 12,
+  })
+  assert.equal(agrees(integer, { stop_sequence: "12" }), true)
+  // No field to compare: no row key.
+  assert.equal(
+    agrees(fieldNotice("invalid_character", "stops.txt", 2, {}), { stop_id: "A" }),
+    false,
+  )
+  const missing = fieldNotice("missing_required_field", "stops.txt", 2, { fieldName: "stop_name" })
+  assert.equal(agrees(missing, { stop_id: "A", stop_name: "" }), true)
+  assert.equal(agrees(missing, { stop_id: "A", stop_name: "Lake" }), false)
+  assert.equal(agrees(missing, { stop_id: "A", stop_name: null }), false)
+  // invalid_row_length: only a short row can be counted (its missing values are null).
+  const length = fieldNotice("invalid_row_length", "stops.txt", 4, { rowLength: 2, headerCount: 4 })
+  assert.equal(agrees(length, { a: "1", b: "2", c: null, d: null }), true)
+  assert.equal(agrees(length, { a: "1", b: "2", c: "3", d: null }), false)
+  assert.equal(agrees(length, { a: "1", b: "2", c: "3", d: "4" }), false)
+  const long = fieldNotice("invalid_row_length", "stops.txt", 4, { rowLength: 6, headerCount: 4 })
+  assert.equal(agrees(long, { a: "1", b: "2", c: "3", d: "4" }), false)
+})
+
+const RAW_COLUMNS = columnRows("gtfs_v_stops", ["csv_row_number", "stop_id", "parent_station"])
+const rawFeed = () => ({
+  ...feed(),
+  files: [{ name: "stops.txt", sizeBytes: 100 }],
+  read: async () => new TextEncoder().encode("stop_id,stop_url\n").buffer,
+})
+
+// A database whose gtfs_v_stops has no rows (the validator dropped them) and whose raw file read
+// gives `raw` (by row number).
+const rawDb = ({ notices, raw, fail }) => {
+  const reads = []
+  const db = fakeDb({
+    onQuery: (sql) => {
+      if (sql.includes("FROM gtfs_validation_notices")) return result_(notices)
+      if (sql.includes(COLUMNS_SQL)) return result_(RAW_COLUMNS)
+      if (sql.includes("FROM gtfs_v_stops WHERE")) return result_([])
+      if (sql.includes("read_csv(")) {
+        reads.push(sql)
+        if (fail) throw new Error(fail)
+        const wanted = sql
+          .slice(sql.lastIndexOf("n IN (") + 6, -1)
+          .split(", ")
+          .map(Number)
+        return result_(
+          wanted
+            .filter((n) => raw[n - 1])
+            .map((n) => ({ n: String(n), row: JSON.stringify({ n, ...raw[n - 1] }) })),
+        )
+      }
+    },
+  })
+  return { db, reads }
+}
+
+test("raw rows: a dropped row's ids come from the raw file when it agrees with the notice", async () => {
+  const { db, reads } = rawDb({
+    notices: [
+      fieldNotice("invalid_url", "stops.txt", 2, {
+        fieldName: "stop_url",
+        fieldValue: "not a url",
+      }),
+      // Row 4 holds another value than the notice says: the numbering drifted, no key.
+      fieldNotice("invalid_url", "stops.txt", 4, { fieldName: "stop_url", fieldValue: "bad" }),
+      // Nothing to compare: no key.
+      fieldNotice("invalid_character", "stops.txt", 3, {}),
+    ].map((n) => ({
+      code: n.code,
+      severity: n.severity,
+      filename: n.filename,
+      csv_row_number: BigInt(n.csvRowNumber),
+      notice: n.notice,
+    })),
+    raw: [
+      { stop_id: "A10-1", stop_url: "not a url", parent_station: "LAKE" },
+      { stop_id: "A20", stop_url: "" },
+      { stop_id: "A30", stop_url: "https://fine.example" },
+    ],
+  })
+  const progress = []
+  const outcome = await v.validateGTFSFeed(
+    db,
+    rawFeed(),
+    opts({
+      includeNotices: true,
+      resolveRowKeys: true,
+      onProgress: (p) => progress.push(p.message),
+    }),
+  )
+  assert.equal(outcome.status, "complete")
+  const keys = outcome.notices.map((n) => [n.csvRowNumber, n.rowKey])
+  assert.deepEqual(keys, [
+    [2, { stop_id: "A10-1", parent_station: "LAKE" }],
+    [4, undefined],
+    [3, undefined],
+  ])
+  // One read of the raw file for the file's wanted rows, numbers shifted by the header.
+  assert.equal(reads.length, 1)
+  assert.ok(reads[0].includes("FROM read_csv('gtfs-validate-test/stops.txt'"))
+  assert.ok(reads[0].includes("WHERE n IN (1, 2, 3)"))
+  for (const option of [
+    "all_varchar = true",
+    "delim = ','",
+    "quote = '\"'",
+    "escape = '\"'",
+    "null_padding = true",
+  ]) {
+    assert.ok(reads[0].includes(option), option)
+  }
+  assert.ok(progress.includes("Reading the rows of stops.txt"))
+  // The file was registered again for the read, and dropped with the rest.
+  assert.ok(db.log.includes("register gtfs-validate-test/stops.txt"))
+  assertCleanedUp(db)
+})
+
+test("raw rows: a failing read gives no keys from the raw file, warns, outcome unchanged", async () => {
+  const warnings = []
+  const { db } = rawDb({
+    notices: [
+      {
+        code: "invalid_url",
+        severity: "ERROR",
+        filename: "stops.txt",
+        csv_row_number: 2n,
+        notice: '{"fieldName":"stop_url","fieldValue":"x"}',
+      },
+    ],
+    raw: [],
+    fail: "Invalid Input Error: parallel",
+  })
+  const outcome = await v.validateGTFSFeed(
+    db,
+    rawFeed(),
+    opts({
+      includeNotices: true,
+      resolveRowKeys: true,
+      warn: (message, detail) => warnings.push([message, detail]),
+    }),
+  )
+  assert.equal(outcome.status, "complete")
+  assert.equal(outcome.notices[0].rowKey, undefined)
+  assert.deepEqual(warnings, [
+    ["Could not read the rows of the validation notices:", "Invalid Input Error: parallel"],
+  ])
+  assertCleanedUp(db)
+})
+
+test("raw rows: nothing is read for a file whose notices all have keys, or is not in the feed", async () => {
+  const { db, reads } = rawDb({
+    notices: [
+      {
+        code: "invalid_url",
+        severity: "ERROR",
+        filename: "trips.txt",
+        csv_row_number: 2n,
+        notice: '{"fieldName":"x","fieldValue":"y"}',
+      },
+    ],
+    raw: [],
+  })
+  const outcome = await v.validateGTFSFeed(
+    db,
+    rawFeed(),
+    opts({ includeNotices: true, resolveRowKeys: true }),
+  )
+  assert.equal(outcome.status, "complete")
+  assert.deepEqual(reads, [], "trips.txt is not in the feed")
+})
