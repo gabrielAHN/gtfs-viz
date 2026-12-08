@@ -32,9 +32,17 @@ export const ROW_KEY_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   "routes.txt": ["route_id"],
   "trips.txt": ["trip_id", "route_id", "service_id", "shape_id"],
   "stop_times.txt": ["trip_id", "stop_id", "stop_sequence"],
-  "shapes.txt": ["shape_id"],
+  "shapes.txt": ["shape_id", "shape_pt_sequence"],
   "calendar.txt": ["service_id"],
   "calendar_dates.txt": ["service_id", "date"],
+}
+
+// The rowKey columns that tell a row from the other rows of its entity, in the files where an
+// entity has many rows: a trip's stop times, a shape's points, a service's dates (rowPosition).
+export const ROW_POSITION_COLUMNS: Readonly<Record<string, readonly string[]>> = {
+  "stop_times.txt": ["stop_sequence", "stop_id"],
+  "shapes.txt": ["shape_pt_sequence"],
+  "calendar_dates.txt": ["date"],
 }
 
 // How a code's subjects are found:
@@ -287,6 +295,31 @@ export const noticeSubjects = (row: NoticeRow): EntityRef[] => {
     }
   }
   return refs
+}
+
+// A position value as GTFS writes it. The import reads rowKey from the validator's typed rows
+// (stop_sequence 1, date 2026-12-01) and, for the rows the validator could not parse, from the CSV
+// text; a recheck always from the CSV text (" 01", 20261201). So only a value the validator parses
+// (an integer that fits its INTEGER column) is written the typed way; any other is left as text.
+const positionValue = (column: string, value: string | undefined): string => {
+  const text = (value ?? "").trim()
+  if (column === "date") return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text.replace(/-/g, "") : text
+  if (column.endsWith("_sequence") && /^[+-]?\d+$/.test(text)) {
+    const number = Number(text)
+    if (number >= -(2 ** 31) && number < 2 ** 31) return String(number)
+  }
+  return text
+}
+
+// Which of its entity's rows a notice is about (ROW_POSITION_COLUMNS), when its subject is its
+// row's entity: two notices with the same fields about two stop times of one trip are about two
+// rows. "" when the notice's own fields name its subjects (the import reads no rowKey for those)
+// and in the files whose rows are their own entities.
+export const rowPosition = (row: NoticeRow): string => {
+  const columns = row.filename ? ROW_POSITION_COLUMNS[row.filename] : undefined
+  const key = row.rowKey
+  if (!columns || !key || noticeSubjects({ ...row, rowKey: undefined }).length > 0) return ""
+  return columns.map((column) => positionValue(column, key[column])).join("\u0001")
 }
 
 // Every entity the notice names: its subjects, then the other id fields and the row's ids.

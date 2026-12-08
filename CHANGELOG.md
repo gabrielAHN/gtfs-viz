@@ -29,7 +29,7 @@ Notable changes to GTFS Viz: the web app, the docs site, `@gtfs-viz/duckdb-clien
 - Exporting after editing a trip or a calendar no longer fails.
 - Edited trips keep their short name, block and accessibility columns. Edited stops keep `location_type`, `wheelchair_boarding` and their other columns in the export.
 - Route colours are saved the GTFS way: six hex digits, without `#`.
-- Deleting a trip, service, route, stop or station takes the rows that name it with it: a trip's stop times, a route's or service's trips with their stop times, a service's calendar and calendar dates, a stop's pathways, and a station's platforms and entrances with their pathways. The export no longer keeps rows that point at deleted ones.
+- Deleting a trip, service, route, stop or station takes the rows that name it with it: a trip's stop times, a route's or service's trips with their stop times, a service's calendar and calendar dates, a stop's pathways, and a station's platforms and entrances with their pathways. Stop times that name a deleted stop or platform stay, as before, and validation reports them as `foreign_key_violation` errors.
 - A station page's **Parts** tab opens that station's parts instead of Not Found, and its **Info** tab loads.
 
 ## 2026-11-06
