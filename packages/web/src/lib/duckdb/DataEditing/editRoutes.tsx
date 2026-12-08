@@ -1,11 +1,13 @@
 import { executeQuery, formatSqlValue } from "@/lib/duckdb/QueryHelper"
 import { createEditRouteTable } from "@/lib/extensions"
 import { withRecheck } from "@/lib/gtfs-validation/recheck"
+import { toGtfsColor } from "./gtfsColor"
+import { deleteRouteTripsCascade, routeDeleteSeeds } from "./deleteCascade"
 
-const routeColorValue = (value: unknown, fallback: string) => {
-  if (typeof value !== "string" || value.trim() === "") return fallback
-  return value.trim()
-}
+// A GTFS colour: the form's value, else the route's own colour (its "#rrggbb" display form), else
+// the default; always six hex digits without "#" (routes.txt would otherwise have invalid_color).
+const routeColorValue = (value: unknown, own: unknown, fallback: string) =>
+  toGtfsColor(value) ?? toGtfsColor(own) ?? fallback
 
 const routeTypeValue = (value: unknown, fallback: unknown) => {
   const parsed = Number(value ?? fallback ?? 3)
@@ -23,7 +25,7 @@ const routeLineValue = (value: unknown, fallback: unknown) => {
   return typeof fallback === "string" && fallback.trim() ? fallback.trim() : null
 }
 
-const editRow = ({ formData, SelectRoute, status }: any) => {
+export const routeEditRow = ({ formData, SelectRoute, status }: any) => {
   const routeId = SelectRoute?.route_id || formData.routeId
   const routeName = routeNameValue(formData.routeName, SelectRoute?.route_name || routeId)
   return {
@@ -35,10 +37,11 @@ const editRow = ({ formData, SelectRoute, status }: any) => {
     route_desc: SelectRoute?.route_desc || null,
     route_type: routeTypeValue(formData.routeType, SelectRoute?.route_type),
     route_url: SelectRoute?.route_url || null,
-    route_color: routeColorValue(formData.routeColor, SelectRoute?.route_color_hex || "#4f46e5"),
+    route_color: routeColorValue(formData.routeColor, SelectRoute?.route_color_hex, "4f46e5"),
     route_text_color: routeColorValue(
       formData.routeTextColor,
-      SelectRoute?.route_text_color_hex || "#ffffff",
+      SelectRoute?.route_text_color_hex,
+      "ffffff",
     ),
     route_sort_order: SelectRoute?.route_sort_order ?? null,
     shape_points_json: routeLineValue(formData.shapePointsJson, SelectRoute?.shape_points_json),
@@ -61,7 +64,7 @@ const mutationAddRouteFnWrites = async ({ conn, formData }: any) => {
   const routeId = String(formData.routeId || "").trim()
   if (!routeId) throw new Error("Route ID is required")
   await deleteEditRowsForRoute(conn, routeId)
-  await insertEditRow(conn, editRow({ formData: { ...formData, routeId }, status: "new" }))
+  await insertEditRow(conn, routeEditRow({ formData: { ...formData, routeId }, status: "new" }))
   return { routeId }
 }
 
@@ -72,7 +75,7 @@ const mutationEditRouteFnWrites = async ({ conn, formData, SelectRoute }: any) =
   const status =
     SelectRoute?.status === "new" || SelectRoute?.status === "new edit" ? "new edit" : "edit"
   await deleteEditRowsForRoute(conn, routeId)
-  await insertEditRow(conn, editRow({ formData, SelectRoute, status }))
+  await insertEditRow(conn, routeEditRow({ formData, SelectRoute, status }))
   return { routeId }
 }
 
@@ -80,13 +83,16 @@ const mutationDeleteRouteFnWrites = async ({ conn, SelectRoute }: any) => {
   await createEditRouteTable(conn)
   const routeId = String(SelectRoute?.route_id || "").trim()
   if (!routeId) throw new Error("Route ID is required")
+  // The route's trips (and their stop_times) go with it: they would name a route that is not in
+  // routes.txt. Read before the route's marker hides them.
+  await deleteRouteTripsCascade(conn, routeId)
   await deleteEditRowsForRoute(conn, routeId)
   if (SelectRoute?.status === "new" || SelectRoute?.status === "new edit") {
     return { routeId }
   }
   await insertEditRow(
     conn,
-    editRow({
+    routeEditRow({
       formData: {
         routeName: SelectRoute?.route_name,
         routeType: SelectRoute?.route_type,
@@ -113,7 +119,10 @@ export const mutationEditRouteFn = (props: any) =>
     mutationEditRouteFnWrites(props),
   )
 
-export const mutationDeleteRouteFn = (props: any) =>
-  withRecheck(props.conn, { routes: [String(props.SelectRoute?.route_id ?? "").trim()] }, () =>
-    mutationDeleteRouteFnWrites(props),
+// The route's trips go with it, so they are seeds too (the stops they visit may be unused now).
+export const mutationDeleteRouteFn = async (props: any) =>
+  withRecheck(
+    props.conn,
+    await routeDeleteSeeds(props.conn, String(props.SelectRoute?.route_id ?? "").trim()),
+    () => mutationDeleteRouteFnWrites(props),
   )

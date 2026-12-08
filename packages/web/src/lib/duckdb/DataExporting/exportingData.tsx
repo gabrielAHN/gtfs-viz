@@ -1,7 +1,7 @@
 import JSZip from "jszip"
 import { logger } from "@/lib/logger"
 
-import { generateDynamicSelectQuery, EditMergeQuery, executeQuery } from "../QueryHelper"
+import { generateDynamicSelectQuery, mergedExportQuery, executeQuery } from "../QueryHelper"
 
 const Datafiles = [
   {
@@ -18,7 +18,6 @@ const Datafiles = [
     },
     editTable: {
       name: "EditStopTable",
-      editQuery: EditMergeQuery,
       merge_id: "stop_id",
     },
   },
@@ -30,7 +29,6 @@ const Datafiles = [
     },
     editTable: {
       name: "EditPathwayTable",
-      editQuery: EditMergeQuery,
       merge_id: "pathway_id",
     },
   },
@@ -50,7 +48,6 @@ const Datafiles = [
     },
     editTable: {
       name: "EditRouteTable",
-      editQuery: EditMergeQuery,
       merge_id: "route_id",
     },
   },
@@ -63,7 +60,6 @@ const Datafiles = [
     },
     editTable: {
       name: "EditStopTimesTable",
-      editQuery: EditMergeQuery,
       merge_id: "row_id",
     },
   },
@@ -75,7 +71,6 @@ const Datafiles = [
     },
     editTable: {
       name: "EditCalendarTable",
-      editQuery: EditMergeQuery,
       merge_id: "service_id",
     },
   },
@@ -94,7 +89,6 @@ const Datafiles = [
     },
     editTable: {
       name: "EditTripsTable",
-      editQuery: EditMergeQuery,
       merge_id: "trip_id",
     },
   },
@@ -107,7 +101,6 @@ const Datafiles = [
     },
     editTable: {
       name: "EditCalendarDatesTable",
-      editQuery: EditMergeQuery,
       merge_id: "row_id",
     },
   },
@@ -129,32 +122,31 @@ function rowsToCsv(columns: string[], rows: Record<string, unknown>[]): string {
   return [header, ...body].join("\n")
 }
 
-export const exportingData = async ({ conn, FileTypes }) => {
-  const zip = new JSZip()
-  const fileName = "edited_gtfs"
+// The export's files: each table's merged rows (imported rows plus the Edit tables) as CSV.
+export const buildExportFiles = async ({ conn, FileTypes }) => {
+  const files: { file: string; content: string | Uint8Array }[] = []
+  const filteredDatafiles = Datafiles.filter((fileInfo) => FileTypes[fileInfo.orgTable.name])
 
-  try {
-    const filteredDatafiles = Datafiles.filter((fileInfo) => FileTypes[fileInfo.orgTable.name])
+  for (const fileInfo of filteredDatafiles) {
+    // Entities whose merge needs a composite/whole-trip key (stop_times, calendar_dates)
+    // export directly from their pre-merged *View; the rest use the base+edit merge query.
+    const viewName = (fileInfo.orgTable as { view?: string }).view
+    const columns = await generateDynamicSelectQuery(
+      conn,
+      viewName || fileInfo.orgTable.name,
+      fileInfo.orgTable.removeList,
+    )
+    const query = viewName
+      ? `SELECT ${columns.join(", ")} FROM ${viewName}`
+      : await CreateExportQuery(conn, fileInfo)
 
-    for (const fileInfo of filteredDatafiles) {
-      // Entities whose merge needs a composite/whole-trip key (stop_times, calendar_dates)
-      // export directly from their pre-merged *View; the rest use the base+edit merge query.
-      const viewName = (fileInfo.orgTable as { view?: string }).view
-      const columns = await generateDynamicSelectQuery(
-        conn,
-        viewName || fileInfo.orgTable.name,
-        fileInfo.orgTable.removeList,
-      )
-      const query = viewName
-        ? `SELECT ${columns.join(", ")} FROM ${viewName}`
-        : await CreateExportQuery(conn, fileInfo)
+    let csvContent: string | Uint8Array
 
-      let csvContent: string | Uint8Array
-
-      if (isCliNativeConn(conn)) {
-        const rows = await executeQuery(conn, query)
-        csvContent = rowsToCsv(columns, rows)
-      } else {
+    if (isCliNativeConn(conn)) {
+      const rows = await executeQuery(conn, query)
+      csvContent = rowsToCsv(columns, rows)
+    } else {
+      try {
         await conn.send(`
           COPY (${query})
           TO '${fileInfo.orgTable.file}'
@@ -162,11 +154,24 @@ export const exportingData = async ({ conn, FileTypes }) => {
         `)
 
         csvContent = await conn._bindings.copyFileToBuffer(fileInfo.orgTable.file)
-
-        await conn._bindings.dropFile(fileInfo.orgTable.file)
+      } finally {
+        // A failed COPY leaves its file behind; the next export would read it.
+        await conn._bindings.dropFile(fileInfo.orgTable.file).catch(() => {})
       }
+    }
 
-      zip.file(`${fileName}/${fileInfo.orgTable.file}`, csvContent)
+    files.push({ file: fileInfo.orgTable.file, content: csvContent })
+  }
+  return files
+}
+
+export const exportingData = async ({ conn, FileTypes }) => {
+  const zip = new JSZip()
+  const fileName = "edited_gtfs"
+
+  try {
+    for (const { file, content } of await buildExportFiles({ conn, FileTypes })) {
+      zip.file(`${fileName}/${file}`, content)
     }
 
     createZipFile({ name: `${fileName}.zip`, zip })
@@ -180,27 +185,15 @@ export const exportingData = async ({ conn, FileTypes }) => {
   }
 }
 
-const CreateExportQuery = async (conn, fileInfo) => {
-  const orgColumnList = await generateDynamicSelectQuery(
-    conn,
-    fileInfo.orgTable.name,
-    fileInfo.orgTable.removeList,
-  )
-  const editColumnList = await generateDynamicSelectQuery(conn, fileInfo.editTable.name)
-
-  const mappedColumns = orgColumnList.map((col) =>
-    editColumnList.includes(col) ? `COALESCE(edt.${col}, NULL) AS ${col}` : `NULL AS ${col}`,
-  )
-
-  const query = fileInfo.editTable.editQuery(
-    orgColumnList,
-    mappedColumns,
-    fileInfo.orgTable.name,
-    fileInfo.editTable.name,
-    fileInfo.editTable.merge_id,
-  )
-  return query
-}
+const CreateExportQuery = async (conn, fileInfo) =>
+  (
+    await mergedExportQuery(conn, {
+      name: fileInfo.orgTable.name,
+      removeList: fileInfo.orgTable.removeList,
+      editTable: fileInfo.editTable.name,
+      mergeId: fileInfo.editTable.merge_id,
+    })
+  ).query
 
 function createZipFile({ name, zip }) {
   zip.generateAsync({ type: "blob" }).then((zipBlob) => {

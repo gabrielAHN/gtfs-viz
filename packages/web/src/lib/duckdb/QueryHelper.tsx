@@ -184,6 +184,13 @@ export const fetchDistinctColumnValues = async (
   return executeColumnQuery(conn, query, column)
 }
 
+// The merged rows of a table: the Edit table's new/edited rows plus the imported rows that no edit
+// replaces or deletes. The Edit tables' row_id is text and the imported tables' is an integer (the
+// trip, calendar and new-stop saves write 'edit_<id>', their deletes 'del_<id>'), so row ids
+// compare as text; an Edit row whose row_id is no imported row's (those saves) replaces the
+// imported row that has its merge id, as TripsView and CalendarView do. In an edited row's column
+// expressions (mappedColumns), edt is the Edit row and b the imported row it replaces (NULL for a
+// new row), so a column the Edit table does not hold keeps its imported value.
 export const EditMergeQuery = (
   columns: string[],
   mappedColumns: string[],
@@ -194,32 +201,107 @@ export const EditMergeQuery = (
   SELECT ${columns.join(", ")}
   FROM (
     SELECT
-      edt.row_id,
+      CAST(edt.row_id AS VARCHAR) AS row_id,
       ${mappedColumns.join(", ")}
     FROM ${editTable} edt
+    LEFT JOIN ${tableName} b
+      ON CAST(b.row_id AS VARCHAR) = CAST(edt.row_id AS VARCHAR)
+      OR (edt.status = 'edit' AND b.${merge_id} = edt.${merge_id})
     WHERE edt.status IN ('new', 'edit', 'new edit')
     UNION ALL
     SELECT
-      st.row_id,
+      CAST(st.row_id AS VARCHAR) AS row_id,
       ${columns.join(", ")}
     FROM ${tableName} st
     WHERE NOT EXISTS (
       SELECT 1
       FROM ${editTable} edt
-      WHERE edt.row_id = st.row_id
-        AND edt.status = 'deleted'
+      WHERE edt.status IN ('deleted', 'edit')
+        AND CAST(edt.row_id AS VARCHAR) = CAST(st.row_id AS VARCHAR)
     )
     AND NOT EXISTS (
       SELECT 1
       FROM ${editTable} edt
-      WHERE edt.row_id = st.row_id
-        AND edt.status = 'edit'
-    )
-    AND NOT EXISTS (
-      SELECT 1
-      FROM ${editTable} edt
-      WHERE edt.${merge_id} = st.${merge_id}
-        AND edt.status = 'new edit'
+      WHERE edt.status IN ('deleted', 'edit', 'new edit')
+        AND edt.${merge_id} = st.${merge_id}
+        AND (
+          edt.status = 'new edit'
+          OR NOT EXISTS (
+            SELECT 1
+            FROM ${tableName} b
+            WHERE CAST(b.row_id AS VARCHAR) = CAST(edt.row_id AS VARCHAR)
+          )
+        )
     )
   ) combined
 `
+
+// Columns whose exported value is not the Edit table's value as it is (edt: the Edit row, b: the
+// imported row it replaces, NULL for a new row).
+// - routes: Edit rows saved before colours were saved without "#" (an open session) have
+//   "#rrggbb"; GTFS has "rrggbb".
+// - stops: the Edit table holds the location type and the wheelchair status the way the app shows
+//   them (location_type_to_name and wheelchair_to_emoji of the gtfs extension); stops.txt has the
+//   numbers. A value the edit did not change keeps the imported number (an imported NULL stays
+//   NULL).
+const EXPORT_COLUMN_SQL: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  routes: {
+    route_color: "NULLIF(LTRIM(TRIM(edt.route_color), '#'), '')",
+    route_text_color: "NULLIF(LTRIM(TRIM(edt.route_text_color), '#'), '')",
+  },
+  stops: {
+    location_type: `CASE
+        WHEN b.row_id IS NOT NULL AND edt.location_type_name IS NOT DISTINCT FROM b.location_type_name
+          THEN b.location_type
+        ELSE CASE edt.location_type_name
+          WHEN 'Stop' THEN 0
+          WHEN 'Platform' THEN 0
+          WHEN 'Station' THEN 1
+          WHEN 'Exit/Entrance' THEN 2
+          WHEN 'Entrance/Exit' THEN 2
+          WHEN 'Pathway Node' THEN 3
+          WHEN 'Generic Node' THEN 3
+          WHEN 'Boarding Area' THEN 4
+          ELSE b.location_type
+        END
+      END`,
+    wheelchair_boarding: `CASE
+        WHEN b.row_id IS NOT NULL AND edt.wheelchair_status IS NOT DISTINCT FROM b.wheelchair_status
+          THEN b.wheelchair_boarding
+        ELSE CASE edt.wheelchair_status
+          WHEN '🔵' THEN 0
+          WHEN '🟢' THEN 1
+          WHEN '🔴' THEN 2
+          ELSE NULL
+        END
+      END`,
+  },
+}
+
+// The export's query for one table, and its columns: the imported table's columns (minus the
+// removed ones), each filled from the Edit table's column of the same name. Shared by the export
+// (DataExporting/exportingData.tsx) and the recheck's sub-feed (DataExporting/subFeed.ts), so both
+// read the same rows.
+export const mergedExportQuery = async (
+  conn: any,
+  table: {
+    name: string
+    removeList: readonly string[]
+    editTable: string
+    mergeId: string
+  },
+): Promise<{ columns: string[]; query: string }> => {
+  const columns = await generateDynamicSelectQuery(conn, table.name, [...table.removeList])
+  const editColumns = await generateDynamicSelectQuery(conn, table.editTable)
+  const mapped = columns.map((col) => {
+    const sql = EXPORT_COLUMN_SQL[table.name]?.[col]
+    if (sql) return `${sql} AS ${col}`
+    // A column the Edit table does not hold (stop_code, zone_id, trip_load_information, ...) was
+    // not edited: it keeps the imported row's value.
+    return editColumns.includes(col) ? `COALESCE(edt.${col}, NULL) AS ${col}` : `b.${col} AS ${col}`
+  })
+  return {
+    columns,
+    query: EditMergeQuery(columns, mapped, table.name, table.editTable, table.mergeId),
+  }
+}

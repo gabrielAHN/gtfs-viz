@@ -343,9 +343,18 @@ export const expandAffected = async (
   // locations and names), trip_headsign_matches_intermediate_stop (names), foreign_key_violation on
   // stop_times.stop_id (a deleted or renamed stop). Their subject is the trip, so the trips through
   // the stop join A. Unknown before-state counts as changed.
+  // Every stop the snapshots hold, not only the seeds: a snapshot also records the seeds' children
+  // and grandchildren (a station's parts), whose rows a save can change or remove with the
+  // station's (downgrading or deleting it), whatever the call site seeded. An id whose rows
+  // differ, or that is missing on one side, moved.
   const movedStops = new Set<string>()
   const roots = new Set<string>()
-  for (const id of seeds.stops) {
+  const stopIds = new Set([
+    ...seeds.stops,
+    ...Object.keys(before?.stops ?? {}),
+    ...Object.keys(after.stops),
+  ])
+  for (const id of stopIds) {
     const was = before?.stops[id]
     const now = after.stops[id]
     if (!was || !now || was.rows !== now.rows) movedStops.add(id)
