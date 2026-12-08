@@ -22,6 +22,14 @@ const PRIMITIVES = [
 const EXEMPT = new Set(["lib/duckdb/DataEditing/insertData.tsx", "lib/gtfs-validation/recheck.ts"])
 const SQL_WRITE =
   /\b(INSERT\s+INTO|DELETE\s+FROM|UPDATE|TRUNCATE(\s+TABLE)?)\s+["'`]?\$?\{?\s*Edit[A-Za-z]*Table/i
+// Deletion cascades: Edit-table writers shared between files (a deleted route, trip, service, stop
+// or station takes its trips, stop_times, calendar_dates and pathways with it). They are not saves
+// themselves: only `*Writes` functions may call them, so they run inside the save's recheck.
+const CASCADE_FILE = "lib/duckdb/DataEditing/deleteCascade.ts"
+const CASCADE_EXTRA = new Set([
+  "lib/duckdb/DataEditing/editPathways.tsx:deletePathwaysOfStopsCascade",
+])
+const isCascade = (rel, name) => rel === CASCADE_FILE || CASCADE_EXTRA.has(`${rel}:${name}`)
 const PRIMITIVE_CALL = new RegExp(`\\b(${PRIMITIVES.join("|")})\\s*\\(`)
 
 const walk = async (dir) => {
@@ -65,7 +73,7 @@ test("every Edit-table writer is a *Writes function or a helper only they call",
     const writing = decls.filter((d) => writes(d.body))
     for (const d of writing) {
       writers++
-      if (d.name.endsWith("Writes")) continue
+      if (d.name.endsWith("Writes") || isCascade(rel, d.name)) continue
       // A helper: every declaration of the file that calls it must be a *Writes function or a
       // helper of the same kind; and no other file may import it.
       const seen = new Set([d.name])
@@ -111,7 +119,8 @@ test("every *Writes function has a recheck wrapper, and only wrappers call it", 
       }
       wrapped.push(`${rel}:${base}`)
       for (const other of decls) {
-        if (other.name === base || other.name.endsWith("Writes")) continue
+        if (other.name === base || other.name.endsWith("Writes") || isCascade(rel, other.name))
+          continue
         // another save that rechecks once for several writes (revertEditRows)
         if (/withRecheck\s*\(|recheckBefore\s*\(/.test(other.body)) continue
         if (calls(other.body, d.name)) problems.push(`${rel}: ${other.name} calls ${d.name}`)
@@ -204,4 +213,34 @@ test("Edit-table setup that is not an edit is allowlisted with a reason", () => 
     .sort()
   assert.deepEqual(found, Object.keys(ALLOWED_SETUP).sort())
   for (const reason of Object.values(ALLOWED_SETUP)) assert.ok(reason.length > 10)
+})
+
+test("the deletion cascades are called only from *Writes functions (inside the save's recheck)", () => {
+  const cascade = [
+    ["lib/duckdb/DataEditing/deleteCascade.ts", "markStopTimesDeleted"],
+    ["lib/duckdb/DataEditing/deleteCascade.ts", "markCalendarDatesDeleted"],
+    ["lib/duckdb/DataEditing/deleteCascade.ts", "deleteRouteTripsCascade"],
+    ["lib/duckdb/DataEditing/editPathways.tsx", "deletePathwaysOfStopsCascade"],
+  ].map(([rel, name]) => ({ rel, name }))
+  for (const { rel, name } of cascade) {
+    const file = files.find((f) => f.rel === rel)
+    assert.ok(
+      declarations(file.text).some((d) => d.name === name && /^export\b/.test(d.body)),
+      `${rel} exports ${name}`,
+    )
+  }
+  assert.ok(cascade.length >= 4, `found the cascade helpers (${cascade.map((c) => c.name)})`)
+  const problems = []
+  for (const { rel, text } of files) {
+    for (const d of declarations(text)) {
+      if (isCascade(rel, d.name)) continue
+      for (const c of cascade) {
+        if (c.rel === rel && c.name === d.name) continue
+        if (calls(d.body, c.name) && !d.name.endsWith("Writes")) {
+          problems.push(`${rel}: ${d.name} calls ${c.name}`)
+        }
+      }
+    }
+  }
+  assert.deepEqual(problems, [])
 })

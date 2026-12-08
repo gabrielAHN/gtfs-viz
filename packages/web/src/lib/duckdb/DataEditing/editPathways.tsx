@@ -2,6 +2,7 @@ import { insertTableRow, editTableRow, editNewTableRow, deleteEditRow } from "./
 import { executeQuery } from "../QueryHelper"
 import { logger } from "@/lib/logger"
 import { withRecheck } from "@/lib/gtfs-validation/recheck"
+import { sqlList } from "./deleteCascade"
 
 /**
  * Insert a new pathway connection
@@ -283,6 +284,27 @@ const deletePathwayWrites = async (props: { conn: any; SelectPathway: any }) => 
     logger.error("Error deleting pathway:", error)
     throw error
   }
+}
+
+/**
+ * Delete the pathways that start or end at one of these stops (they are deleted with the stops: a
+ * pathway to a stop that is not in stops.txt is a foreign_key_violation). Each pathway goes the way
+ * deletePathway does it: new ones are removed, imported ones get a 'deleted' Edit row.
+ */
+export const deletePathwaysOfStopsCascade = async (conn: any, stopIds: string[]) => {
+  const ids = [...new Set(stopIds.map((id) => String(id ?? "").trim()).filter(Boolean))]
+  if (ids.length === 0) return
+  const list = sqlList(ids)
+  let pathways: any[] = []
+  try {
+    pathways = await executeQuery(
+      conn,
+      `SELECT * FROM PathwaysView WHERE from_stop_id IN (${list}) OR to_stop_id IN (${list})`,
+    )
+  } catch (error) {
+    logger.warn("Could not list the pathways of the deleted stops:", error)
+  }
+  for (const pathway of pathways) await deletePathwayWrites({ conn, SelectPathway: pathway })
 }
 
 /**

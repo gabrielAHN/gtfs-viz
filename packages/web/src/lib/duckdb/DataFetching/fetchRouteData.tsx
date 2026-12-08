@@ -1,10 +1,14 @@
-import { executeQuery, escapeSql } from "@/lib/duckdb/QueryHelper"
+import { executeQuery, escapeSql, formatSqlValue } from "@/lib/duckdb/QueryHelper"
 
 import {
   insertTableRow,
   deleteEditRow,
   refreshMaterializedTable,
 } from "@/lib/duckdb/DataEditing/insertData"
+import {
+  markCalendarDatesDeleted,
+  markStopTimesDeleted,
+} from "@/lib/duckdb/DataEditing/deleteCascade"
 import { logger } from "@/lib/logger"
 import type { RecheckSeeds } from "@/lib/gtfs-validation/recheck"
 import { markPersistedStopTimeEdits } from "@/lib/tripUtils"
@@ -428,21 +432,36 @@ const saveTripEditWrites = async (
 ) => {
   const tid = data.trip_id.replace(/'/g, "''")
   let status = "new"
+  // The trip form edits the headsign, direction and shape; the trip's other columns are kept as the
+  // trip has them now (its earlier edit, else the imported row), not written as NULL.
+  let kept: Record<string, unknown> = {}
   if (!isNew) {
     const existing = await executeQuery(
       conn,
-      `SELECT status FROM EditTripsTable WHERE trip_id = '${tid}'`,
+      `SELECT status, trip_short_name, block_id, wheelchair_accessible, bikes_allowed
+       FROM EditTripsTable WHERE trip_id = '${tid}'`,
     )
     const prevStatus = existing.length > 0 ? String(existing[0].status) : null
     status = prevStatus === "new" ? "new edit" : "edit"
+    if (existing.length > 0 && prevStatus !== "deleted") {
+      kept = existing[0]
+    } else {
+      const imported = await executeQuery(
+        conn,
+        `SELECT trip_short_name, block_id, wheelchair_accessible, bikes_allowed
+         FROM trips WHERE trip_id = '${tid}'`,
+      )
+      kept = imported[0] ?? {}
+    }
     await conn.query(`DELETE FROM EditTripsTable WHERE trip_id = '${tid}'`)
   }
+  const keep = (column: string) => formatSqlValue(kept[column] ?? null)
   await conn.query(`
     INSERT INTO EditTripsTable (row_id, route_id, service_id, trip_id, trip_headsign, trip_short_name, direction_id, block_id, shape_id, wheelchair_accessible, bikes_allowed, status)
     VALUES ('edit_${tid}', '${data.route_id.replace(/'/g, "''")}', '${data.service_id.replace(/'/g, "''")}', '${tid}',
             ${data.trip_headsign ? `'${data.trip_headsign.replace(/'/g, "''")}'` : "NULL"},
-            NULL, ${data.direction_id != null ? Number(data.direction_id) : "NULL"}, NULL, ${data.shape_id ? `'${data.shape_id.replace(/'/g, "''")}'` : "NULL"},
-            NULL, NULL, '${status}')
+            ${keep("trip_short_name")}, ${data.direction_id != null ? Number(data.direction_id) : "NULL"}, ${keep("block_id")}, ${data.shape_id ? `'${data.shape_id.replace(/'/g, "''")}'` : "NULL"},
+            ${keep("wheelchair_accessible")}, ${keep("bikes_allowed")}, '${status}')
   `)
   await refreshMaterializedTable(conn, "TripsTable")
 }
@@ -1233,40 +1252,20 @@ const deleteServiceCascadeWrites = async (conn: any, serviceId: string, routeId:
     const rid = String(t.route_id || routeId).replace(/'/g, "''")
     const sid = String(t.service_id || serviceId).replace(/'/g, "''")
     // Mark stop times as deleted
-    await conn.query(`DELETE FROM EditStopTimesTable WHERE trip_id = '${tid}'`)
-    try {
-      await conn.query(`
-        INSERT INTO EditStopTimesTable (row_id, trip_id, stop_sequence, stop_id, arrival_time, departure_time, status)
-        SELECT 'del_' || CAST(row_id AS VARCHAR), trip_id, stop_sequence, stop_id, arrival_time, departure_time, 'deleted'
-        FROM stop_times WHERE trip_id = '${tid}'
-      `)
-    } catch {
-      /* stop_times may not exist */
-    }
+    await markStopTimesDeleted(conn, [String(t.trip_id)])
     // Mark trip as deleted
     await conn.query(`DELETE FROM EditTripsTable WHERE trip_id = '${tid}'`)
     await conn.query(
       `INSERT INTO EditTripsTable (row_id, route_id, service_id, trip_id, status) VALUES ('del_${tid}', '${rid}', '${sid}', '${tid}', 'deleted')`,
     )
   }
+  await markCalendarDatesDeleted(conn, serviceId)
   await deleteCalendarWrites(conn, serviceId)
   await refreshMaterializedTable(conn, "TripsTable")
 }
 
 const deleteTripCascadeWrites = async (conn: any, tripId: string) => {
-  const tid = tripId.replace(/'/g, "''")
-  // Remove any existing edit rows for this trip's stop times
-  await conn.query(`DELETE FROM EditStopTimesTable WHERE trip_id = '${tid}'`)
-  // Insert "deleted" markers for all original stop times
-  try {
-    await conn.query(`
-      INSERT INTO EditStopTimesTable (row_id, trip_id, stop_sequence, stop_id, arrival_time, departure_time, status)
-      SELECT 'del_' || CAST(row_id AS VARCHAR), trip_id, stop_sequence, stop_id, arrival_time, departure_time, 'deleted'
-      FROM stop_times WHERE trip_id = '${tid}'
-    `)
-  } catch {
-    /* stop_times table may not exist */
-  }
+  await markStopTimesDeleted(conn, [tripId])
   await deleteTripWrites(conn, tripId)
 }
 
@@ -1302,7 +1301,7 @@ export const saveTripEdit = (
   )
 
 export const deleteTrip = (conn: any, tripId: string) =>
-  withRecheck(conn, { trips: [tripId] }, () => deleteTripWrites(conn, tripId))
+  withRecheck(conn, { trips: [tripId] }, () => deleteTripCascadeWrites(conn, tripId))
 
 export const saveStopTimesEdits = (
   conn: any,

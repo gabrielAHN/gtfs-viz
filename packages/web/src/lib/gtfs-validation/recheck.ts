@@ -67,6 +67,8 @@ export type PendingRecheck = {
   scope: Scope
   // the stored validation's lineage when the save began; null: nothing to recheck
   epoch: number | null
+  // Validate again (revalidateAll): the whole edited feed, not the affected parts
+  full?: boolean
 }
 
 const KEYS = ["stops", "trips", "routes", "services", "shapes", "pathways"] as const
@@ -341,9 +343,18 @@ export const expandAffected = async (
   // locations and names), trip_headsign_matches_intermediate_stop (names), foreign_key_violation on
   // stop_times.stop_id (a deleted or renamed stop). Their subject is the trip, so the trips through
   // the stop join A. Unknown before-state counts as changed.
+  // Every stop the snapshots hold, not only the seeds: a snapshot also records the seeds' children
+  // and grandchildren (a station's parts), whose rows a save can change or remove with the
+  // station's (downgrading or deleting it), whatever the call site seeded. An id whose rows
+  // differ, or that is missing on one side, moved.
   const movedStops = new Set<string>()
   const roots = new Set<string>()
-  for (const id of seeds.stops) {
+  const stopIds = new Set([
+    ...seeds.stops,
+    ...Object.keys(before?.stops ?? {}),
+    ...Object.keys(after.stops),
+  ])
+  for (const id of stopIds) {
     const was = before?.stops[id]
     const now = after.stops[id]
     if (!was || !now || was.rows !== now.rows) movedStops.add(id)
@@ -739,6 +750,10 @@ export const canRecheck = (value: StoredValidation | null): value is StoredValid
     value.outcome.notices,
   )
 
+// Validate again also takes a complete validation whose notices were not kept after a reload.
+export const canRevalidate = (value: StoredValidation | null): value is StoredValidation =>
+  Boolean(value && !value.skipped && value.outcome.status === "complete")
+
 // A stored validation and the ones rechecks made from it share an epoch; a new import or a reset
 // starts a new one, and rechecks begun in an older epoch are discarded.
 const epochs = new WeakMap<object, number>()
@@ -751,6 +766,22 @@ const epochOf = (value: StoredValidation): number => {
   }
   return epoch
 }
+
+// Stores `next` as the successor of `previous` (same epoch: queued rechecks still apply).
+const storeSuccessor = (previous: StoredValidation, next: StoredValidation) => {
+  epochs.set(next, epochOf(previous))
+  setValidationStatus(next)
+}
+
+// The edit's notices were not rechecked, so the stored ones about it may be stale: the report
+// says so until the whole edited feed is validated (Validate again) or a new import replaces it.
+const markOutdated = (stored: StoredValidation, reason: string) => {
+  if (stored.outdated?.reason === reason) return
+  storeSuccessor(stored, { ...stored, outdated: { reason } })
+}
+
+export const NOTICES_NOT_KEPT_REASON =
+  "The report's notices were not kept after the page reloaded, so edits cannot be rechecked."
 
 // ---------------------------------------------------------------- queue
 
@@ -780,10 +811,34 @@ const mergeScopes = (items: readonly PendingRecheck[]): Scope => {
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
+// The whole edited feed, validated (an edit changed whether a file parses, or Validate again).
+const validateWholeFeed = async (
+  conn: any,
+  start: StoredValidation,
+  sources: Record<string, ExportSource>,
+  stats: RecheckStats,
+): Promise<StoredValidation> => {
+  stats.fallback = true
+  const all = await buildFeed(conn, null, sources)
+  for (const file of all) stats.files[file.name] = file.rows
+  const whole = await (await getRunner())(start.label, all, start.outcome.date)
+  if (whole.status !== "complete" || !whole.notices) {
+    throw new Error(
+      whole.status === "complete" ? "The validation returned no notices" : whole.message,
+    )
+  }
+  return replaceAllNotices(start, withRowKeys(whole.notices, all))
+}
+
 const runBatch = async (items: Queued[]) => {
   const start = getValidationStatus()
-  const live =
-    start && canRecheck(start) ? items.filter((item) => item.pending.epoch === epochOf(start)) : []
+  const live = start
+    ? items.filter(
+        (item) =>
+          item.pending.epoch === epochOf(start) &&
+          (item.pending.full ? canRevalidate(start) : canRecheck(start)),
+      )
+    : []
   const discarded = items.filter((item) => !live.includes(item))
   for (const item of discarded) {
     recheckFinished(null)
@@ -802,49 +857,53 @@ const runBatch = async (items: Queued[]) => {
     fallback: false,
     error: null,
   }
+  const full = live.some((item) => item.pending.full)
   try {
     const conn = live[live.length - 1].pending.conn
     const scope = mergeScopes(live.map((item) => item.pending))
     const sources = await exportSources(conn)
     const t1 = performance.now()
-    const context = await expandAffected(conn, scope, sources)
-    const t2 = performance.now()
-    const files = await buildFeed(conn, context.filter, sources)
-    const t3 = performance.now()
-    for (const key of KEYS) stats.affected[key] = context.affected[key].size
-    stats.contextTrips = context.contextTrips
-    for (const file of files) stats.files[file.name] = file.rows
-    const outcome: ValidationOutcome = await (
-      await getRunner()
-    )(start.label, files, start.outcome.date)
-    const t4 = performance.now()
-    stats.ms = { snapshot: t1 - t0, expand: t2 - t1, build: t3 - t2, validate: t4 - t3, total: 0 }
-    if (outcome.status !== "complete" || !outcome.notices) {
-      throw new Error(
-        outcome.status === "complete" ? "The recheck returned no notices" : outcome.message,
-      )
-    }
-    const rows = withRowKeys(outcome.notices, files)
-    stats.notices.sub = rows.length
     let next: StoredValidation
-    const affected = affectedRefs(context.affected)
-    const storedRows = start.outcome.status === "complete" ? (start.outcome.notices ?? []) : []
-    if (parseGateHolds(storedRows, rows, affected)) {
-      next = applyRecheck(start, affected, rows)
+    if (full) {
+      // Validate again: the saves batched with it are covered by the whole feed's validation.
+      next = await validateWholeFeed(conn, start, sources, stats)
+      stats.ms = {
+        snapshot: t1 - t0,
+        expand: 0,
+        build: 0,
+        validate: performance.now() - t1,
+        total: 0,
+      }
     } else {
-      // Whether a file parses changed (or differs between the sub-feed and the feed): the rules
-      // that read it turn off or on for the whole feed, so validate all of it.
-      stats.fallback = true
-      const all = await buildFeed(conn, null, sources)
-      for (const file of all) stats.files[file.name] = file.rows
-      const whole = await (await getRunner())(start.label, all, start.outcome.date)
-      if (whole.status !== "complete" || !whole.notices) {
+      const context = await expandAffected(conn, scope, sources)
+      const t2 = performance.now()
+      const files = await buildFeed(conn, context.filter, sources)
+      const t3 = performance.now()
+      for (const key of KEYS) stats.affected[key] = context.affected[key].size
+      stats.contextTrips = context.contextTrips
+      for (const file of files) stats.files[file.name] = file.rows
+      const outcome: ValidationOutcome = await (
+        await getRunner()
+      )(start.label, files, start.outcome.date)
+      const t4 = performance.now()
+      stats.ms = { snapshot: t1 - t0, expand: t2 - t1, build: t3 - t2, validate: t4 - t3, total: 0 }
+      if (outcome.status !== "complete" || !outcome.notices) {
         throw new Error(
-          whole.status === "complete" ? "The validation returned no notices" : whole.message,
+          outcome.status === "complete" ? "The recheck returned no notices" : outcome.message,
         )
       }
-      stats.ms.validate = performance.now() - t3
-      next = replaceAllNotices(start, withRowKeys(whole.notices, all))
+      const rows = withRowKeys(outcome.notices, files)
+      stats.notices.sub = rows.length
+      const affected = affectedRefs(context.affected)
+      const storedRows = start.outcome.status === "complete" ? (start.outcome.notices ?? []) : []
+      if (parseGateHolds(storedRows, rows, affected)) {
+        next = applyRecheck(start, affected, rows)
+      } else {
+        // Whether a file parses changed (or differs between the sub-feed and the feed): the rules
+        // that read it turn off or on for the whole feed, so validate all of it.
+        next = await validateWholeFeed(conn, start, sources, stats)
+        stats.ms.validate = performance.now() - t3
+      }
     }
     // A new import or a reset while this ran: its result belongs to a feed that is gone.
     if (getValidationStatus() !== start) return
@@ -852,12 +911,19 @@ const runBatch = async (items: Queued[]) => {
       next.outcome.status === "complete"
         ? (next.outcome.notices ?? []).filter((row) => row.origin === "edit").length
         : 0
-    epochs.set(next, epochOf(start))
-    setValidationStatus(next)
+    storeSuccessor(start, next)
     stats.merged = true
   } catch (failure) {
     error = errorText(failure)
-    logger.warn("Recheck after save failed; the stored validation is unchanged:", failure)
+    logger.warn("Recheck after save failed; the stored validation is marked out of date:", failure)
+    if (getValidationStatus() === start) {
+      markOutdated(
+        start,
+        full
+          ? `Validating the edited feed failed: ${error}`
+          : `Rechecking an edit failed: ${error}`,
+      )
+    }
   } finally {
     stats.ms.total = performance.now() - t0
     stats.error = error
@@ -909,11 +975,42 @@ export const recheckBefore = async (conn: any, seeds: RecheckSeeds): Promise<Pen
 
 // After a save's writes: recheck the affected entities, one recheck at a time (saves queued while
 // one runs join the next). Resolves when the recheck is merged, or after 15 s while it goes on in
-// the background. Never throws: a failed recheck leaves the stored validation as it was.
+// the background. Never throws: a failed recheck keeps the stored notices and marks the report out
+// of date, as does a save the report cannot follow (its notices were not kept after a reload).
 export const recheckAfterSave = (pending: PendingRecheck | null | undefined): Promise<void> => {
-  if (!pending || pending.epoch === null) return Promise.resolve()
+  if (!pending) return Promise.resolve()
   const stored = getValidationStatus()
+  if (pending.epoch === null) {
+    if (pending.conn && canRevalidate(stored) && !canRecheck(stored)) {
+      markOutdated(stored, NOTICES_NOT_KEPT_REASON)
+    }
+    return Promise.resolve()
+  }
   if (!canRecheck(stored) || epochOf(stored) !== pending.epoch) return Promise.resolve()
+  return enqueue(pending)
+}
+
+// Validate again (the Validation page, when the report is out of date): the whole edited feed, in
+// the recheck queue. Resolves when it is merged (no 15 s cap: the user waits on the page).
+export const revalidateAll = (conn: any): Promise<void> => {
+  const stored = getValidationStatus()
+  if (!conn || !canRevalidate(stored)) return Promise.resolve()
+  return enqueue(
+    {
+      conn,
+      scope: { seeds: normalizeSeeds({}), before: null },
+      epoch: epochOf(stored),
+      full: true,
+    },
+    null,
+  )
+}
+
+// Queues a recheck. Resolves when it is merged, or after `waitMs` while it goes on (null: no cap).
+const enqueue = (
+  pending: PendingRecheck,
+  waitMs: number | null = RECHECK_SAVE_WAIT_MS,
+): Promise<void> => {
   recheckStarted()
   let done = () => {}
   const finished = new Promise<void>((resolve) => {
@@ -925,11 +1022,12 @@ export const recheckAfterSave = (pending: PendingRecheck | null | undefined): Pr
       draining = null
     })
   }
+  if (waitMs === null) return finished
   let timer: ReturnType<typeof setTimeout> | undefined
   return Promise.race([
     finished,
     new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, RECHECK_SAVE_WAIT_MS)
+      timer = setTimeout(resolve, waitMs)
     }),
   ]).finally(() => clearTimeout(timer))
 }

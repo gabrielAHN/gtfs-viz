@@ -7,6 +7,8 @@ import {
   refreshMaterializedTable,
 } from "@/lib/duckdb/DataEditing/insertData"
 import { formatSqlValue } from "@/lib/duckdb/QueryHelper"
+import { deletePathwaysOfStopsCascade } from "@/lib/duckdb/DataEditing/editPathways"
+import { stopDeleteSeeds } from "@/lib/duckdb/DataEditing/deleteCascade"
 import { logger } from "@/lib/logger"
 import {
   editTableSeeds,
@@ -477,9 +479,14 @@ const mutationDeleteStationFnWrites = async ({ conn, SelectStation }) => {
     throw new Error("Stop/Station must have valid coordinates to be deleted")
   }
 
+  // The station's parts: its children and, below them, theirs (a boarding area's parent is a platform).
   const platformsQuery = `
-        SELECT * FROM StopsView
-        WHERE parent_station = ${formatSqlValue(SelectStation.stop_id)}
+        WITH RECURSIVE parts AS (
+          SELECT * FROM StopsView WHERE parent_station = ${formatSqlValue(SelectStation.stop_id)}
+          UNION
+          SELECT s.* FROM StopsView s JOIN parts p ON s.parent_station = p.stop_id
+        )
+        SELECT * FROM parts
     `
   const platforms = await conn
     .query(platformsQuery)
@@ -621,6 +628,14 @@ const mutationDeleteStationFnWrites = async ({ conn, SelectStation }) => {
       })
     }
   }
+
+  // Their pathways go with them (a pathway to a deleted stop is a foreign_key_violation).
+  await deletePathwaysOfStopsCascade(conn, [
+    SelectStation.stop_id,
+    ...platforms
+      .filter((platform: any) => platform.stop_lat && platform.stop_lon)
+      .map((platform: any) => platform.stop_id),
+  ])
 }
 
 const deleteStopWrites = async ({ conn, SelectStop }) => {
@@ -640,7 +655,12 @@ const deleteStopWrites = async ({ conn, SelectStop }) => {
   if (stopStatus === "deleted") {
     return
   }
+  await deleteStopRows({ conn, SelectStop, stopStatus, stopFormData })
+  // Its pathways go with it (a pathway to a deleted stop is a foreign_key_violation).
+  await deletePathwaysOfStopsCascade(conn, [SelectStop.stop_id])
+}
 
+const deleteStopRows = async ({ conn, SelectStop, stopStatus, stopFormData }: any) => {
   if (stopStatus === "new" || stopStatus === "new edit") {
     // If it's a new stop, just remove it from the edit table
     await deleteEditRow({
@@ -719,17 +739,27 @@ export const mutationDowngradeToStopFn = (props: { conn: any; SelectStation: any
     mutationDowngradeToStopFnWrites(props),
   )
 
-export const mutationDeleteStationFn = (props: { conn: any; SelectStation: any }) =>
+// A deleted stop or station takes its parts and their pathways with it: they are seeds too (the
+// stations at the other ends of those pathways lose one).
+export const mutationDeleteStationFn = async (props: { conn: any; SelectStation: any }) =>
   withRecheck(
     props.conn,
-    { stops: [props.SelectStation?.stop_id, props.SelectStation?.parent_station] },
+    await stopDeleteSeeds(
+      props.conn,
+      [props.SelectStation?.stop_id],
+      [props.SelectStation?.parent_station],
+    ),
     () => mutationDeleteStationFnWrites(props),
   )
 
-export const deleteStop = (props: { conn: any; SelectStop: any }) =>
+export const deleteStop = async (props: { conn: any; SelectStop: any }) =>
   withRecheck(
     props.conn,
-    { stops: [props.SelectStop?.stop_id, props.SelectStop?.parent_station] },
+    await stopDeleteSeeds(
+      props.conn,
+      [props.SelectStop?.stop_id],
+      [props.SelectStop?.parent_station],
+    ),
     () => deleteStopWrites(props),
   )
 
