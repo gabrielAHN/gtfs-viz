@@ -169,3 +169,32 @@ test("stripRowNumbers keeps other keys in order and leaves non-JSON text alone",
   )
   assert.equal(m.stripRowNumbers("not json"), "not json")
 })
+
+test("replaceAllNotices keeps the stored rows a full validation repeats and adds the rest", () => {
+  const before = stored([close("A", "B"), unknownColumn, expired])
+  const frozen = JSON.stringify(before)
+  const rows = [
+    // the same notice at other row numbers: the stored one stays
+    notice("stops_too_close", "WARNING", {
+      csvRowNumber1: 7,
+      stopId1: "A",
+      csvRowNumber2: 8,
+      stopId2: "B",
+    }),
+    unknownColumn,
+    notice("invalid_color", "ERROR", { filename: "routes.txt", csvRowNumber: 3, fieldName: "x" }),
+  ]
+  const after = m.replaceAllNotices(before, rows)
+  assert.equal(JSON.stringify(before), frozen, "stored is not mutated")
+  assert.deepEqual(
+    after.outcome.notices.map((row) => [row.code, row.origin ?? "", row.csvRowNumber]),
+    [
+      ["stops_too_close", "", null],
+      ["unknown_column", "", null],
+      ["invalid_color", "edit", null],
+    ],
+  )
+  assert.equal(after.outcome.notices[0], before.outcome.notices[0])
+  assert.doesNotMatch(after.outcome.notices[2].notice, /csvRowNumber/)
+  assert.deepEqual(after.outcome.counts, { errors: 1, warnings: 1, infos: 1 })
+})
