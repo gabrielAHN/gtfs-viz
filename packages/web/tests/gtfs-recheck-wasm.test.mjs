@@ -99,6 +99,7 @@ import {
   mutationAddStationFn,
   mutationEditStationFn,
   mutationDeleteStationFn,
+  mutationDowngradeToStopFn,
   deleteStop,
   revertEditRows,
 } from "@/lib/duckdb/DataEditing/editingFn"
@@ -121,7 +122,7 @@ import {
 window.__app = {
   JSZip, setupGTFSData, importGTFSFromZip, buildFeed, exportSources, memoryFeedRunner,
   configureRecheckRunner, getLastRecheckStats, rechecksIdle, getValidationStatus, setValidationStatus, getRecheckState,
-  mutationAddStationFn, mutationEditStationFn, mutationDeleteStationFn, deleteStop, revertEditRows,
+  mutationAddStationFn, mutationEditStationFn, mutationDeleteStationFn, mutationDowngradeToStopFn, deleteStop, revertEditRows,
   mutationEditRouteFn, mutationDeleteRouteFn, deleteServiceCascade,
   insertPathway, deletePathway, fetchTripRerouteRoutes, fetchTripRerouteBoundaryPairs,
   fetchTripReroutePreview, saveTripReroute, deleteTripCascade, fetchServiceTripStopTimesData,
@@ -567,6 +568,17 @@ async function pageRun({ files, date, plan, compare, label }) {
           "mutationDeleteStationFn",
           async () => app.mutationDeleteStationFn({ conn, SelectStation: await stopRow("19TH") }),
         )
+        // A station's parts are in the affected set whatever the save does to the station: its
+        // downgrade makes them stops without a parent, and deleting it leaves the stop_times of
+        // trips that use its platforms naming stops that are gone.
+        await step("downgrade a station (LAKE) to a stop", "mutationDowngradeToStopFn", async () =>
+          app.mutationDowngradeToStopFn({ conn, SelectStation: await stopRow("LAKE") }),
+        )
+        await step(
+          "delete a station whose platforms trips use (12TH)",
+          "mutationDeleteStationFn",
+          async () => app.mutationDeleteStationFn({ conn, SelectStation: await stopRow("12TH") }),
+        )
         const callsBefore = runnerCalls
         await step(
           "three saves at once (queued scopes join one recheck)",
@@ -946,6 +958,6 @@ test(
         )
       }
     }
-    if (plan === "bart") assert.ok(scenarios.length >= 17)
+    if (plan === "bart") assert.ok(scenarios.length >= 19)
   },
 )
