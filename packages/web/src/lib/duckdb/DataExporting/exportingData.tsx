@@ -129,44 +129,53 @@ function rowsToCsv(columns: string[], rows: Record<string, unknown>[]): string {
   return [header, ...body].join("\n")
 }
 
+// The export's files: each table's merged rows (imported rows plus the Edit tables) as CSV.
+export const buildExportFiles = async ({ conn, FileTypes }) => {
+  const files: { file: string; content: string | Uint8Array }[] = []
+  const filteredDatafiles = Datafiles.filter((fileInfo) => FileTypes[fileInfo.orgTable.name])
+
+  for (const fileInfo of filteredDatafiles) {
+    // Entities whose merge needs a composite/whole-trip key (stop_times, calendar_dates)
+    // export directly from their pre-merged *View; the rest use the base+edit merge query.
+    const viewName = (fileInfo.orgTable as { view?: string }).view
+    const columns = await generateDynamicSelectQuery(
+      conn,
+      viewName || fileInfo.orgTable.name,
+      fileInfo.orgTable.removeList,
+    )
+    const query = viewName
+      ? `SELECT ${columns.join(", ")} FROM ${viewName}`
+      : await CreateExportQuery(conn, fileInfo)
+
+    let csvContent: string | Uint8Array
+
+    if (isCliNativeConn(conn)) {
+      const rows = await executeQuery(conn, query)
+      csvContent = rowsToCsv(columns, rows)
+    } else {
+      await conn.send(`
+        COPY (${query})
+        TO '${fileInfo.orgTable.file}'
+        (FORMAT CSV, HEADER, DELIMITER ',');
+      `)
+
+      csvContent = await conn._bindings.copyFileToBuffer(fileInfo.orgTable.file)
+
+      await conn._bindings.dropFile(fileInfo.orgTable.file)
+    }
+
+    files.push({ file: fileInfo.orgTable.file, content: csvContent })
+  }
+  return files
+}
+
 export const exportingData = async ({ conn, FileTypes }) => {
   const zip = new JSZip()
   const fileName = "edited_gtfs"
 
   try {
-    const filteredDatafiles = Datafiles.filter((fileInfo) => FileTypes[fileInfo.orgTable.name])
-
-    for (const fileInfo of filteredDatafiles) {
-      // Entities whose merge needs a composite/whole-trip key (stop_times, calendar_dates)
-      // export directly from their pre-merged *View; the rest use the base+edit merge query.
-      const viewName = (fileInfo.orgTable as { view?: string }).view
-      const columns = await generateDynamicSelectQuery(
-        conn,
-        viewName || fileInfo.orgTable.name,
-        fileInfo.orgTable.removeList,
-      )
-      const query = viewName
-        ? `SELECT ${columns.join(", ")} FROM ${viewName}`
-        : await CreateExportQuery(conn, fileInfo)
-
-      let csvContent: string | Uint8Array
-
-      if (isCliNativeConn(conn)) {
-        const rows = await executeQuery(conn, query)
-        csvContent = rowsToCsv(columns, rows)
-      } else {
-        await conn.send(`
-          COPY (${query})
-          TO '${fileInfo.orgTable.file}'
-          (FORMAT CSV, HEADER, DELIMITER ',');
-        `)
-
-        csvContent = await conn._bindings.copyFileToBuffer(fileInfo.orgTable.file)
-
-        await conn._bindings.dropFile(fileInfo.orgTable.file)
-      }
-
-      zip.file(`${fileName}/${fileInfo.orgTable.file}`, csvContent)
+    for (const { file, content } of await buildExportFiles({ conn, FileTypes })) {
+      zip.file(`${fileName}/${file}`, content)
     }
 
     createZipFile({ name: `${fileName}.zip`, zip })
