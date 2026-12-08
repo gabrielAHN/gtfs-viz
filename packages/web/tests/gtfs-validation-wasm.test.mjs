@@ -5,6 +5,9 @@
 //   GTFS_VALIDATION_DATE      YYYY-MM-DD (default 2026-11-25)
 //   GTFS_VALIDATION_EXPECTED  a result.json whose `summary` rows (severity, code, total_notices) and
 //                             `noticeCount` the run must equal
+//   GTFS_VALIDATION_EXPECTED_ROWKEYS  a JSON file listing {code, filename, csvRowNumber, rowKey}
+//                             entries the run's notices must contain (the run resolves row keys
+//                             from the validator's gtfs_v_<table> TEMP tables, as the import does)
 //   GTFS_VALIDATION_MODE      "statements" or "pragma": the path the client must take
 //   GTFS_VALIDATION_VARIANT   "eh" (default) or "mvp"
 //   GTFS_VALIDATION_STOP_TIMES_LIMIT_BYTES  the size guard's limit (default: the app's), to measure bigger feeds
@@ -158,6 +161,7 @@ test(
     let browser
     let out
     const progress = []
+    const warnings = []
     try {
       const marker = `--gtfs-validation-test-${process.pid}-${Date.now()}`
       browser = await chromium.launch({
@@ -173,6 +177,7 @@ test(
       page.on("console", (message) => {
         if (message.text().startsWith("PROGRESS:"))
           progress.push(JSON.parse(message.text().slice(9)))
+        if (message.text().startsWith("WARN:")) warnings.push(message.text().slice(5))
       })
       await page.goto(origin)
       out = await page.evaluate(
@@ -290,6 +295,8 @@ test(
             const outcome = await validation.validateGTFSFeed(tracked, feed, {
               date,
               includeNotices: true,
+              resolveRowKeys: true,
+              warn: (message, detail) => console.log(`WARN:${message} ${detail ?? ""}`),
               ...(limit ? { stopTimesLimitBytes: limit } : {}),
               onProgress: (p) => {
                 console.log(`PROGRESS:${JSON.stringify(p)}`)
@@ -340,6 +347,14 @@ test(
               seconds,
               outcome: { ...outcome, notices: undefined },
               noticeCount: outcome.notices?.length ?? null,
+              rowKeyed: (outcome.notices ?? [])
+                .filter((n) => n.rowKey)
+                .map(({ code, filename, csvRowNumber, rowKey }) => ({
+                  code,
+                  filename,
+                  csvRowNumber,
+                  rowKey,
+                })),
               report,
               csv,
               before,
@@ -390,6 +405,7 @@ test(
       ...out,
       report: undefined,
       csv: undefined,
+      warnings,
       progressEvents: progress.length,
       progressStages: [...new Set(progress.map((p) => p.stage))],
       peakBrowserRssGiB: +(peak / 1024 ** 3).toFixed(3),
@@ -423,6 +439,31 @@ test(
         expected.summary.map((row) => [row.severity, row.code, row.total_notices]),
       )
       assert.equal(out.noticeCount, expected.noticeCount)
+    }
+
+    assert.deepEqual(warnings, [], "no row key query failed")
+
+    // Row keys: every expected {code, filename, csvRowNumber, rowKey} is among the notices'.
+    if (env.GTFS_VALIDATION_EXPECTED_ROWKEYS) {
+      const wanted = JSON.parse(await readFile(env.GTFS_VALIDATION_EXPECTED_ROWKEYS, "utf8"))
+      assert.ok(wanted.length > 0, "the expected row keys are not empty")
+      for (const entry of wanted) {
+        const hit = out.rowKeyed.find(
+          (n) =>
+            n.code === entry.code &&
+            n.filename === entry.filename &&
+            n.csvRowNumber === entry.csvRowNumber,
+        )
+        assert.ok(
+          hit,
+          `a row-keyed ${entry.code} notice at ${entry.filename}:${entry.csvRowNumber}`,
+        )
+        assert.deepEqual(
+          hit.rowKey,
+          entry.rowKey,
+          `${entry.code} ${entry.filename}:${entry.csvRowNumber}`,
+        )
+      }
     }
 
     // Registered under the run's own directory, and every one of them dropped.

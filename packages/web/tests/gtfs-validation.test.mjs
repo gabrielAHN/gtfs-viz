@@ -613,3 +613,271 @@ test("reports validation as unavailable when json cannot be loaded, and cleans u
   assert.ok(!db.log.some((line) => line.startsWith("register")))
   assertCleanedUp(db)
 })
+
+// --- row keys for row-level notices (resolveRowKeys) ----------------------------------------------
+
+const COLUMNS_SQL = "FROM duckdb_columns() WHERE table_name IN"
+const columnRows = (table, names) => names.map((name) => ({ table_name: table, column_name: name }))
+const TRIPS_COLUMNS = columnRows("gtfs_v_trips", [
+  "csv_row_number",
+  "route_id",
+  "service_id",
+  "trip_id",
+  "shape_id",
+  "trip_headsign",
+])
+const rowNotice = (code, filename, csv_row_number, notice = "{}") => ({
+  code,
+  severity: "ERROR",
+  filename,
+  csv_row_number: BigInt(csv_row_number),
+  notice,
+})
+
+// A database whose notices and validator row tables are given.
+const rowKeyDb = ({ notices, columns, rows = () => [], fail }) => {
+  const asked = []
+  const db = fakeDb({
+    onQuery: (sql) => {
+      if (sql.includes("FROM gtfs_validation_notices")) return result_(notices)
+      if (sql.includes(COLUMNS_SQL)) {
+        asked.push(sql)
+        return result_(columns)
+      }
+      if (/FROM gtfs_v_\w+ WHERE/.test(sql)) {
+        asked.push(sql)
+        if (fail) throw new Error(fail)
+        return result_(rows(sql))
+      }
+    },
+  })
+  return { db, asked }
+}
+
+test("resolveRowKeys reads the ids of a row-level notice's row from the validator's TEMP table", async () => {
+  const { db, asked } = rowKeyDb({
+    notices: [
+      rowNotice("foreign_key_violation", "trips.txt", 3),
+      rowNotice("invalid_url", "trips.txt", 2),
+      // About a stop of its own: no row key needed.
+      {
+        code: "stops_too_close",
+        severity: "WARNING",
+        filename: "stops.txt",
+        csv_row_number: 4n,
+        notice: '{"stopId1":"A","stopId2":"B"}',
+      },
+      // File-level: no row.
+      {
+        code: "missing_required_column",
+        severity: "ERROR",
+        filename: "stops.txt",
+        csv_row_number: null,
+        notice: "{}",
+      },
+      // A file the app does not key (agency.txt).
+      rowNotice("invalid_url", "agency.txt", 2),
+    ],
+    columns: TRIPS_COLUMNS,
+    rows: () => [
+      {
+        csv_row_number: 2n,
+        route_id: "R1",
+        service_id: "WKDY",
+        trip_id: "T2",
+        shape_id: "",
+      },
+      {
+        csv_row_number: 3n,
+        route_id: "R9",
+        service_id: "WKDY",
+        trip_id: "T3",
+        shape_id: null,
+      },
+    ],
+  })
+  const progress = []
+  const outcome = await v.validateGTFSFeed(
+    db,
+    feed(),
+    opts({ includeNotices: true, resolveRowKeys: true, onProgress: (p) => progress.push(p) }),
+  )
+  assert.equal(outcome.status, "complete")
+  // One query for the table's columns, one for the rows; integers inlined; only the columns the
+  // table has (it has no stop_id..., the key columns of trips.txt it lacks are not asked for).
+  assert.deepEqual(asked, [
+    "SELECT table_name, column_name FROM duckdb_columns() WHERE table_name IN ('gtfs_v_trips')",
+    'SELECT csv_row_number, "trip_id"::VARCHAR AS "trip_id", "route_id"::VARCHAR AS "route_id", "service_id"::VARCHAR AS "service_id", "shape_id"::VARCHAR AS "shape_id" FROM gtfs_v_trips WHERE csv_row_number IN (2, 3)',
+  ])
+  const keyOf = (row) =>
+    outcome.notices.find((n) => n.filename === row.filename && n.csvRowNumber === row.row)?.rowKey
+  assert.deepEqual(keyOf({ filename: "trips.txt", row: 2 }), {
+    trip_id: "T2",
+    route_id: "R1",
+    service_id: "WKDY",
+  })
+  assert.deepEqual(keyOf({ filename: "trips.txt", row: 3 }), {
+    trip_id: "T3",
+    route_id: "R9",
+    service_id: "WKDY",
+  })
+  assert.equal(keyOf({ filename: "stops.txt", row: 4 }), undefined)
+  assert.equal(keyOf({ filename: "agency.txt", row: 2 }), undefined)
+  assert.equal(outcome.notices.filter((n) => n.rowKey).length, 2)
+  // Progress says how many notices it reads rows for; the connection closes after.
+  assert.deepEqual(
+    progress.filter((p) => p.stage === "notices").map((p) => p.message),
+    ["Reading the notices", "Reading the rows of 2 notices"],
+  )
+  const percents = progress.map((p) => p.percent)
+  assert.deepEqual(
+    percents,
+    [...percents].sort((a, b) => a - b),
+  )
+  const lastQuery = db.log.findLastIndex((line) => line.includes("FROM gtfs_v_trips WHERE"))
+  assert.ok(db.log.indexOf("close") > lastQuery, "the rows are read before the connection closes")
+  assertCleanedUp(db)
+})
+
+test("resolveRowKeys asks only when requested", async () => {
+  const { db, asked } = rowKeyDb({
+    notices: [rowNotice("invalid_url", "trips.txt", 2)],
+    columns: TRIPS_COLUMNS,
+  })
+  const outcome = await v.validateGTFSFeed(db, feed(), opts({ includeNotices: true }))
+  assert.deepEqual(asked, [])
+  assert.equal(outcome.notices[0].rowKey, undefined)
+  // Without notices there is nothing to resolve either.
+  const second = rowKeyDb({ notices: [], columns: TRIPS_COLUMNS })
+  await v.validateGTFSFeed(second.db, feed(), opts({ resolveRowKeys: true }))
+  assert.deepEqual(second.asked, [])
+})
+
+test("resolveRowKeys reads at most 2,000 row numbers per query, per file", async () => {
+  const stopTimes = Array.from({ length: 4500 }, (_, index) =>
+    rowNotice("invalid_integer", "stop_times.txt", index + 2),
+  )
+  // The same row twice is read once.
+  stopTimes.push(rowNotice("missing_required_field", "stop_times.txt", 2))
+  const stops = [rowNotice("invalid_float", "stops.txt", 7)]
+  const { db, asked } = rowKeyDb({
+    notices: [...stopTimes, ...stops],
+    columns: [
+      ...columnRows("gtfs_v_stop_times", ["csv_row_number", "trip_id", "stop_id", "stop_sequence"]),
+      ...columnRows("gtfs_v_stops", ["csv_row_number", "stop_id", "parent_station"]),
+    ],
+    rows: (sql) => {
+      const numbers = sql
+        .slice(sql.lastIndexOf("(") + 1, -1)
+        .split(", ")
+        .map(Number)
+      return numbers.map((number) => ({
+        csv_row_number: BigInt(number),
+        trip_id: `T${number}`,
+        stop_id: `S${number}`,
+        stop_sequence: number,
+        parent_station: "",
+      }))
+    },
+  })
+  const outcome = await v.validateGTFSFeed(
+    db,
+    feed(),
+    opts({ includeNotices: true, resolveRowKeys: true }),
+  )
+  const queries = asked.filter((sql) => sql.includes("WHERE csv_row_number"))
+  const sizes = queries.map((sql) => sql.slice(sql.lastIndexOf("(") + 1, -1).split(", ").length)
+  assert.deepEqual(sizes, [2000, 2000, 500, 1])
+  assert.ok(queries[3].includes("FROM gtfs_v_stops"))
+  const hit = outcome.notices.find(
+    (n) => n.filename === "stop_times.txt" && n.csvRowNumber === 4001,
+  )
+  assert.deepEqual(hit.rowKey, { trip_id: "T4001", stop_id: "S4001", stop_sequence: "4001" })
+  assert.deepEqual(outcome.notices.find((n) => n.filename === "stops.txt").rowKey, {
+    stop_id: "S7",
+  })
+  assert.equal(outcome.notices.filter((n) => n.rowKey).length, 4501 + 1)
+})
+
+test("resolveRowKeys: a table or column the extension lacks gives no row keys, not a failure", async () => {
+  const notices = [rowNotice("invalid_url", "trips.txt", 2)]
+  // No such table.
+  const missing = rowKeyDb({ notices, columns: [] })
+  const first = await v.validateGTFSFeed(
+    missing.db,
+    feed(),
+    opts({ includeNotices: true, resolveRowKeys: true }),
+  )
+  assert.equal(first.status, "complete")
+  assert.equal(first.notices[0].rowKey, undefined)
+  assert.equal(missing.asked.length, 1, "only the column lookup")
+  // A table without csv_row_number.
+  const noNumber = rowKeyDb({ notices, columns: columnRows("gtfs_v_trips", ["trip_id"]) })
+  const second = await v.validateGTFSFeed(
+    noNumber.db,
+    feed(),
+    opts({ includeNotices: true, resolveRowKeys: true }),
+  )
+  assert.equal(second.status, "complete")
+  assert.equal(second.notices[0].rowKey, undefined)
+})
+
+test("resolveRowKeys: a failing query sets no row keys, warns, and the outcome stays complete", async () => {
+  const warnings = []
+  const { db } = rowKeyDb({
+    notices: [rowNotice("invalid_url", "trips.txt", 2), rowNotice("invalid_url", "stops.txt", 3)],
+    columns: [...TRIPS_COLUMNS, ...columnRows("gtfs_v_stops", ["csv_row_number", "stop_id"])],
+    rows: (sql) =>
+      sql.includes("gtfs_v_stops")
+        ? [{ csv_row_number: 3n, stop_id: "S1" }]
+        : [{ csv_row_number: 2n, trip_id: "T1" }],
+    fail: null,
+  })
+  // Fail the second file's query only: nothing is set, even for the first file.
+  const original = db.connect
+  db.connect = async () => {
+    const conn = await original()
+    const query = conn.query
+    conn.query = async (sql) => {
+      if (sql.includes("FROM gtfs_v_stops WHERE")) throw new Error("Catalog Error: no gtfs_v_stops")
+      return query(sql)
+    }
+    return conn
+  }
+  const outcome = await v.validateGTFSFeed(
+    db,
+    feed(),
+    opts({
+      includeNotices: true,
+      resolveRowKeys: true,
+      warn: (message, detail) => warnings.push([message, detail]),
+    }),
+  )
+  assert.equal(outcome.status, "complete")
+  assert.deepEqual(outcome.counts, { errors: 2, warnings: 1, infos: 1 })
+  assert.equal(outcome.notices.length, 2)
+  assert.ok(outcome.notices.every((n) => n.rowKey === undefined))
+  assert.deepEqual(warnings, [
+    ["Could not read the rows of the validation notices:", "Catalog Error: no gtfs_v_stops"],
+  ])
+  assertCleanedUp(db)
+})
+
+test("resolveRowKeys: cancel while reading rows ends the run cancelled and cleans up", async () => {
+  const controller = new AbortController()
+  const { db } = rowKeyDb({
+    notices: [rowNotice("invalid_url", "trips.txt", 2)],
+    columns: TRIPS_COLUMNS,
+    rows: () => {
+      controller.abort()
+      return [{ csv_row_number: 2n, trip_id: "T1" }]
+    },
+  })
+  const outcome = await v.validateGTFSFeed(
+    db,
+    feed(),
+    opts({ includeNotices: true, resolveRowKeys: true, signal: controller.signal }),
+  )
+  assert.equal(outcome.status, "cancelled")
+  assertCleanedUp(db)
+})

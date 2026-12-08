@@ -8,6 +8,7 @@ import { DeleteButton, EditButton } from "@/components/ui/ActionButtons"
 import { useDuckDB } from "@/context/duckdb.client"
 import { mutationDeleteRouteFn } from "@/lib/duckdb/DataEditing/editRoutes"
 import { refreshRoutesTables } from "@/lib/extensions"
+import SubjectStatus from "@/client/ValidationReport/SubjectStatus"
 
 function RouteInfo({ route, routeStops = [] }: { route: any; routeStops?: any[] }) {
   const router = useRouter()
@@ -77,6 +78,7 @@ function RouteInfo({ route, routeStops = [] }: { route: any; routeStops?: any[] 
         <span className="h-3 w-10 rounded-sm border" style={{ backgroundColor: routeColor }} />
         <span className="text-sm font-medium">{route.route_type_name || "Route"}</span>
       </div>
+      <SubjectStatus subjects={[{ kind: "route", id: String(route.route_id) }]} className="mb-2" />
       <PopupTable
         Data={route}
         ColumnsData={[

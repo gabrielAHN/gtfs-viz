@@ -21,6 +21,7 @@ import { BiReset } from "react-icons/bi"
 
 import MapSection from "./MapSection"
 import MapClickPopup from "@/components/maps/MapClickPopup"
+import SubjectStatus from "@/client/ValidationReport/SubjectStatus"
 import MapContainer from "@/components/maps/MapContainer"
 import MapLegend from "@/components/maps/MapLegend"
 import { createStationsTable, createStopsView } from "@/lib/extensions"
@@ -132,6 +133,7 @@ function PartsMap({ data, setOpen, ClickInfo, setClickInfo, externalViewState })
       actions={
         <TooltipProvider delayDuration={300}>
           <div className="space-y-2">
+            <SubjectStatus subjects={[{ kind: "stop", id: String(clickData.stop_id) }]} />
             <Button
               size="sm"
               variant="outline"
