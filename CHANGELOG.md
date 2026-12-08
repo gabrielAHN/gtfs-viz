@@ -4,21 +4,28 @@ Notable changes to GTFS Viz: the web app, the docs site, `@gtfs-viz/duckdb-clien
 
 [GTFS Tools](https://github.com/gabrielAHN/gtfs-tools) has its own changelog.
 
-## 2026-12-04
+## 2026-12-08
 
 ### Added
 
-- **Validate feed** on the new Validation status page validates the feed you opened, uploaded or from Example Datasets, in the browser. GTFS DuckDB runs the MobilityData validator's rules for the eight files the app imports in a DuckDB-WASM database of its own, which is closed afterwards: it never changes the imported dataset, and the memory it used is freed. While it runs, the imported dataset is closed so the validator has its memory, and it opens again afterwards (a browser that keeps the dataset in memory, as over plain http, keeps it open). It takes a few seconds for a small feed and up to a minute for a large one, shows its progress, and **Cancel validation** stops it. Imports are not validated.
+- Every feed you upload or open from Example Datasets in the browser is validated before it is imported, behind one progress bar. GTFS DuckDB runs the MobilityData validator's rules for the eight files the app imports in a DuckDB-WASM database of its own, which is closed before the import starts: it never changes the imported dataset, and the memory it used is freed. **Skip validation** imports the feed without a report, and **Cancel** stops both.
+- The **Validation** page shows the counts by severity and the notices by code. Each code opens to its rows, 25 at a time, and each row has an **Open** link to the view that best shows it: a station's page, the station's parts map with the platform or entrance selected, the stops map, the trips table, a route's page, the route's service view or the station's pathways. The page downloads the report as JSON (the shape gtfs-tools writes) and the notices as CSV, and keeps the report when the page is reloaded.
+- A selected stop, station (with its parts and pathways), station part, trip or route shows its validation result: no issues, or its counts and notices, with links to them on the Validation page.
+- Saving an edit rechecks the parts of the feed the edit can change, such as a moved stop's neighbours, its parent station and the trips that serve it, and updates the report; the save shows **Checking…** meanwhile. The recheck validates a small feed built from the edited data and gives the same notices as validating the whole edited feed. Notices it finds are marked **Edited**. A recheck that cannot run never fails the save.
+- When a zip fails to import (the import or table creation fails, the browser runs out of memory, it has no `stops.txt`, or it has no stations, stops or routes), the report of the validation that ran before the import opens by itself with the reason; **View validation report** opens it again.
 - If the browser tab stops while validating (it ran out of memory), the page that opens next shows that in the validation report, with the `gtfs-tools validate` command.
-- A **Validation status** item in the header, after Export, shows the result: the error count, the warning count, or OK, and says when the feed has not been validated. The Validation status page shows the counts by severity and the notices by code, downloads the report as JSON (the shape gtfs-tools writes) and the notices as CSV, and keeps the report when the page is reloaded.
-- When a zip fails to import (the import or table creation fails, the browser runs out of memory, it has no `stops.txt`, or it has no stations, stops or routes), the feed is validated and the report opens by itself with the reason; **Skip validation** stops that validation, and **View validation report** opens the report again.
-- Feeds whose `stop_times.txt` is over 500 MB, such as the Paris example's, are not validated in the browser; the report says so and names `gtfs-tools validate` instead, as it does when the browser runs out of memory. Validation needs GTFS DuckDB 1.1.0 or later. The gtfs-tools dashboard has no Validation status item.
-- The docs' Web app page explains validation and the Validation status page.
+- Feeds whose `stop_times.txt` is over 500 MB, such as the Paris example's, are imported without validation; the report says so and names `gtfs-tools validate` instead, as it does when the browser runs out of memory. Validation needs GTFS DuckDB 1.1.0 or later. The gtfs-tools dashboard does not validate.
+- The docs' Web app page explains validation: the Validation page, each selection's result and the recheck on save.
 - The docs cover GTFS DuckDB's validation functions (`gtfs_validate`, `gtfs_validate_sql` and `gtfs_validation_rules`, a new Validation group) and gtfs-tools' `validate` command, and list GTFS DuckDB 1.1.0 and gtfs-tools 1.6.0 as in review.
+
+### Changed
+
+- The header is one slim row: the Routes, Trips, Stations and Stops tabs, the GitHub and Docs links, the theme switcher and a **Menu** with Import, Export and Validation. The Validation item and the Menu button show the validation badge. On phones the side sheet lists the same items.
 
 ### Fixed
 
 - The MBTA, Chicago CTA and Budapest example datasets import instead of running out of memory. The importer hands each file to DuckDB as a Blob that DuckDB reads in slices, rather than copying the whole file into DuckDB-WASM's memory first, and the app's DuckDB memory limit is 3000 MB instead of 1600 MB.
+- The route service view selects the service named in its link.
 
 ## 2026-11-06
 

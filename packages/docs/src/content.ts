@@ -221,31 +221,38 @@ export const parts: Part[] = [
           },
           {
             id: "validate-a-feed",
-            title: "Validation status",
+            title: "Validation",
             blocks: [
               {
                 type: "text",
-                text: "Imports are not validated. To validate the feed you opened, uploaded or from **Example Datasets**, open the **Validation status** item in the header, after Export, and choose **Validate feed**. GTFS DuckDB runs the MobilityData GTFS validator's rules in DuckDB-WASM, so the feed never leaves your machine; it takes a few seconds for a small feed and up to a minute for a large one, and **Cancel validation** stops it.",
+                text: "Every feed you upload or open from **Example Datasets** is validated before it is imported. GTFS DuckDB runs the MobilityData GTFS validator's rules in DuckDB-WASM, so the feed never leaves your machine. One progress bar covers both steps: validation takes a few seconds for a small feed and up to a minute for a large one, then the import runs. **Skip validation** imports the feed without a report, and **Cancel** stops both.",
               },
               {
                 type: "text",
-                text: "Afterwards the Validation status item shows the error count, the warning count, or OK. The Validation status page counts errors, warnings and infos and lists them by code. **Download report (JSON)** saves the same report `gtfs-tools validate --format json` writes, and **Download notices (CSV)** saves one row per notice. A reload keeps the report.",
+                text: "The header's **Menu** holds **Import**, **Export** and **Validation**. The Validation item shows the error count, the warning count, or OK. The Validation page counts errors, warnings and infos and lists the notices by code. Open a code to see its rows, 25 at a time, each with an **Open** link to the stop, station, trip, route or service it is about. **Download report (JSON)** saves the same report `gtfs-tools validate --format json` writes, and **Download notices (CSV)** saves one row per notice. A reload keeps the report.",
               },
               {
                 type: "text",
-                text: "When a zip fails to import (the import or table creation fails, the browser runs out of memory, there is no `stops.txt`, or the feed has no stations, stops or routes), the feed is validated and the report opens with the reason, so you can see which GTFS problems broke it. **Skip validation** stops that validation, and **View validation report** opens the report again.",
+                text: "A selected stop, station, trip or route shows its own result: **Validation: no issues**, or its counts with the notices about it and a link to them on the Validation page. A station also lists the notices about its parts and pathways.",
+              },
+              {
+                type: "text",
+                text: "Saving an edit rechecks the parts of the feed the edit can change, such as a moved stop's neighbours and the trips that serve it, and updates the report; the save shows **Checking…** meanwhile. Notices found this way are marked **Edited** and have no row number, because their rows are your edited data, not the imported file. A recheck that cannot run never blocks the save.",
+              },
+              {
+                type: "text",
+                text: "When a zip fails to import (the import or table creation fails, the browser runs out of memory, there is no `stops.txt`, or the feed has no stations, stops or routes), the validation report opens with the reason, so you can see which GTFS problems broke it. **View validation report** opens it again.",
               },
               {
                 type: "list",
                 items: [
                   "It checks the eight files GTFS Viz imports: `stops.txt`, `pathways.txt`, `routes.txt`, `trips.txt`, `stop_times.txt`, `shapes.txt`, `calendar.txt` and `calendar_dates.txt`. Rules about other files are not run.",
                   "Rules that depend on the date, such as `expired_calendar`, use today's date in your time zone.",
-                  "Validation runs in a DuckDB database of its own, which is closed afterwards, so it never changes your tables or an imported dataset, and the memory it used is freed.",
-                  "While **Validate feed** runs, the imported dataset is closed so the validator has the memory it used, and it opens again when validation ends; the map and tables wait meanwhile. A browser that keeps the dataset in memory instead of its private file storage (as over plain http, other than localhost) keeps it open, and the Validation status page says so.",
+                  "Validation runs in a DuckDB database of its own, which is closed before the import starts, so it never changes your tables and the memory it used is freed.",
                   "If the browser tab stops while validating, which happens when it runs out of memory, the page that opens next shows that in the report and names gtfs-tools.",
-                  "The browser has a size limit: it validates feeds whose `stop_times.txt` is 500 MB or less, such as the Chicago CTA and Budapest examples. For bigger feeds, such as the Paris example, the Validation status page names gtfs-tools instead; so does a validation that runs out of browser memory.",
-                  "It needs GTFS DuckDB 1.1.0 or later. With an older build the Validation status page says validation is not available, and the feed still imports.",
-                  "The gtfs-tools dashboard has no Validation status item: run `gtfs-tools validate` there.",
+                  "The browser has a size limit: it validates feeds whose `stop_times.txt` is 500 MB or less. Bigger feeds, such as the Paris example, are imported without a report, and the Validation page names gtfs-tools instead; so does a validation that runs out of browser memory.",
+                  "It needs GTFS DuckDB 1.1.0 or later. With an older build the Validation page says validation is not available, and the feed still imports.",
+                  "The gtfs-tools dashboard does not validate: run `gtfs-tools validate` there.",
                 ],
               },
               {
@@ -289,9 +296,9 @@ export const parts: Part[] = [
                     "**Edits & Export**: review every pending change and download the edited GTFS files",
                   ],
                   [
-                    "Validation status",
+                    "Validation",
                     "Report",
-                    "The validation report of the imported feed: counts by severity, notices by code, JSON and CSV downloads",
+                    "The validation report of the imported feed: counts by severity, notices by code with their rows and links to them, JSON and CSV downloads",
                   ],
                 ],
               },
@@ -305,6 +312,7 @@ export const parts: Part[] = [
                 type: "list",
                 items: [
                   "Edits are validated as you type and marked as new, edited or deleted.",
+                  "Saving an edit rechecks the parts of the feed it can change against the GTFS rules and updates the validation report.",
                   "**Edits & Export** groups changes by file, compares original and edited trips, and shows reroutes on a map.",
                   "**Export** writes the merged GTFS files; untouched files are kept as they were.",
                 ],
