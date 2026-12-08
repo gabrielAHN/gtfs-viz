@@ -16,6 +16,10 @@ export type StoredValidation = {
   importError?: { title: string; message: string }
   // Restored without notices (too large for sessionStorage).
   noticesDropped?: boolean
+  // An edit was saved but its notices were not rechecked (the recheck failed, or the notices were
+  // not kept after a reload), so notices about it may be stale. Cleared by a validation of the
+  // whole edited feed (Validate again on the Validation page) or by the next import.
+  outdated?: { reason: string }
 }
 
 export const VALIDATION_STATUS_STORAGE_KEY = "gtfs_validation_status"
@@ -62,6 +66,10 @@ export const isStoredValidation = (value: unknown): value is StoredValidation =>
   if (!isOutcome(value.outcome)) return false
   if (value.skipped !== undefined && typeof value.skipped !== "boolean") return false
   if (value.noticesDropped !== undefined && typeof value.noticesDropped !== "boolean") return false
+  const outdated = value.outdated
+  if (outdated !== undefined && !(isObject(outdated) && typeof outdated.reason === "string")) {
+    return false
+  }
   const importError = value.importError
   if (
     importError !== undefined &&
@@ -274,6 +282,9 @@ const PROBLEM_LABELS: Record<Exclude<ValidationOutcome["status"], "complete">, s
   failed: "Validation: validation failed",
 }
 
+// Appended to the Validation item's accessible name when an edit was not rechecked.
+export const OUTDATED_LABEL = " (may be out of date)"
+
 // `running`: a validation of the dataset is going on.
 export const statusBadge = (value: StoredValidation | null, running = false): StatusBadge => {
   if (running) return { variant: "outline", text: "…", label: "Validation: validating" }
@@ -284,10 +295,11 @@ export const statusBadge = (value: StoredValidation | null, running = false): St
     return { variant: null, text: null, label: PROBLEM_LABELS[outcome.status] }
   }
   const { errors, warnings } = outcome.counts
+  const stale = value.outdated ? OUTDATED_LABEL : ""
   if (errors === 0 && warnings === 0) {
-    return { variant: "outline", text: "OK", label: "Validation: no errors or warnings" }
+    return { variant: "outline", text: "OK", label: `Validation: no errors or warnings${stale}` }
   }
-  const label = `Validation: ${plural(errors, "error")}, ${plural(warnings, "warning")}`
+  const label = `Validation: ${plural(errors, "error")}, ${plural(warnings, "warning")}${stale}`
   return errors > 0
     ? { variant: "destructive", text: errors.toLocaleString(), label }
     : { variant: "secondary", text: warnings.toLocaleString(), label }

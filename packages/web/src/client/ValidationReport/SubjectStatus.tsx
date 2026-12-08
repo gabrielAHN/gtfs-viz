@@ -110,7 +110,11 @@ export default function SubjectStatus({
   if (!text) return null
   const primary = refs[0]
   const checking =
-    running > 0 ? <span className="ml-1 text-muted-foreground">Checking…</span> : null
+    running > 0 ? (
+      <span className="ml-1 text-muted-foreground">Checking…</span>
+    ) : stored?.outdated ? (
+      <span className="ml-1 text-muted-foreground">(may be out of date)</span>
+    ) : null
   const base = cn("rounded-md border px-3 py-2 text-xs", className)
 
   if (found.state !== "issues") {
