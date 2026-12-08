@@ -1,6 +1,6 @@
 import JSZip from "jszip"
 import pako from "pako"
-import { AsyncDuckDB, AsyncDuckDBConnection } from "@duckdb/duckdb-wasm"
+import { AsyncDuckDB, AsyncDuckDBConnection, DuckDBDataProtocol } from "@duckdb/duckdb-wasm"
 import { logger } from "@/lib/logger"
 import { getExtensionRepository } from "@/lib/extensions"
 import { importGtfs } from "@gtfs-viz/duckdb-client"
@@ -26,6 +26,8 @@ export interface GTFSZipFileEntry {
 export interface GTFSZipSource {
   entries: GTFSZipFileEntry[]
   getFileBuffer(fileName: string): Promise<ArrayBuffer>
+  // The file as a Blob, which DuckDB-WASM can read in slices (see registerGTFSFiles).
+  getFileBlob?(fileName: string): Promise<Blob>
 }
 
 export interface ValidationResult {
@@ -308,6 +310,20 @@ const inflateRawBuffer = async (buffer: ArrayBuffer): Promise<ArrayBuffer> => {
   return inflated.buffer.slice(inflated.byteOffset, inflated.byteOffset + inflated.byteLength)
 }
 
+// A deflated entry as a Blob. The browser's DecompressionStream streams it into the Blob, so the
+// whole file is never one JavaScript buffer; pako is the fallback where deflate-raw is missing.
+const inflateRawBlob = async (compressed: Blob): Promise<Blob> => {
+  if (typeof DecompressionStream !== "undefined") {
+    try {
+      const stream = compressed.stream().pipeThrough(new DecompressionStream("deflate-raw"))
+      return await new Response(stream).blob()
+    } catch (error) {
+      logger.log("DecompressionStream could not inflate the entry; using pako", error)
+    }
+  }
+  return new Blob([await inflateRawBuffer(await compressed.arrayBuffer())])
+}
+
 class BrowserGTFSZipSource implements GTFSZipSource {
   entries: GTFSZipFileEntry[]
   private file: Blob
@@ -323,7 +339,8 @@ class BrowserGTFSZipSource implements GTFSZipSource {
     return new BrowserGTFSZipSource(file, await parseCentralDirectory(file))
   }
 
-  async getFileBuffer(fileName: string): Promise<ArrayBuffer> {
+  // The entry's stored bytes (still compressed) as a slice of the zip, and how they are compressed.
+  private async entryData(fileName: string): Promise<{ data: Blob; compressionMethod: number }> {
     const entry = this.entriesByName.get(fileName)
     if (!entry) {
       throw new Error(`${fileName} not found in ZIP`)
@@ -345,20 +362,27 @@ class BrowserGTFSZipSource implements GTFSZipSource {
     const fileNameLength = headerView.getUint16(26, true)
     const extraFieldLength = headerView.getUint16(28, true)
     const dataOffset = entry.localHeaderOffset + 30 + fileNameLength + extraFieldLength
-    const compressedBuffer = await readBlobSlice(
-      this.file,
-      dataOffset,
-      dataOffset + entry.compressedSizeBytes,
-    )
-
-    if (entry.compressionMethod === 0) {
-      return compressedBuffer
+    if (entry.compressionMethod !== 0 && entry.compressionMethod !== 8) {
+      throw new Error(
+        `Unsupported ZIP compression method ${entry.compressionMethod} for ${fileName}`,
+      )
     }
-    if (entry.compressionMethod === 8) {
-      return await inflateRawBuffer(compressedBuffer)
+    return {
+      data: this.file.slice(dataOffset, dataOffset + entry.compressedSizeBytes),
+      compressionMethod: entry.compressionMethod,
     }
+  }
 
-    throw new Error(`Unsupported ZIP compression method ${entry.compressionMethod} for ${fileName}`)
+  async getFileBuffer(fileName: string): Promise<ArrayBuffer> {
+    const { data, compressionMethod } = await this.entryData(fileName)
+    const compressedBuffer = await data.arrayBuffer()
+    return compressionMethod === 0 ? compressedBuffer : await inflateRawBuffer(compressedBuffer)
+  }
+
+  // A stored entry is a slice of the zip itself; a deflated one is inflated into a new Blob.
+  async getFileBlob(fileName: string): Promise<Blob> {
+    const { data, compressionMethod } = await this.entryData(fileName)
+    return compressionMethod === 0 ? data : await inflateRawBlob(data)
   }
 }
 
@@ -515,6 +539,25 @@ export async function readGTFSZipFile(
   )
   if (!entry) throw new Error(`${fileName} is not in the ZIP file`)
   return await entry.async("arraybuffer")
+}
+
+// The same file as a Blob (see registerGTFSFiles).
+export async function readGTFSZipBlob(
+  validation: ValidationResult,
+  fileName: string,
+): Promise<Blob> {
+  const zip = validation.zipSource || validation.zip
+  if (!zip) throw new Error("ZIP file not available from validation")
+  if ("getFileBuffer" in zip) {
+    return zip.getFileBlob
+      ? await zip.getFileBlob(fileName)
+      : new Blob([await zip.getFileBuffer(fileName)])
+  }
+  const entry = Object.values(zip.files).find(
+    (candidate) => !candidate.dir && zipEntryName(candidate.name) === fileName,
+  )
+  if (!entry) throw new Error(`${fileName} is not in the ZIP file`)
+  return await entry.async("blob")
 }
 
 export async function validateGTFSZip(
@@ -708,15 +751,19 @@ export async function registerGTFSFiles(
 
       const zipEntry = zipEntriesByName.get(fileName)
       if (zipEntry && !("dir" in zipEntry && zipEntry.dir)) {
-        const arrayBuffer =
+        // As a Blob that DuckDB reads in slices while it imports (BROWSER_FILEREADER): the file's
+        // bytes stay out of DuckDB-WASM's memory, which then holds only the tables. A registered
+        // buffer is copied into that memory first, and big feeds ran out of it.
+        const blob =
           "getFileBuffer" in zip
-            ? await zip.getFileBuffer(fileName)
-            : await (zipEntry as JSZip.JSZipObject).async("arraybuffer")
-        const uint8Array = new Uint8Array(arrayBuffer)
+            ? zip.getFileBlob
+              ? await zip.getFileBlob(fileName)
+              : new Blob([await zip.getFileBuffer(fileName)])
+            : await (zipEntry as JSZip.JSZipObject).async("blob")
 
-        await db.registerFileBuffer(fileName, uint8Array)
+        await db.registerFileHandle(fileName, blob, DuckDBDataProtocol.BROWSER_FILEREADER, true)
 
-        const sizeMB = (arrayBuffer.byteLength / 1024 / 1024).toFixed(2)
+        const sizeMB = (blob.size / 1024 / 1024).toFixed(2)
         logger.log(`  Registered ${fileName} (${sizeMB} MB)`)
       }
     }

@@ -21,6 +21,15 @@ export type DuckDBInstance = {
   opfs: boolean
 }
 
+// DuckDB's memory limit for the app's database. The importer registers the feed's files as Blobs
+// that DuckDB reads in slices, so this memory holds the tables being built. With one thread, the
+// biggest example feeds (MBTA, CTA, Budapest) imported with 2400MB; MBTA ran out of 2000MB.
+export const APP_MEMORY_LIMIT = "3000MB"
+
+// The limit for a validation run's own database (openValidationDuckDB). The validator needs more
+// than the import: CTA (362 MB stop_times.txt) needed 3.5 GB in DuckDB-WASM 1.4.3.
+export const VALIDATION_MEMORY_LIMIT = "3500MB"
+
 const SESSION_FILE_KEY = "duckdb_session_file"
 const FILE_PREFIX = "gtfs-viz-"
 const FILE_SUFFIX = ".duckdb"
@@ -270,7 +279,7 @@ async function createDuckDB(): Promise<DuckDBInstance> {
   }
 
   await conn.query(`SET threads = 1;`)
-  await conn.query(`SET memory_limit = '1600MB';`)
+  await conn.query(`SET memory_limit = '${APP_MEMORY_LIMIT}';`)
   await conn.query(`SET preserve_insertion_order = false;`)
 
   try {
@@ -292,11 +301,17 @@ function DuckDB(): Promise<DuckDBInstance> {
   return instancePromise
 }
 
-export async function disposeDuckDB(): Promise<void> {
+// Terminates the app's database worker, which gives back all the memory it holds (WebAssembly memory
+// only grows, so a worker keeps the peak of its biggest import until it ends). keepSession: the
+// session's OPFS file stays this tab's, heartbeat and all, so the next DuckDB() reopens it with the
+// dataset and no other tab removes it meanwhile.
+export async function disposeDuckDB({
+  keepSession = false,
+}: { keepSession?: boolean } = {}): Promise<void> {
   const pending = instancePromise
   instancePromise = null
   storageMode = "unknown"
-  stopHeartbeat()
+  if (!keepSession) stopHeartbeat()
   if (!pending) return
   try {
     const { conn, db } = await pending
@@ -307,6 +322,61 @@ export async function disposeDuckDB(): Promise<void> {
       await db.terminate()
     } catch {}
   } catch {}
+}
+
+export type ValidationDuckDB = {
+  db: duckdb.AsyncDuckDB
+  conn: Awaited<ReturnType<duckdb.AsyncDuckDB["connect"]>>
+  // Terminates the worker, which frees all of its memory, at once: also while a query runs (that
+  // query then never answers).
+  dispose(): Promise<void>
+  // Rejects when the worker fails, e.g. when WebAssembly runs out of memory and aborts. DuckDB-WASM
+  // then drops the queries it was running without answering them, so a caller waiting on one waits
+  // on this too.
+  failed: Promise<never>
+}
+
+export const workerFailedMessage = (detail: string) =>
+  `The validation database stopped (${detail || "worker error"}); the browser most likely ran out of memory.`
+
+// A new in-memory database in its own worker for one validation run. It shares nothing with the
+// app's database: the validator's tables and the feed's files never count against the dataset's
+// memory, and terminating the worker afterwards gives all of it back.
+export async function openValidationDuckDB(
+  memoryLimit: string = VALIDATION_MEMORY_LIMIT,
+): Promise<ValidationDuckDB> {
+  const bundle = await duckdb.selectBundle(MANUAL_BUNDLES)
+  const worker = new Worker(bundle.mainWorker!)
+  let fail: (error: Error) => void = () => {}
+  const failed = new Promise<never>((_, reject) => {
+    fail = reject
+  })
+  failed.catch(() => {})
+  worker.addEventListener("error", (event) => fail(new Error(workerFailedMessage(event.message))))
+  worker.addEventListener("messageerror", () =>
+    fail(new Error(workerFailedMessage("messageerror"))),
+  )
+  const db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), worker)
+  const dispose = async () => {
+    try {
+      await db.terminate()
+    } catch {}
+    worker.terminate()
+  }
+  try {
+    await db.instantiate(bundle.mainModule, bundle.pthreadWorker)
+    if (allowUnsignedExtensions) await db.open({ allowUnsignedExtensions })
+    const conn = await db.connect()
+    await conn.query(`SET threads = 1;`)
+    await conn.query(`SET memory_limit = '${memoryLimit}';`)
+    await conn.query(`SET preserve_insertion_order = false;`)
+    await conn.query(`SET autoinstall_known_extensions = false;`)
+    await conn.query(`SET autoload_known_extensions = false;`)
+    return { db, conn, dispose, failed }
+  } catch (error) {
+    await dispose()
+    throw error
+  }
 }
 
 export async function deleteSessionDatabase(): Promise<boolean> {

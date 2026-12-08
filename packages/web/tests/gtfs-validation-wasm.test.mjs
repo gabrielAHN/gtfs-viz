@@ -10,9 +10,10 @@
 //   GTFS_VALIDATION_STOP_TIMES_LIMIT_BYTES  the size guard's limit (default: the app's), to measure bigger feeds
 //   GTFS_VALIDATION_OUT       a new directory for result.json, report.json, notices.csv, samples.csv
 //   GTFS_CHROMIUM             Chromium executable (default: Playwright's)
-// The page sets up DuckDB as the app does (threads 1, memory_limit 1600MB, preserve_insertion_order
-// false), loads gtfs on the app's connection, adds an app table and a root-named file as the importer
-// registers them, then validates and checks that only the run's own files and connection went away.
+// The page sets up DuckDB as the app's validation database does (threads 1, memory_limit 3500MB,
+// preserve_insertion_order false; context/duckdbConfig.tsx openValidationDuckDB), loads gtfs, adds a
+// table and a root-named file, then validates with the files registered as Blobs, as the app does,
+// and checks that only the run's own files and connection went away.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises"
@@ -195,7 +196,7 @@ test(
             // The app's connection, set up as context/duckdbConfig.tsx and lib/extensions.ts do.
             const conn = await db.connect()
             await conn.query("SET threads = 1")
-            await conn.query("SET memory_limit = '1600MB'")
+            await conn.query("SET memory_limit = '3500MB'")
             await conn.query("SET preserve_insertion_order = false")
             await conn.query(`INSTALL gtfs FROM '${repository}'`)
             await conn.query("LOAD gtfs")
@@ -255,6 +256,15 @@ test(
                 registeredNames.push(name)
                 return db.registerFileBuffer(name, buffer)
               },
+              registerFileBlob: (name, blob) => {
+                registeredNames.push(name)
+                return db.registerFileHandle(
+                  name,
+                  blob,
+                  duckdb.DuckDBDataProtocol.BROWSER_FILEREADER,
+                  true,
+                )
+              },
               dropFile: (name) => {
                 dropped.push(name)
                 return db.dropFile(name)
@@ -272,6 +282,7 @@ test(
               ),
               read: async (name) =>
                 new Uint8Array(await (await fetch(`/feed/${name}`)).arrayBuffer()),
+              blob: async (name) => await (await fetch(`/feed/${name}`)).blob(),
             }
             const started = performance.now()
             // While the rules run, the run's files are listed under its directory.

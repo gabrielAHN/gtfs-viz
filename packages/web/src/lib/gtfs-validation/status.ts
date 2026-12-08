@@ -1,15 +1,16 @@
 // The validation report of the dataset being imported or shown, for the header's Validation status
-// item, the Validation status page and the importer's failure viewer. Kept in sessionStorage (the lifetime of
+// item, the Validation status page and the importer's failure viewer. There is one only after a
+// validation the user asked for, or after a failed import (onDemand.ts). Kept in sessionStorage (the lifetime of
 // gtfs_data_initialized), so a reload keeps the report. Never throws.
 import { useSyncExternalStore } from "react"
-import type { ValidationOutcome } from "./client"
+import { gtfsToolsCommand, type ValidationOutcome } from "./client"
 
 export type StoredValidation = {
   version: 1
   // The zip's file name.
   label: string
   outcome: ValidationOutcome
-  // The user chose Skip validation.
+  // The user chose Skip validation (earlier builds validated every import; kept for their reports).
   skipped?: boolean
   importError?: { title: string; message: string }
   // Restored without notices (too large for sessionStorage).
@@ -116,6 +117,17 @@ const restore = (): StoredValidation | null => {
   return null
 }
 
+// Browsers keep about 5 million characters of sessionStorage per site. A notice list whose JSON is
+// surely longer is not tried: writing it would build the whole string first (over 100 MB for a big
+// feed's 250,000 notices) only to be refused.
+export const MAX_STORED_NOTICE_CHARS = 5 * 1024 * 1024
+
+const noticeChars = (notices: { code: string; notice: string }[]) => {
+  let chars = 0
+  for (const row of notices) chars += row.code.length + row.notice.length + 60
+  return chars
+}
+
 // The full value stays in memory for this page. When sessionStorage is full, the stored copy drops
 // the notice list (the summary still fits); if even that fails, nothing is stored, so a reload never
 // shows an older feed's report.
@@ -124,7 +136,11 @@ const persist = (value: StoredValidation | null) => {
     remove()
     return
   }
-  if (write(value)) return
+  const tooLong =
+    value.outcome.status === "complete" &&
+    value.outcome.notices !== null &&
+    noticeChars(value.outcome.notices) > MAX_STORED_NOTICE_CHARS
+  if (!tooLong && write(value)) return
   if (value.outcome.status === "complete" && value.outcome.notices !== null) {
     const reduced: StoredValidation = {
       ...value,
@@ -136,7 +152,70 @@ const persist = (value: StoredValidation | null) => {
   remove()
 }
 
-let current: StoredValidation | null = restore()
+// A validation in progress is noted in sessionStorage (which outlives a crashed tab) and the note
+// is removed when it ends, or when the page is left normally (pagehide). A note left at start means
+// the tab stopped while validating, which in practice is the browser running out of memory: the
+// report says so, with the gtfs-tools command, instead of showing nothing.
+export const VALIDATION_RUNNING_STORAGE_KEY = "gtfs_validation_running"
+
+export const tabStoppedMessage = (label: string) =>
+  `The browser tab stopped while validating ${label}, most likely because it ran out of memory. Validate this feed with gtfs-tools instead: ${gtfsToolsCommand(label)}`
+
+export const TAB_STOPPED_DETAIL = "The page ended while the validation was running."
+
+export const markValidationRunning = (label: string, date: string): void => {
+  try {
+    storage()?.setItem(VALIDATION_RUNNING_STORAGE_KEY, JSON.stringify({ label, date }))
+  } catch {}
+}
+
+export const clearValidationRunning = (): void => {
+  try {
+    storage()?.removeItem(VALIDATION_RUNNING_STORAGE_KEY)
+  } catch {}
+}
+
+const interrupted = (): StoredValidation | null => {
+  let text: string | null = null
+  try {
+    text = storage()?.getItem(VALIDATION_RUNNING_STORAGE_KEY) ?? null
+  } catch {
+    return null
+  }
+  if (text === null) return null
+  clearValidationRunning()
+  try {
+    const value: unknown = JSON.parse(text)
+    if (!isObject(value) || typeof value.label !== "string" || typeof value.date !== "string") {
+      return null
+    }
+    return {
+      version: 1,
+      label: value.label,
+      outcome: {
+        label: value.label,
+        date: value.date,
+        status: "out-of-memory",
+        message: tabStoppedMessage(value.label),
+        detail: TAB_STOPPED_DETAIL,
+      },
+    }
+  } catch {
+    return null
+  }
+}
+
+let current: StoredValidation | null = (() => {
+  const stopped = interrupted()
+  if (!stopped) return restore()
+  persist(stopped)
+  return stopped
+})()
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("pagehide", clearValidationRunning)
+}
+
 const listeners = new Set<() => void>()
 
 const emit = () => {
@@ -194,8 +273,10 @@ const PROBLEM_LABELS: Record<Exclude<ValidationOutcome["status"], "complete">, s
   failed: "Validation status: validation failed",
 }
 
-export const statusBadge = (value: StoredValidation | null): StatusBadge => {
-  if (!value) return { variant: null, text: null, label: "Validation status: no validation report" }
+// `running`: a validation of the dataset is going on.
+export const statusBadge = (value: StoredValidation | null, running = false): StatusBadge => {
+  if (running) return { variant: "outline", text: "…", label: "Validation status: validating" }
+  if (!value) return { variant: null, text: null, label: "Validation status: not validated" }
   const { outcome } = value
   if (value.skipped) return { variant: null, text: null, label: PROBLEM_LABELS.cancelled }
   if (outcome.status !== "complete") {

@@ -166,11 +166,19 @@ test("prefers gtfs_validate_sql and runs its statements one by one, in step orde
     `register ${PREFIX}/stop_times.txt`,
     `register ${PREFIX}/shapes.txt`,
     `SELECT step, section, file, sql FROM gtfs_validate_sql('${PREFIX}', '${DATE}') ORDER BY step`,
-    ...STATEMENTS.map((s) => s.sql),
+    "-- schema",
+    "-- begin",
+    // Each file goes as soon as its load section has run, before the rules need the memory.
+    "-- load stops",
+    `drop ${PREFIX}/stops.txt`,
+    "-- missing pathways",
+    "-- load stop_times",
+    `drop ${PREFIX}/stop_times.txt`,
+    "-- finish rules",
+    "-- finish summary",
     "SELECT code, severity, filename, csv_row_number, notice::VARCHAR AS notice FROM gtfs_validation_notices ORDER BY code, filename NULLS FIRST, csv_row_number NULLS FIRST, notice::VARCHAR",
     "close",
-    `drop ${PREFIX}/stops.txt`,
-    `drop ${PREFIX}/stop_times.txt`,
+    // A file without a load section (here shapes.txt) goes at the end.
     `drop ${PREFIX}/shapes.txt`,
   ])
   assertCleanedUp(db)
@@ -328,27 +336,98 @@ test("an out-of-memory error says to validate with gtfs-tools", async () => {
 })
 
 test("the size guard refuses a big stop_times.txt before registering anything", async () => {
-  assert.equal(v.VALIDATION_STOP_TIMES_LIMIT_BYTES, 75_000_000)
+  // Paris's 809 MB stop_times.txt is over it; CTA's 362 MB and Budapest's 380 MB are not.
+  assert.equal(v.VALIDATION_STOP_TIMES_LIMIT_BYTES, 500_000_000)
   const db = fakeDb()
   const outcome = await v.validateGTFSFeed(
     db,
-    feed({ "stop_times.txt": 155_350_633 }),
+    feed({ "stop_times.txt": 808_900_000 }),
     opts({ prepare: async () => assert.fail("prepare must not run") }),
   )
   assert.equal(outcome.status, "too-large")
   assert.equal(outcome.fileName, "stop_times.txt")
-  assert.equal(outcome.sizeBytes, 155_350_633)
-  assert.equal(outcome.limitBytes, 75_000_000)
+  assert.equal(outcome.sizeBytes, 808_900_000)
+  assert.equal(outcome.limitBytes, 500_000_000)
   assert.equal(
     outcome.message,
-    "stop_times.txt is 155.4 MB, over the 75 MB limit for validating in the browser. Validate this feed with gtfs-tools instead: gtfs-tools validate bart.zip",
+    "stop_times.txt is 808.9 MB, over the 500 MB limit for validating in the browser. Validate this feed with gtfs-tools instead: gtfs-tools validate bart.zip",
   )
   assert.deepEqual(db.log, [])
 
   // At the limit it runs.
   const atLimit = fakeDb()
-  const ok = await v.validateGTFSFeed(atLimit, feed({ "stop_times.txt": 75_000_000 }), opts())
+  const ok = await v.validateGTFSFeed(atLimit, feed({ "stop_times.txt": 500_000_000 }), opts())
   assert.equal(ok.status, "complete")
+})
+
+// The fake database with Blob registration, as the app's validation database has.
+const blobDb = (extra) => {
+  const db = fakeDb(extra)
+  db.registerFileBlob = async (name, blob) => {
+    assert.ok(blob instanceof Blob)
+    db.files.set(name, blob)
+    db.log.push(`register blob ${name}`)
+  }
+  return db
+}
+const blobFeed = (sizes) => {
+  const value = feed(sizes)
+  value.read = async () => assert.fail("read() must not run when Blobs are registered")
+  value.blob = async (name) => new Blob([`${name} bytes`])
+  return value
+}
+
+test("with registerFileBlob and feed.blob, files are registered as Blobs", async () => {
+  const db = blobDb()
+  const outcome = await v.validateGTFSFeed(db, blobFeed(), opts())
+  assert.equal(outcome.status, "complete")
+  assert.deepEqual(
+    db.log.filter((line) => /^(register|drop)/.test(line)),
+    [
+      `register blob ${PREFIX}/stops.txt`,
+      `register blob ${PREFIX}/stop_times.txt`,
+      `register blob ${PREFIX}/shapes.txt`,
+      `drop ${PREFIX}/stops.txt`,
+      `drop ${PREFIX}/stop_times.txt`,
+      `drop ${PREFIX}/shapes.txt`,
+    ],
+  )
+  assertCleanedUp(db)
+
+  // Without registerFileBlob, read() and buffers as before.
+  const buffers = fakeDb()
+  const both = feed()
+  both.blob = async () => assert.fail("blob() must not run without registerFileBlob")
+  assert.equal((await v.validateGTFSFeed(buffers, both, opts())).status, "complete")
+  assert.ok(buffers.log.includes(`register ${PREFIX}/stop_times.txt`))
+})
+
+test("the size guard checks a Blob's size", async () => {
+  const db = blobDb()
+  const listed = blobFeed({ "stop_times.txt": 10 })
+  listed.blob = async (name) => new Blob([name === "stop_times.txt" ? new Uint8Array(17) : "x"])
+  const outcome = await v.validateGTFSFeed(db, listed, opts({ stopTimesLimitBytes: 16 }))
+  assert.equal(outcome.status, "too-large")
+  assert.equal(outcome.sizeBytes, 17)
+  assert.ok(!db.log.includes(`register blob ${PREFIX}/stop_times.txt`))
+  assertCleanedUp(db)
+})
+
+test("an error after a file was dropped early does not drop it twice", async () => {
+  const db = blobDb({
+    onQuery: (sql) => {
+      if (sql === "-- finish rules") throw new Error("Out of Memory Error: failed to allocate data")
+    },
+  })
+  const outcome = await v.validateGTFSFeed(db, blobFeed(), opts())
+  assert.equal(outcome.status, "out-of-memory")
+  const drops = db.log.filter((line) => line.startsWith("drop "))
+  assert.deepEqual(drops, [
+    `drop ${PREFIX}/stops.txt`,
+    `drop ${PREFIX}/stop_times.txt`,
+    `drop ${PREFIX}/shapes.txt`,
+  ])
+  assertCleanedUp(db)
 })
 
 test("the size guard also refuses a stop_times.txt that reads larger than the zip listed", async () => {

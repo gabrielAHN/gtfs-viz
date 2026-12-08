@@ -4,17 +4,21 @@ Notable changes to GTFS Viz: the web app, the docs site, `@gtfs-viz/duckdb-clien
 
 [GTFS Tools](https://github.com/gabrielAHN/gtfs-tools) has its own changelog.
 
-## 2026-12-02
+## 2026-12-04
 
 ### Added
 
-- Every import in the browser, uploaded or from Example Datasets, validates the feed first and then imports it. GTFS DuckDB runs the MobilityData validator's rules for the eight files the app imports in DuckDB-WASM, on a DuckDB connection of its own that is closed afterwards. It takes a few seconds for a small feed and longer for a large one, and its progress shows as `Validating <file>`.
-- A **Validation status** item in the header, after Export, shows the result: the error count, the warning count, or OK. The Validation status page shows the counts by severity and the notices by code, downloads the report as JSON (the shape gtfs-tools writes) and the notices as CSV, and keeps the report when the page is reloaded.
-- When a zip fails to import (the import or table creation fails, it has no `stops.txt`, or it has no stations, stops or routes), the validation report opens by itself with the reason, and **View validation report** opens it again.
-- **Skip validation** stops the validation and imports the feed right away; the Validation status page then says validation was skipped.
-- Feeds whose `stop_times.txt` is over 75 MB are not validated in the browser and still import; the report says so and names `gtfs-tools validate` instead, as it does when the browser runs out of memory. Validation needs GTFS DuckDB 1.1.0 or later. The gtfs-tools dashboard has no Validation status item.
+- **Validate feed** on the new Validation status page validates the feed you opened, uploaded or from Example Datasets, in the browser. GTFS DuckDB runs the MobilityData validator's rules for the eight files the app imports in a DuckDB-WASM database of its own, which is closed afterwards: it never changes the imported dataset, and the memory it used is freed. While it runs, the imported dataset is closed so the validator has its memory, and it opens again afterwards (a browser that keeps the dataset in memory, as over plain http, keeps it open). It takes a few seconds for a small feed and up to a minute for a large one, shows its progress, and **Cancel validation** stops it. Imports are not validated.
+- If the browser tab stops while validating (it ran out of memory), the page that opens next shows that in the validation report, with the `gtfs-tools validate` command.
+- A **Validation status** item in the header, after Export, shows the result: the error count, the warning count, or OK, and says when the feed has not been validated. The Validation status page shows the counts by severity and the notices by code, downloads the report as JSON (the shape gtfs-tools writes) and the notices as CSV, and keeps the report when the page is reloaded.
+- When a zip fails to import (the import or table creation fails, the browser runs out of memory, it has no `stops.txt`, or it has no stations, stops or routes), the feed is validated and the report opens by itself with the reason; **Skip validation** stops that validation, and **View validation report** opens the report again.
+- Feeds whose `stop_times.txt` is over 500 MB, such as the Paris example's, are not validated in the browser; the report says so and names `gtfs-tools validate` instead, as it does when the browser runs out of memory. Validation needs GTFS DuckDB 1.1.0 or later. The gtfs-tools dashboard has no Validation status item.
 - The docs' Web app page explains validation and the Validation status page.
 - The docs cover GTFS DuckDB's validation functions (`gtfs_validate`, `gtfs_validate_sql` and `gtfs_validation_rules`, a new Validation group) and gtfs-tools' `validate` command, and list GTFS DuckDB 1.1.0 and gtfs-tools 1.6.0 as in review.
+
+### Fixed
+
+- The MBTA, Chicago CTA and Budapest example datasets import instead of running out of memory. The importer hands each file to DuckDB as a Blob that DuckDB reads in slices, rather than copying the whole file into DuckDB-WASM's memory first, and the app's DuckDB memory limit is 3000 MB instead of 1600 MB.
 
 ## 2026-11-06
 

@@ -225,23 +225,25 @@ export const parts: Part[] = [
             blocks: [
               {
                 type: "text",
-                text: "Every feed you open in the browser, uploaded or from **Example Datasets**, is validated before it is imported. GTFS DuckDB runs the MobilityData GTFS validator's rules in DuckDB-WASM, so the feed never leaves your machine; it takes a few seconds for a small feed and longer for a large one. **Skip validation** stops it and imports the feed right away.",
+                text: "Imports are not validated. To validate the feed you opened, uploaded or from **Example Datasets**, open the **Validation status** item in the header, after Export, and choose **Validate feed**. GTFS DuckDB runs the MobilityData GTFS validator's rules in DuckDB-WASM, so the feed never leaves your machine; it takes a few seconds for a small feed and up to a minute for a large one, and **Cancel validation** stops it.",
               },
               {
                 type: "text",
-                text: "After the import, the **Validation status** item in the header, after Export, shows the error count, the warning count, or OK. The Validation status page counts errors, warnings and infos and lists them by code. **Download report (JSON)** saves the same report `gtfs-tools validate --format json` writes, and **Download notices (CSV)** saves one row per notice. A reload keeps the report.",
+                text: "Afterwards the Validation status item shows the error count, the warning count, or OK. The Validation status page counts errors, warnings and infos and lists them by code. **Download report (JSON)** saves the same report `gtfs-tools validate --format json` writes, and **Download notices (CSV)** saves one row per notice. A reload keeps the report.",
               },
               {
                 type: "text",
-                text: "When a zip fails to import (the import or table creation fails, there is no `stops.txt`, or the feed has no stations, stops or routes), the validation report opens with the reason, so you can see which GTFS problems broke it. **View validation report** opens it again.",
+                text: "When a zip fails to import (the import or table creation fails, the browser runs out of memory, there is no `stops.txt`, or the feed has no stations, stops or routes), the feed is validated and the report opens with the reason, so you can see which GTFS problems broke it. **Skip validation** stops that validation, and **View validation report** opens the report again.",
               },
               {
                 type: "list",
                 items: [
                   "It checks the eight files GTFS Viz imports: `stops.txt`, `pathways.txt`, `routes.txt`, `trips.txt`, `stop_times.txt`, `shapes.txt`, `calendar.txt` and `calendar_dates.txt`. Rules about other files are not run.",
                   "Rules that depend on the date, such as `expired_calendar`, use today's date in your time zone.",
-                  "Validation runs on its own DuckDB connection, and its working tables close with it, so it never changes your tables or an imported dataset.",
-                  "The browser has a size limit: it validates feeds whose `stop_times.txt` is 75 MB or less. Bigger feeds still import, and the Validation status page names gtfs-tools instead; so does a validation that runs out of browser memory.",
+                  "Validation runs in a DuckDB database of its own, which is closed afterwards, so it never changes your tables or an imported dataset, and the memory it used is freed.",
+                  "While **Validate feed** runs, the imported dataset is closed so the validator has the memory it used, and it opens again when validation ends; the map and tables wait meanwhile. A browser that keeps the dataset in memory instead of its private file storage (as over plain http, other than localhost) keeps it open, and the Validation status page says so.",
+                  "If the browser tab stops while validating, which happens when it runs out of memory, the page that opens next shows that in the report and names gtfs-tools.",
+                  "The browser has a size limit: it validates feeds whose `stop_times.txt` is 500 MB or less, such as the Chicago CTA and Budapest examples. For bigger feeds, such as the Paris example, the Validation status page names gtfs-tools instead; so does a validation that runs out of browser memory.",
                   "It needs GTFS DuckDB 1.1.0 or later. With an older build the Validation status page says validation is not available, and the feed still imports.",
                   "The gtfs-tools dashboard has no Validation status item: run `gtfs-tools validate` there.",
                 ],

@@ -1,28 +1,30 @@
-// Clicks through the browser import (which validates first), the header's Validation status item,
-// the Validation status page and the report a failed import opens, in the real web app (Vite dev
-// server, headless Chromium), and saves screenshots for visual review. Not part of `yarn test`: it
-// needs a staged gtfs extension repository with validation and the broken-feed zips.
+// Clicks through the browser import (which does not validate), the header's Validation status item,
+// validation on request from the Validation status page and the report a failed import opens (it
+// validates the feed then), in the real web app (Vite dev server, headless Chromium), and saves
+// screenshots for visual review. Not part of `yarn test`: it needs a staged gtfs extension
+// repository with validation and the broken-feed zips.
 //
 //   GTFS_VALIDATION_REPOSITORY=<staged repo> GTFS_STATUS_FEEDS=<dir with bart-*.zip> \
-//     [GTFS_VALIDATION_LARGE_ZIP=<zip with stop_times.txt over the 75 MB limit>] \
+//     [GTFS_VALIDATION_LARGE_ZIP=<zip with stop_times.txt over the 500 MB limit>] \
 //     [GTFS_CHROMIUM=<exe>] \
 //     node packages/web/tests/import-validation-ui.mjs <new out dir>
 //
 // The page clock is fixed at 2026-12-01 12:00 local time, so the date rules (expired_calendar) give
 // the counts below. Scenarios:
-//   1 bart-ok.zip: "Validating" progress, the app opens, Validation status shows the warning badge
-//     146 and fits the header at 1280x800 and 1024x768; the Validation status page (Errors 0,
-//     Warnings 146, Infos 45, 7 codes), both downloads, a reload on /status
+//   1 bart-ok.zip: imports without validating, the app opens, Validation status says not validated
+//     (no badge); Validate feed on the Validation status page shows its progress, then the page
+//     (Errors 0, Warnings 146, Infos 45, 7 codes) and the warning badge 146, which fits the header at
+//     1280x800 and 1024x768; the dataset is closed during the run (the page says so) and open
+//     again after it (the Routes table, no reload); both downloads, a reload on /status
 //   2 bart-stops-no-stop-id.zip: "GTFS import failed", the report opens by itself, Close, View
 //     validation report reopens it
 //   3 bart-stops-extra-cell.zip: the same, with invalid_row_length 289
 //   4 bart-no-stops.zip: "File Validation Error", the report with missing_required_file, no import
-//   5 bart-stops-header-only.zip: imports (BART's routes are there) and opens the app; the badge
-//     81,020 fits the header (1280x800, 1024x768, light and dark; mobile sheet 390x844) and the
-//     Validation status page lists foreign_key_violation 81,020
-//   6 Skip validation on bart-ok.zip: the app opens, the Validation status page says skipped, no
-//     badge
-//   7 GTFS_VALIDATION_LARGE_ZIP: too-large, then the import goes on as its plan says
+//   5 bart-stops-header-only.zip: imports (BART's routes are there) and opens the app, no report;
+//     validated on request, the badge 81,020 fits the header (1280x800, 1024x768, light and dark;
+//     mobile sheet 390x844) and the Validation status page lists foreign_key_violation 81,020
+//   6 Cancel validation on bart-ok.zip: nothing stored, the page says not validated again
+//   7 GTFS_VALIDATION_LARGE_ZIP: imports as its plan says; validating it says too large
 //   8 mobile 390x844: the sheet's Validation status item and badge
 //   9 the Validation status page in the dark theme; the header at 1280x800 and 1024x768
 // Writes <out>/result.json, the screenshots and the downloaded report files.
@@ -149,6 +151,27 @@ const waitForApp = async (page) => {
   await page.waitForURL((url) => url.pathname !== "/", { timeout: 300_000 })
   await statusLink(page).waitFor({ timeout: 60_000 })
   await page.waitForTimeout(2000)
+}
+
+const NOT_VALIDATED = /^This feed has not been validated\./
+
+// The Validation status page from the header item; `validate`: choose Validate feed and wait for
+// the report. Returns what the page showed before validating.
+const openStatusPage = async (page, { validate = false } = {}) => {
+  await statusLink(page).click()
+  await page.waitForURL((url) => url.pathname.startsWith("/status"))
+  await page.getByRole("heading", { name: "Validation status" }).waitFor()
+  await page.waitForTimeout(500)
+  const before = {
+    notValidated: await page.getByText(NOT_VALIDATED).count(),
+    validateButtons: await page.getByRole("button", { name: "Validate feed" }).count(),
+  }
+  if (validate) {
+    await page.getByRole("button", { name: "Validate feed" }).click()
+    await page.getByRole("list", { name: "Notices by severity" }).waitFor({ timeout: 600_000 })
+    await page.waitForTimeout(500)
+  }
+  return before
 }
 
 // The item's visible text without its icon and badge, and whether it fits: one line, nothing
@@ -298,35 +321,57 @@ try {
     async (s) => {
       shared = await openApp()
       const { page } = shared
+      const progressSeen = []
       await upload(page, feed("bart-ok.zip"))
-      await page.waitForFunction(
-        () =>
-          [...document.querySelectorAll("p[title]")].some((p) =>
-            p.textContent.startsWith("Validating bart-ok.zip: "),
-          ),
-        null,
-        { timeout: 60_000, polling: 50 },
-      )
-      const progressText = await page.locator("p[title]").first().textContent()
-      const skipVisible = await page.getByRole("button", { name: "Skip validation" }).isVisible()
-      await s.shot(page, "1-progress")
       await waitForApp(page)
       const link = statusLink(page)
-      const label = await link.getAttribute("aria-label")
-      const badge = await link.locator('[data-testid="status-badge"]').textContent()
-      s.entry.data = { progressText, skipVisible, url: page.url(), label, badge }
-      assert.ok(skipVisible, "Skip validation beside Cancel while validating")
-      assert.equal(label, "Validation status: 0 errors, 146 warnings")
-      assert.equal(badge, "146")
-      await s.shot(page, "1-app-header")
-      s.entry.data.layout = await desktopHeaders(page, s.shot, "1", "light")
-      await page.setViewportSize({ width: 1280, height: 900 })
-      await page.waitForTimeout(300)
+      s.entry.data = {
+        url: page.url(),
+        labelBefore: await link.getAttribute("aria-label"),
+        badgesBefore: await link.locator('[data-testid="status-badge"]').count(),
+        storedBefore: await stored(page),
+      }
+      assert.equal(s.entry.data.labelBefore, "Validation status: not validated")
+      assert.equal(s.entry.data.badgesBefore, 0)
+      assert.equal(s.entry.data.storedBefore, null)
+      await s.shot(page, "1-app-not-validated")
 
       await link.click()
       await page.waitForURL((url) => url.pathname.startsWith("/status"))
       await page.getByRole("heading", { name: "Validation status" }).waitFor()
+      await page.getByText(NOT_VALIDATED).waitFor()
+      await s.shot(page, "1-status-not-validated")
+      await page.evaluate(() => {
+        window.__sameDocument = true
+      })
+      await page.getByRole("button", { name: "Validate feed" }).click()
+      const progress = page.locator("[data-validation-progress]")
+      await progress.waitFor({ timeout: 30_000 })
+      progressSeen.push(await progress.textContent())
+      s.entry.data.cancelVisible = await page
+        .getByRole("button", { name: "Cancel validation" })
+        .isVisible()
+      s.entry.data.labelWhileRunning = await link.getAttribute("aria-label")
+      // 127.0.0.1 is a secure context, so the dataset is in OPFS and is closed during the run.
+      s.entry.data.datasetClosedNote = await page
+        .locator("[data-dataset-closed]")
+        .textContent({ timeout: 30_000 })
+        .catch(() => null)
+      await s.shot(page, "1-progress")
+      await page.getByRole("list", { name: "Notices by severity" }).waitFor({ timeout: 300_000 })
       await page.waitForTimeout(500)
+      s.entry.data.progressSeen = progressSeen
+      assert.ok(s.entry.data.cancelVisible, "Cancel validation while validating")
+      assert.equal(s.entry.data.labelWhileRunning, "Validation status: validating")
+      assert.match(s.entry.data.datasetClosedNote ?? "", /^The dataset is closed while the feed/)
+      assert.equal(await page.locator("[data-dataset-in-memory]").count(), 0)
+      const label = await link.getAttribute("aria-label")
+      const badge = await link.locator('[data-testid="status-badge"]').textContent()
+      s.entry.data.label = label
+      s.entry.data.badge = badge
+      assert.equal(label, "Validation status: 0 errors, 146 warnings")
+      assert.equal(badge, "146")
+      assert.equal(await page.getByRole("button", { name: "Validate again" }).count(), 1)
       const counts = await severityCounts(page)
       const rows = await tableRows(page)
       const intro = await page.getByText(/^Validation report for /).textContent()
@@ -339,6 +384,9 @@ try {
       s.entry.data.linkActive = await link.evaluate((el) => el.className.includes("bg-primary "))
       assert.ok(s.entry.data.linkActive, "the Validation status item is active on /status")
       await s.shot(page, "1-status-page")
+      s.entry.data.layout = await desktopHeaders(page, s.shot, "1", "light")
+      await page.setViewportSize({ width: 1280, height: 900 })
+      await page.waitForTimeout(300)
 
       const save = async (name) => {
         const [download] = await Promise.all([
@@ -366,6 +414,22 @@ try {
       assert.deepEqual(report.summary.counts, { errors: 0, warnings: 146, infos: 45 })
       assert.ok(csv.text.startsWith("code,severity,filename,csv_row_number,notice"))
       assert.equal(csv.text.split("\r\n").length - 2, total)
+
+      // The dataset is open again without a reload: the Routes table lists BART's routes.
+      // A client-side navigation (the router follows popstate), so the page is not loaded again.
+      await page.evaluate(() => {
+        history.pushState({}, "", "/routes/table")
+        dispatchEvent(new PopStateEvent("popstate"))
+      })
+      await page.waitForURL((url) => url.pathname.startsWith("/routes/table"))
+      await page.locator("tbody tr").first().waitFor({ timeout: 60_000 })
+      s.entry.data.routesAfterValidation = await page.locator("tbody tr").count()
+      assert.ok(s.entry.data.routesAfterValidation > 0, "routes after validation")
+      assert.equal(await page.evaluate(() => window.__sameDocument), true, "no page load")
+      await s.shot(page, "1-routes-after-validation")
+      await link.click()
+      await page.waitForURL((url) => url.pathname.startsWith("/status"))
+      await page.getByRole("list", { name: "Notices by severity" }).waitFor({ timeout: 30_000 })
 
       await page.reload()
       await page.getByRole("heading", { name: "Validation status" }).waitFor({ timeout: 120_000 })
@@ -435,13 +499,16 @@ try {
       const link = statusLink(page)
       s.entry.data = {
         url: page.url(),
-        label: await link.getAttribute("aria-label"),
-        badge: await link.locator('[data-testid="status-badge"]').textContent(),
         dialogs: await page.getByRole("dialog", { name: "Validation report" }).count(),
+        labelBefore: await link.getAttribute("aria-label"),
       }
+      assert.equal(s.entry.data.dialogs, 0)
+      assert.equal(s.entry.data.labelBefore, "Validation status: not validated")
+      s.entry.data.statusPage = await openStatusPage(page, { validate: true })
+      s.entry.data.label = await link.getAttribute("aria-label")
+      s.entry.data.badge = await link.locator('[data-testid="status-badge"]').textContent()
       assert.match(s.entry.data.label, /^Validation status: 81,020 errors, [\d,]+ warnings?$/)
       assert.equal(s.entry.data.badge, "81,020")
-      assert.equal(s.entry.data.dialogs, 0)
       await s.shot(page, "5-app-header")
       s.entry.data.layout = { light: await desktopHeaders(page, s.shot, "5", "light") }
       await page.getByTitle("Switch to dark mode").first().click()
@@ -464,10 +531,6 @@ try {
       await page.setViewportSize({ width: 1280, height: 900 })
       await page.waitForTimeout(300)
 
-      await link.click()
-      await page.getByRole("heading", { name: "Validation status" }).waitFor()
-      await page.getByRole("list", { name: "Notices by severity" }).waitFor()
-      await page.waitForTimeout(500)
       const rows = await tableRows(page)
       s.entry.data.rows = rows
       s.entry.data.counts = await severityCounts(page)
@@ -477,86 +540,83 @@ try {
       )
       await s.shot(page, "5-status-page")
       s.entry.notes =
-        "imported (routes only); no import error, so the report is on the Validation status page"
+        "imported (routes only); no import error, so it was validated on request from the Validation status page"
       await context.close()
     },
   )
 
-  await scenario("6 Skip validation on bart-ok", async (s) => {
+  await scenario("6 Cancel validation on bart-ok", async (s) => {
     const { context, page } = await openApp()
     await upload(page, feed("bart-ok.zip"))
-    const skip = page.getByRole("button", { name: "Skip validation" })
-    await skip.waitFor({ timeout: 60_000 })
-    await s.shot(page, "6-skip-visible")
-    await skip.click()
-    const message = await page.locator("p[title]").first().textContent()
     await waitForApp(page)
+    s.entry.data.statusPage = await openStatusPage(page)
+    await page.getByRole("button", { name: "Validate feed" }).click()
+    const cancel = page.getByRole("button", { name: "Cancel validation" })
+    await cancel.waitFor({ timeout: 30_000 })
+    await s.shot(page, "6-cancel-visible")
+    await cancel.click()
+    await page.getByText(NOT_VALIDATED).waitFor({ timeout: 30_000 })
     const link = statusLink(page)
-    s.entry.data = {
-      messageAfterSkip: message,
-      label: await link.getAttribute("aria-label"),
-      badges: await link.locator('[data-testid="status-badge"]').count(),
-      stored: await stored(page),
-    }
-    assert.equal(s.entry.data.label, "Validation status: validation skipped")
+    s.entry.data.label = await link.getAttribute("aria-label")
+    s.entry.data.badges = await link.locator('[data-testid="status-badge"]').count()
+    s.entry.data.stored = await stored(page)
+    s.entry.data.validateButtons = await page.getByRole("button", { name: "Validate feed" }).count()
+    assert.equal(s.entry.data.label, "Validation status: not validated")
     assert.equal(s.entry.data.badges, 0)
-    assert.equal(s.entry.data.stored.skipped, true)
-    assert.equal(s.entry.data.stored.status, "cancelled")
-    await link.click()
-    await page.getByRole("heading", { name: "Validation status" }).waitFor()
-    await page
-      .getByText("Validation was skipped for this import. Import the feed again to validate it.")
-      .waitFor()
-    await s.shot(page, "6-status-skipped")
+    assert.equal(s.entry.data.stored, null)
+    assert.equal(s.entry.data.validateButtons, 1)
+    await s.shot(page, "6-status-cancelled")
     await context.close()
   })
 
   if (env.GTFS_VALIDATION_LARGE_ZIP) {
-    await scenario("7 big feed: too large to validate, import goes on", async (s) => {
+    await scenario("7 big feed: imports as its plan says, too large to validate", async (s) => {
       const { context, page } = await openApp()
       await upload(page, env.GTFS_VALIDATION_LARGE_ZIP)
       const prompt = page.getByRole("heading", { name: "Browser import limit" })
       const dialog = page.getByRole("dialog", { name: "Validation report" })
-      const first = await Promise.race([
-        prompt.waitFor({ timeout: 600_000 }).then(() => "selection prompt"),
-        dialog.waitFor({ timeout: 600_000 }).then(() => "report dialog"),
-        page.waitForURL((url) => url.pathname !== "/", { timeout: 600_000 }).then(() => "app"),
-      ])
+      const next = (timeout) =>
+        Promise.race([
+          prompt.waitFor({ timeout }).then(() => "selection prompt"),
+          dialog.waitFor({ timeout }).then(() => "report dialog"),
+          page.waitForURL((url) => url.pathname !== "/", { timeout }).then(() => "app"),
+        ])
+      const first = await next(600_000)
       const steps = [first]
-      s.entry.data = { first, storedAfterValidation: await stored(page) }
-      assert.equal(s.entry.data.storedAfterValidation.status, "too-large")
       await s.shot(page, "7-first")
       let end = first
       if (first === "selection prompt") {
         await page.getByRole("button", { name: "Import", exact: true }).click()
+        await page.waitForTimeout(1000)
         end = await Promise.race([
           dialog.waitFor({ timeout: 900_000 }).then(() => "report dialog"),
           page.waitForURL((url) => url.pathname !== "/", { timeout: 900_000 }).then(() => "app"),
         ])
         steps.push(end)
       }
-      s.entry.data.steps = steps
+      s.entry.data = { steps }
       if (end === "report dialog") {
+        // The import failed, and the validation it started said the feed is too large.
         await page.waitForTimeout(500)
         const alerts = await dialog.getByRole("alert").allTextContents()
         s.entry.data.alerts = alerts
-        s.entry.data.errorTitle = alerts[0]?.split(":")[0]
         assert.ok(alerts.some((text) => text.includes("too large to validate in the browser")))
         assert.ok(alerts.some((text) => text.includes("gtfs-tools validate")))
         await s.shot(page, "7-report")
       } else {
         await waitForApp(page)
-        const link = statusLink(page)
-        s.entry.data.label = await link.getAttribute("aria-label")
-        assert.equal(s.entry.data.label, "Validation status: too large to validate in the browser")
-        await link.click()
+        await openStatusPage(page)
+        await page.getByRole("button", { name: "Validate feed" }).click()
         const alert = page.getByRole("alert").filter({ hasText: "too large to validate" })
-        await alert.waitFor({ timeout: 30_000 })
+        await alert.waitFor({ timeout: 120_000 })
         s.entry.data.alert = await alert.textContent()
+        s.entry.data.label = await statusLink(page).getAttribute("aria-label")
         assert.match(s.entry.data.alert, /gtfs-tools validate /)
+        assert.equal(s.entry.data.label, "Validation status: too large to validate in the browser")
         await s.shot(page, "7-status-too-large")
       }
       s.entry.data.storedAtEnd = await stored(page)
+      assert.equal(s.entry.data.storedAtEnd.status, "too-large")
       s.entry.notes = `first: ${first}; then: ${steps.slice(1).join(", ") || "-"}`
       await context.close()
     })
@@ -583,6 +643,48 @@ try {
     await page.keyboard.press("Escape")
     await sheet.waitFor({ state: "detached" })
     await s.shot(page, "8-mobile-status-page")
+  })
+
+  // A tab that stops while validating (out of memory) cannot be crashed and reloaded here
+  // (Playwright cannot reload a crashed page), so: the note a run leaves in sessionStorage, a new
+  // tab that window.open gives a copy of that storage, the first tab closed (its database lets go of
+  // the dataset's file), and the new tab opens /status the way a reload would.
+  await scenario("10 a tab that stopped while validating: the next page reports it", async (s) => {
+    const { context, page } = await openApp()
+    await upload(page, feed("bart-ok.zip"))
+    await waitForApp(page)
+    await openStatusPage(page)
+    const [next] = await Promise.all([
+      context.waitForEvent("page"),
+      page.evaluate(() => {
+        sessionStorage.setItem(
+          "gtfs_validation_running",
+          JSON.stringify({ label: "bart-ok.zip", date: "2026-12-01" }),
+        )
+        window.open("about:blank")
+      }),
+    ])
+    await page.close()
+    await next.clock.setFixedTime(DAY)
+    await next.goto(new URL("/status", app).href)
+    const alert = next.getByRole("alert").filter({ hasText: "tab stopped while validating" })
+    await alert.waitFor({ timeout: 120_000 })
+    const link = statusLink(next)
+    s.entry.data = {
+      url: next.url(),
+      alert: await alert.textContent(),
+      label: await link.getAttribute("aria-label"),
+      stored: await stored(next),
+      note: await next.evaluate(() => sessionStorage.getItem("gtfs_validation_running")),
+    }
+    assert.ok(new URL(next.url()).pathname.startsWith("/status"), "the dataset is still there")
+    assert.match(s.entry.data.alert, /gtfs-tools validate bart-ok\.zip/)
+    assert.equal(s.entry.data.label, "Validation status: browser ran out of memory")
+    assert.equal(s.entry.data.stored.status, "out-of-memory")
+    assert.equal(s.entry.data.note, null)
+    assert.equal(await next.getByRole("button", { name: "Validate again" }).count(), 0)
+    await s.shot(next, "10-status-tab-stopped")
+    await context.close()
   })
 
   await scenario("9 Validation status page in the dark theme, dark header", async (s) => {

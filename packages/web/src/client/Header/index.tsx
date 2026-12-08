@@ -16,6 +16,7 @@ import {
   useValidationStatus,
   type StatusBadge,
 } from "@/lib/gtfs-validation/status"
+import { setValidationSource, useValidationRun } from "@/lib/gtfs-validation/onDemand"
 
 // The Validation status badge's colours. The theme's badge foregrounds are too light on its amber and red
 // (about 2:1 and 3.4:1), so the count uses the page's text colour: at least 4.5:1 in both themes
@@ -70,13 +71,15 @@ function Header() {
   const isExportActive = currentPath.startsWith("/export")
   const isStatusActive = currentPath.startsWith("/status")
   const validation = useValidationStatus()
-  const badge = statusBadge(validation)
+  const validationRun = useValidationRun()
+  const badge = statusBadge(validation, validationRun !== null)
 
   const handleImport = useCallback(async () => {
     if (isResetting || !duckDB) return
 
     duckDB.setIsResetting(true)
     setValidationStatus(null)
+    setValidationSource(null)
     duckDB.setLoadingMessage("Resetting database...")
     duckDB.setLoadingSubMessage("Clearing all data and preparing for import")
 

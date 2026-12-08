@@ -1,8 +1,8 @@
 // The stored validation behind the header's Validation status item
 // (src/lib/gtfs-validation/status.ts): persist and restore through sessionStorage, the quota
 // fallback, malformed JSON, clear and subscribe; the badge and accessible name for every outcome;
-// the decision a browser import makes before it imports (importFlow.ts), with a fake zip check
-// and validation; and when the report dialog opens.
+// the zip check a browser import makes before it imports (importFlow.ts), which validates nothing;
+// validation on request (onDemand.ts) with a fake runner; and when the report dialog opens.
 import assert from "node:assert/strict"
 import { fileURLToPath } from "node:url"
 import test from "node:test"
@@ -22,9 +22,11 @@ const reactStub = {
   },
 }
 
-const bundle = async (entry) => {
+const bundle = async (entry, contents) => {
   const result = await build({
-    entryPoints: [`${src}/lib/gtfs-validation/${entry}`],
+    ...(contents
+      ? { stdin: { contents, resolveDir: `${src}/lib/gtfs-validation`, loader: "ts" } }
+      : { entryPoints: [`${src}/lib/gtfs-validation/${entry}`] }),
     bundle: true,
     format: "esm",
     platform: "neutral",
@@ -149,6 +151,74 @@ test("on a quota error the stored copy drops the notices; memory keeps them", as
   const reloaded = await loadStatus(storage)
   assert.equal(reloaded.getValidationStatus().outcome.notices, null)
   assert.equal(reloaded.getValidationStatus().noticesDropped, true)
+})
+
+test("a notice list surely too long for sessionStorage is not even tried", async () => {
+  // About 6 million characters of notices: over the 5 MiB the guard allows.
+  const long = "x".repeat(200_000)
+  const notices = Array.from({ length: 30 }, (_, index) => ({ ...notice(index + 2), notice: long }))
+  const value = stored(complete({ errors: 0, warnings: 30, infos: 0 }, notices))
+  const storage = fakeStorage()
+  const status = await loadStatus(storage)
+  status.setValidationStatus(value)
+  // One write only, the summary without the notices; memory keeps them.
+  const writes = storage.log.filter(([kind, key]) => kind === "set" && key === KEY)
+  assert.equal(writes.length, 1)
+  assert.ok(writes[0][2] < 10_000, `the one write is the reduced copy (${writes[0][2]} chars)`)
+  assert.equal(JSON.parse(storage.items.get(KEY)).noticesDropped, true)
+  assert.equal(status.getValidationStatus().outcome.notices.length, 30)
+
+  // Just under the guard: the full copy is tried (and fits here).
+  const fits = Array.from({ length: 20 }, (_, index) => ({ ...notice(index + 2), notice: long }))
+  const small = stored(complete({ errors: 0, warnings: 20, infos: 0 }, fits))
+  status.setValidationStatus(small)
+  assert.equal(JSON.parse(storage.items.get(KEY)).outcome.notices.length, 20)
+})
+
+test("a validation the tab never finished is reported as out of memory on the next page", async () => {
+  const RUNNING = "gtfs_validation_running"
+  const older = stored(complete({ errors: 1, warnings: 0, infos: 0 }))
+  const storage = fakeStorage(Infinity, {
+    [KEY]: JSON.stringify(older),
+    [RUNNING]: JSON.stringify({ label: "cta.zip", date: "2026-12-07" }),
+  })
+  const status = await loadStatus(storage)
+  assert.equal(status.VALIDATION_RUNNING_STORAGE_KEY, RUNNING)
+  const value = status.getValidationStatus()
+  assert.deepEqual(value, {
+    version: 1,
+    label: "cta.zip",
+    outcome: {
+      label: "cta.zip",
+      date: "2026-12-07",
+      status: "out-of-memory",
+      message:
+        "The browser tab stopped while validating cta.zip, most likely because it ran out of memory. Validate this feed with gtfs-tools instead: gtfs-tools validate cta.zip",
+      detail: "The page ended while the validation was running.",
+    },
+  })
+  // The note is gone and the report replaced the older one, so a further reload shows it again.
+  assert.equal(storage.items.has(RUNNING), false)
+  assert.deepEqual(JSON.parse(storage.items.get(KEY)), value)
+  assert.deepEqual((await loadStatus(storage)).getValidationStatus(), value)
+  assert.equal(status.statusBadge(value).label, "Validation status: browser ran out of memory")
+
+  // A malformed note is dropped and the stored report stays.
+  const other = fakeStorage(Infinity, { [KEY]: JSON.stringify(older), [RUNNING]: "{bad" })
+  const kept = await loadStatus(other)
+  assert.deepEqual(kept.getValidationStatus(), older)
+  assert.equal(other.items.has(RUNNING), false)
+
+  // mark and clear
+  const fresh = fakeStorage()
+  const marks = await loadStatus(fresh)
+  marks.markValidationRunning("bart-ok.zip", "2026-12-01")
+  assert.deepEqual(JSON.parse(fresh.items.get(RUNNING)), {
+    label: "bart-ok.zip",
+    date: "2026-12-01",
+  })
+  marks.clearValidationRunning()
+  assert.equal(fresh.items.has(RUNNING), false)
 })
 
 test("when even the reduced copy does not fit, memory only, and no older copy stays", async () => {
@@ -303,14 +373,22 @@ test("statusBadge: badge and accessible name for every case", async () => {
       stored(problem("failed", { detail: "x" })),
       { variant: null, text: null, label: "Validation status: validation failed" },
     ],
-    [null, { variant: null, text: null, label: "Validation status: no validation report" }],
+    [null, { variant: null, text: null, label: "Validation status: not validated" }],
   ]
   for (const [value, expected] of cases) {
     assert.deepEqual(statusBadge(value), expected, expected.label)
   }
+  // While a validation runs, whatever report there was.
+  for (const value of [null, stored(complete({ errors: 3, warnings: 0, infos: 0 }))]) {
+    assert.deepEqual(statusBadge(value, true), {
+      variant: "outline",
+      text: "…",
+      label: "Validation status: validating",
+    })
+  }
 })
 
-// --- validateBeforeImport ------------------------------------------------------------------------
+// --- checkBeforeImport ----------------------------------------------------------------------------
 
 const zipCheck = (overrides = {}) => ({
   valid: true,
@@ -321,245 +399,243 @@ const zipCheck = (overrides = {}) => ({
   ...overrides,
 })
 
-const harness = () => {
-  const stores = []
-  return { stores, store: (value) => stores.push(value) }
-}
-
-test("unreadable zip: no validation, the zip check's error, nothing stored", async () => {
-  const { stores, store } = harness()
-  let validated = 0
+test("unreadable zip: the zip check's error, not imported", async () => {
   const check = {
     valid: false,
     errors: ["Failed to read ZIP file: End of central directory not found"],
     warnings: [],
     files: [],
   }
-  const result = await flow.validateBeforeImport({
-    file: { name: "broken.zip" },
-    zipCheck: async () => check,
-    validate: async () => {
-      validated++
-      return complete({ errors: 0, warnings: 0, infos: 0 })
-    },
-    store,
-  })
+  const result = await flow.checkBeforeImport({ zipCheck: async () => check })
   assert.equal(result.kind, "unreadable")
   assert.equal(
     result.message,
     "Validation failed:\nFailed to read ZIP file: End of central directory not found",
   )
-  assert.equal(validated, 0)
-  assert.deepEqual(stores, [null])
 })
 
-test("no stops.txt: validated and stored with the zip check's error, not imported", async () => {
-  const { stores, store } = harness()
+test("no stops.txt: invalid, with the zip check's error, not imported", async () => {
   const check = zipCheck({ valid: false, errors: ["Missing required file: stops.txt"], files: [] })
-  const outcome = complete({ errors: 81021, warnings: 0, infos: 0 })
   let checks = 0
-  const seen = []
-  const result = await flow.validateBeforeImport({
-    file: { name: "bart-no-stops.zip" },
+  const result = await flow.checkBeforeImport({
     zipCheck: async () => {
       checks++
       return check
     },
-    validate: async (given) => {
-      seen.push(given)
-      return outcome
-    },
-    store,
   })
   assert.equal(result.kind, "invalid")
-  assert.equal(result.message, "Validation failed:\nMissing required file: stops.txt")
-  // The zip is read once and the same result goes to the validation.
-  assert.equal(checks, 1)
-  assert.equal(seen[0], check)
-  assert.deepEqual(stores, [
-    null,
-    {
-      version: 1,
-      label: "bart-no-stops.zip",
-      outcome,
-      importError: {
-        title: "File Validation Error",
-        message: "Validation failed:\nMissing required file: stops.txt",
-      },
-    },
-  ])
-  assert.equal(result.stored, stores[1])
-})
-
-test("valid feed: validated, stored, imported", async () => {
-  const { stores, store } = harness()
-  const outcome = complete({ errors: 0, warnings: 146, infos: 45 })
-  const check = zipCheck()
-  const result = await flow.validateBeforeImport({
-    file: { name: "bart-ok.zip" },
-    zipCheck: check,
-    validate: async () => outcome,
-    signal: new AbortController().signal,
-    skipSignal: new AbortController().signal,
-    store,
-  })
-  assert.equal(result.kind, "import")
   assert.equal(result.zipCheck, check)
-  assert.deepEqual(stores, [null, { version: 1, label: "bart-ok.zip", outcome }])
+  assert.equal(result.message, "Validation failed:\nMissing required file: stops.txt")
+  assert.equal(checks, 1)
 })
 
-// A validation that runs until its signal aborts, like the real one between statements.
-const waitingValidation = (started) => (check, signal) =>
-  new Promise((resolve) => {
-    // The running statement ends a little after the abort.
-    signal.addEventListener("abort", () =>
-      setTimeout(
-        () =>
-          resolve({
-            label: "bart-ok.zip",
-            date: "2026-12-01",
-            status: "cancelled",
-            message: "Validation cancelled.",
-          }),
-        5,
-      ),
-    )
-    setTimeout(started, 5)
+test("valid feed: imported without a validation", async () => {
+  const check = zipCheck()
+  assert.deepEqual(await flow.checkBeforeImport({ zipCheck: check }), {
+    kind: "import",
+    zipCheck: check,
   })
+  assert.equal(flow.validateBeforeImport, undefined)
+})
 
-test("skip: the validation stops, its outcome is stored as skipped, and the import goes on", async () => {
-  const { stores, store } = harness()
-  const skip = new AbortController()
+test("cancel before or during the zip check: nothing", async () => {
   const cancel = new AbortController()
-  const result = await flow.validateBeforeImport({
-    file: { name: "bart-ok.zip" },
-    zipCheck: zipCheck(),
-    validate: waitingValidation(() => skip.abort()),
-    signal: cancel.signal,
-    skipSignal: skip.signal,
-    store,
-  })
-  assert.equal(result.kind, "import")
-  assert.equal(stores.length, 2)
-  assert.equal(stores[1].skipped, true)
-  assert.equal(stores[1].outcome.status, "cancelled")
-  assert.equal(result.stored, stores[1])
-})
-
-test("skip after the validation already finished keeps the complete report", async () => {
-  const { stores, store } = harness()
-  const skip = new AbortController()
-  const outcome = complete({ errors: 0, warnings: 1, infos: 0 })
-  const result = await flow.validateBeforeImport({
-    file: { name: "bart-ok.zip" },
-    zipCheck: zipCheck(),
-    validate: async () => {
-      skip.abort()
-      return outcome
-    },
-    skipSignal: skip.signal,
-    store,
-  })
-  assert.equal(result.kind, "import")
-  assert.deepEqual(stores[1], { version: 1, label: "bart-ok.zip", outcome })
-})
-
-test("cancel: the validation stops, nothing is stored, nothing is imported", async () => {
-  const { stores, store } = harness()
-  const cancel = new AbortController()
-  const result = await flow.validateBeforeImport({
-    file: { name: "bart-ok.zip" },
-    zipCheck: zipCheck(),
-    validate: waitingValidation(() => cancel.abort()),
-    signal: cancel.signal,
-    skipSignal: new AbortController().signal,
-    store,
-  })
-  assert.deepEqual(result, { kind: "cancelled" })
-  assert.deepEqual(stores, [null])
-})
-
-test("cancel during the zip check: no validation", async () => {
-  const { stores, store } = harness()
-  const cancel = new AbortController()
-  let validated = 0
-  const result = await flow.validateBeforeImport({
-    file: { name: "bart-ok.zip" },
+  const result = await flow.checkBeforeImport({
     zipCheck: async () => {
       cancel.abort()
       return zipCheck()
     },
-    validate: async () => {
-      validated++
-      return complete({ errors: 0, warnings: 0, infos: 0 })
-    },
     signal: cancel.signal,
-    store,
   })
   assert.deepEqual(result, { kind: "cancelled" })
-  assert.equal(validated, 0)
-  assert.deepEqual(stores, [null])
-})
-
-test("outcomes other than complete are stored and never block the import", async () => {
-  for (const outcome of [
-    problem("too-large", { fileName: "stop_times.txt", sizeBytes: 155e6, limitBytes: 75e6 }),
-    problem("unavailable"),
-    problem("out-of-memory", { detail: "Out of Memory Error" }),
-    problem("failed", { detail: "Binder Error" }),
-  ]) {
-    const { stores, store } = harness()
-    const result = await flow.validateBeforeImport({
-      file: { name: "bart-ok.zip" },
-      zipCheck: zipCheck(),
-      validate: async () => outcome,
-      store,
-    })
-    assert.equal(result.kind, "import", outcome.status)
-    assert.deepEqual(stores, [null, { version: 1, label: "bart-ok.zip", outcome }])
-  }
-})
-
-test("a validation that throws is stored as failed and the import goes on", async () => {
-  const { stores, store } = harness()
-  const result = await flow.validateBeforeImport({
-    file: { name: "bart-ok.zip" },
-    zipCheck: zipCheck(),
-    validate: async () => {
-      throw new Error("The browser database is not ready")
-    },
-    store,
-  })
-  assert.equal(result.kind, "import")
-  assert.equal(stores[1].outcome.status, "failed")
-  assert.equal(stores[1].outcome.message, "The browser database is not ready")
-  assert.match(stores[1].outcome.date, /^\d{4}-\d{2}-\d{2}$/)
-})
-
-test("without a validation (gtfs-tools launch) the zip check alone decides", async () => {
-  const valid = harness()
-  const check = zipCheck()
+  let checks = 0
   assert.deepEqual(
-    await flow.validateBeforeImport({
-      file: { name: "a.zip" },
-      zipCheck: check,
-      store: valid.store,
+    await flow.checkBeforeImport({
+      zipCheck: async () => {
+        checks++
+        return zipCheck()
+      },
+      signal: cancel.signal,
     }),
-    { kind: "import", zipCheck: check, stored: null },
+    { kind: "cancelled" },
   )
-  assert.deepEqual(valid.stores, [null])
-  const invalid = harness()
-  const result = await flow.validateBeforeImport({
-    file: { name: "a.zip" },
-    zipCheck: zipCheck({ valid: false, errors: ["Missing required file: stops.txt"] }),
-    store: invalid.store,
-  })
-  assert.equal(result.kind, "invalid")
-  assert.equal(result.stored, null)
-  assert.deepEqual(invalid.stores, [null])
+  assert.equal(checks, 0)
 })
 
-test("the report dialog opens by itself once per import; Close keeps it closed", () => {
+// --- validation on request (onDemand.ts) ----------------------------------------------------------
+
+// onDemand.ts with the status store it writes to, in one fresh module instance per test.
+const onDemandCode = await bundle(
+  null,
+  'export * from "./onDemand"\nexport { getValidationStatus, setValidationStatus } from "./status"\n',
+)
+const loadOnDemand = () => {
+  globalThis.sessionStorage = fakeStorage()
+  const code = `${onDemandCode}\n// instance ${++instance}\n`
+  return import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`)
+}
+
+const file = (name = "bart-ok.zip") => ({ name })
+
+// A runner that reports progress, then waits until `finish` is called or its signal aborts.
+const controlledRunner = () => {
+  const calls = []
+  const runner = (given, signal, onProgress) =>
+    new Promise((resolve) => {
+      const call = {
+        file: given,
+        signal,
+        onProgress,
+        finish: (outcome) => resolve(outcome),
+      }
+      calls.push(call)
+      onProgress({ percent: 10, message: "Loading the feed" })
+      signal.addEventListener("abort", () =>
+        resolve({
+          label: given.name,
+          date: "2026-12-01",
+          status: "cancelled",
+          message: "Validation cancelled.",
+        }),
+      )
+    })
+  return { calls, runner }
+}
+
+test("nothing to validate without a source", async () => {
+  const od = await loadOnDemand()
+  let ran = 0
+  assert.equal(
+    await od.startValidation(async () => {
+      ran++
+    }),
+    null,
+  )
+  assert.equal(ran, 0)
+  assert.equal(od.getValidationRun(), null)
+})
+
+test("a requested validation shows its progress and stores its report", async () => {
+  const od = await loadOnDemand()
+  const source = file()
+  od.setValidationSource(source)
+  assert.equal(od.getValidationSource(), source)
+  const { calls, runner } = controlledRunner()
+  const seen = []
+  od.subscribeValidationRun(() => seen.push(od.getValidationRun()))
+  const run = od.startValidation(runner)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].file, source)
+  assert.deepEqual(od.getValidationRun(), {
+    label: "bart-ok.zip",
+    percent: 10,
+    message: "Loading the feed",
+    afterImportFailure: false,
+  })
+  // A second request while it runs is the same run.
+  const again = od.startValidation(runner)
+  assert.equal(calls.length, 1)
+  // While it runs, sessionStorage notes it (a tab that dies meanwhile reports that on reload).
+  const note = JSON.parse(globalThis.sessionStorage.getItem("gtfs_validation_running"))
+  assert.equal(note.label, "bart-ok.zip")
+  assert.match(note.date, /^\d{4}-\d{2}-\d{2}$/)
+  const outcome = complete({ errors: 0, warnings: 146, infos: 45 })
+  calls[0].finish(outcome)
+  const expected = { version: 1, label: "bart-ok.zip", outcome }
+  assert.deepEqual(await run, expected)
+  assert.deepEqual(await again, expected)
+  assert.deepEqual(od.getValidationStatus(), expected)
+  assert.equal(od.getValidationRun(), null)
+  assert.equal(seen.at(-1), null)
+  assert.equal(globalThis.sessionStorage.getItem("gtfs_validation_running"), null)
+})
+
+test("a failed import's validation stores why the import failed", async () => {
+  const od = await loadOnDemand()
+  od.setValidationSource(file("mbta.zip"))
+  const { calls, runner } = controlledRunner()
+  const importError = { title: "GTFS import failed", message: "Out of Memory Error" }
+  const run = od.startValidation(runner, { importError })
+  assert.equal(od.getValidationRun().afterImportFailure, true)
+  const outcome = problem("out-of-memory", { label: "mbta.zip", detail: "x" })
+  calls[0].finish(outcome)
+  assert.deepEqual(await run, { version: 1, label: "mbta.zip", outcome, importError })
+})
+
+test("cancel: nothing stored, the previous report stays", async () => {
+  const od = await loadOnDemand()
+  const previous = stored(complete({ errors: 1, warnings: 0, infos: 0 }))
+  od.setValidationStatus(previous)
+  od.setValidationSource(file())
+  const { calls, runner } = controlledRunner()
+  const run = od.startValidation(runner)
+  od.cancelValidation()
+  assert.equal(calls[0].signal.aborted, true)
+  assert.equal(await run, null)
+  assert.deepEqual(od.getValidationStatus(), previous)
+  assert.equal(od.getValidationRun(), null)
+  assert.equal(globalThis.sessionStorage.getItem("gtfs_validation_running"), null)
+})
+
+test("a new source stops the running validation, which stores nothing", async () => {
+  const od = await loadOnDemand()
+  od.setValidationSource(file("first.zip"))
+  const { calls, runner } = controlledRunner()
+  const run = od.startValidation(runner)
+  od.setValidationSource(file("second.zip"))
+  assert.equal(calls[0].signal.aborted, true)
+  assert.equal(await run, null)
+  assert.equal(od.getValidationStatus(), null)
+  // A runner that ignores the abort and finishes anyway still stores nothing for a replaced source.
+  const late = od.startValidation(async () => {
+    od.setValidationSource(null)
+    return complete({ errors: 0, warnings: 0, infos: 0 })
+  })
+  assert.equal(await late, null)
+  assert.equal(od.getValidationStatus(), null)
+})
+
+test("a runner that throws is stored as a failed validation", async () => {
+  const od = await loadOnDemand()
+  od.setValidationSource(file())
+  const result = await od.startValidation(async () => {
+    throw new Error("Could not load the gtfs extension")
+  })
+  assert.equal(result.outcome.status, "failed")
+  assert.equal(result.outcome.message, "Could not load the gtfs extension")
+  assert.match(result.outcome.date, /^\d{4}-\d{2}-\d{2}$/)
+  assert.deepEqual(od.getValidationStatus(), result)
+})
+
+test("a request right after Cancel waits for the cancelled run, then runs", async () => {
+  const od = await loadOnDemand()
+  od.setValidationSource(file())
+  const order = []
+  let release
+  const first = od.startValidation(
+    (given, signal) =>
+      new Promise((resolve) => {
+        signal.addEventListener("abort", () => {
+          release = () => {
+            order.push("first ended")
+            resolve({ label: given.name, date: "2026-12-01", status: "cancelled", message: "" })
+          }
+        })
+      }),
+  )
+  od.cancelValidation()
+  const outcome = complete({ errors: 0, warnings: 1, infos: 0 })
+  const second = od.startValidation(async () => {
+    order.push("second ran")
+    return outcome
+  })
+  release()
+  assert.equal(await first, null)
+  assert.equal((await second).outcome, outcome)
+  assert.deepEqual(order, ["first ended", "second ran"])
+})
+
+test("the report dialog opens by itself once per failed import; Close keeps it closed", () => {
   const dialog = flow.createReportDialogState()
   assert.equal(dialog.isOpen, false)
   // No stored report: nothing to show, and the one automatic opening is not used up.
@@ -567,7 +643,7 @@ test("the report dialog opens by itself once per import; Close keeps it closed",
   assert.equal(dialog.isOpen, false)
   assert.equal(dialog.autoOpen(true), true)
   assert.equal(dialog.isOpen, true)
-  // Close; a later failure of the same import (the reset after an import error) does not reopen it.
+  // Close; a later failure of the same import does not reopen it.
   dialog.setOpen(false)
   assert.equal(dialog.autoOpen(true), false)
   assert.equal(dialog.isOpen, false)
@@ -590,4 +666,17 @@ test("each report dialog state is its own", () => {
   assert.equal(first.autoOpen(true), true)
   assert.equal(second.isOpen, false)
   assert.equal(second.autoOpen(true), true)
+})
+
+test("the report dialog state tells its subscribers about every change", () => {
+  const dialog = flow.createReportDialogState()
+  const seen = []
+  const unsubscribe = dialog.subscribe(() => seen.push(dialog.isOpen))
+  dialog.autoOpen(true)
+  dialog.setOpen(true)
+  dialog.setOpen(false)
+  dialog.newImport()
+  unsubscribe()
+  dialog.setOpen(true)
+  assert.deepEqual(seen, [true, false])
 })

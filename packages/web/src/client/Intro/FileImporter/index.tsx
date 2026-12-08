@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react"
+import { useState, useEffect, useRef, useSyncExternalStore } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useRouter } from "@tanstack/react-router"
 import { useDuckDB } from "@/context/duckdb.client"
@@ -22,7 +22,6 @@ import {
   isLikelyDuckDBMemoryError,
   normalizeGTFSImportSelection,
   prepareGTFSZipForWebImport,
-  readGTFSZipFile,
   updateGTFSImportSelection,
   validateGTFSZip,
   writeGTFSAvailabilityToStorage,
@@ -36,19 +35,26 @@ import { resetProceduresFlag } from "@/lib/duckdb/DataFetching/pathways/fetchSta
 import { resetStationInfoProceduresFlag } from "@/lib/duckdb/DataFetching/fetchStationInfoData"
 import { postCliStatus, resolveCliLaunchTarget } from "@/lib/cli"
 import { CLI_DOCS_URL } from "@/lib/links"
-import { downloaded } from "@/lib/extensions"
-import { validateGTFSFeed, type ValidationOutcome } from "@/lib/gtfs-validation"
 import {
   FILE_VALIDATION_ERROR_TITLE,
+  checkBeforeImport,
   createReportDialogState,
-  validateBeforeImport,
 } from "@/lib/gtfs-validation/importFlow"
 import {
   getValidationStatus,
   setValidationStatus,
+  TAB_STOPPED_DETAIL,
   updateValidationStatus,
   useValidationStatus,
 } from "@/lib/gtfs-validation/status"
+import {
+  cancelValidation,
+  getValidationSource,
+  setValidationSource,
+  startValidation,
+  useValidationRun,
+} from "@/lib/gtfs-validation/onDemand"
+import { browserValidationRunner } from "@/lib/gtfs-validation/browser"
 import { validationStatusText } from "@/client/ValidationReport/ValidationReportView"
 
 import ExampleDatasets from "./ExampleDatasets"
@@ -60,22 +66,32 @@ const CLI_INSTALL_COMMAND = "npm install -g @gabrielahn/gtfs-tools"
 const NO_STOPS_TITLE = "No stations or stops found"
 const NO_STOPS_MESSAGE = "Upload complete, but no stations or stops found"
 
-// Where the zip check and the validation sit on the progress bar, before the import (which starts at
-// the end of the validation band).
-type ProgressBands = { check: [number, number]; validate: [number, number] }
-const UPLOAD_BANDS: ProgressBands = { check: [0, 5], validate: [5, 30] }
-const EXAMPLE_BANDS: ProgressBands = { check: [18, 20], validate: [20, 35] }
-// A gtfs-tools launch validates nothing; its zip check keeps the whole band.
-const withoutValidation = (bands: ProgressBands): ProgressBands => ({
-  check: [bands.check[0], bands.validate[1]],
-  validate: [bands.validate[1], bands.validate[1]],
-})
+// Where the zip check sits on the progress bar, before the import (which starts at its end).
+// Imports are not validated first: a failed import is (see validateFailedImport), and the
+// Validation status page validates on request.
+const UPLOAD_CHECK_BAND: [number, number] = [0, 30]
+const EXAMPLE_CHECK_BAND: [number, number] = [18, 35]
 
 const inBand = ([from, to]: [number, number], percent: number) =>
   from + (Math.max(0, Math.min(100, percent)) / 100) * (to - from)
 
 // The report dialog's open state, outside the component so it survives the importer's remount.
 const reportDialog = createReportDialogState()
+
+// The reduced-import prompt a failed import offers once its validation has run. Like the report,
+// it is ready only after the database reset, by then in the importer that mounted meanwhile.
+type FailurePrompt = {
+  file: File
+  plan: GTFSWebImportPlan
+  validation: ValidationResult
+  reason: string
+}
+let failurePrompt: FailurePrompt | null = null
+const failurePromptListeners = new Set<() => void>()
+const offerFailurePrompt = (prompt: FailurePrompt) => {
+  failurePrompt = prompt
+  for (const listener of failurePromptListeners) listener()
+}
 
 type ImportPromptState = {
   file: File
@@ -136,24 +152,20 @@ export default function FileImporter() {
   const [importPrompt, setImportPrompt] = useState<ImportPromptState | null>(null)
   const [importSelection, setImportSelection] = useState<GTFSImportSelection | null>(null)
   const storedValidation = useValidationStatus()
-  const [reportOpen, setReportOpenState] = useState(() => reportDialog.isOpen)
-  const setReportOpen = (open: boolean) => {
-    reportDialog.setOpen(open)
-    setReportOpenState(open)
-  }
-  const [isValidating, setIsValidating] = useState(false)
-  const [skipRequested, setSkipRequested] = useState(false)
+  const reportOpen = useSyncExternalStore(
+    reportDialog.subscribe,
+    () => reportDialog.isOpen,
+    () => reportDialog.isOpen,
+  )
+  const setReportOpen = (open: boolean) => reportDialog.setOpen(open)
+  // A validation a failed import started (also in the importer that mounted after the reset).
+  const validationRun = useValidationRun()
+  const failureRun = validationRun?.afterImportFailure ? validationRun : null
   const [validationAnnouncement, setValidationAnnouncement] = useState("")
-  // Cancel and Skip validation each stop the running validation.
-  const validationControllerRef = useRef<AbortController | null>(null)
-  const skipControllerRef = useRef<AbortController | null>(null)
-  // The validation still running, which may be a cancelled one finishing its query, and its database.
-  const runningValidationRef = useRef<{ run: Promise<unknown>; db: unknown } | null>(null)
+  // Cancel stops the zip check.
+  const checkControllerRef = useRef<AbortController | null>(null)
   const uploadButtonRef = useRef<HTMLButtonElement | null>(null)
   const viewReportButtonRef = useRef<HTMLButtonElement | null>(null)
-  // The database changes on every reset; async import steps read the current one from here.
-  const duckDBRef = useRef(duckDB)
-  duckDBRef.current = duckDB
   const wipeOnLandingRef = useRef(false)
   useEffect(() => {
     if (!duckDB?.initialized || duckDB.isCliLaunch || LoadingState || wipeOnLandingRef.current)
@@ -161,6 +173,7 @@ export default function FileImporter() {
     if (!duckDB.resetDb) return
     wipeOnLandingRef.current = true
     setValidationStatus(null)
+    setValidationSource(null)
     setReportOpen(false)
     clearGTFSAvailabilityStorage()
     queryClient.clear()
@@ -202,9 +215,42 @@ export default function FileImporter() {
     setAbortController(null)
   }
 
-  // The report opens by itself once per import.
+  // The report opens by itself once per failed import.
   const openReportOnce = () => {
-    if (reportDialog.autoOpen(Boolean(getValidationStatus()))) setReportOpenState(true)
+    reportDialog.autoOpen(Boolean(getValidationStatus()))
+  }
+
+  useEffect(() => {
+    const take = () => {
+      const prompt = failurePrompt
+      if (!prompt) return
+      failurePrompt = null
+      showImportSelectionPrompt(prompt.file, prompt.plan, prompt.validation, prompt.reason)
+    }
+    take()
+    failurePromptListeners.add(take)
+    return () => {
+      failurePromptListeners.delete(take)
+    }
+  }, [])
+
+  // A failed import: validate the feed in a database of its own (the app's was reset, or holds
+  // nothing to show) and store the report with why the import failed, then open it. The run is
+  // shared, so the importer that mounts during the reset shows its progress and the report.
+  const validateFailedImport = async (title: string, message: string) => {
+    const source = getValidationSource()
+    if (duckDB?.isCliLaunch || !source) return
+    setValidationAnnouncement(`The import failed. Validating ${source.name}.`)
+    const stored = await startValidation(browserValidationRunner, {
+      importError: { title, message },
+    })
+    if (isCancelledRef.current) return
+    if (stored) {
+      setValidationAnnouncement(validationStatusText(stored.outcome))
+      openReportOnce()
+    } else {
+      setValidationAnnouncement("Validation stopped.")
+    }
   }
 
   const startImportWithSelection = (file: File, selection: GTFSImportSelection) => {
@@ -215,7 +261,6 @@ export default function FileImporter() {
     // A new attempt with the same file: its report stays, without the previous failure.
     updateValidationStatus({ importError: undefined })
     reportDialog.newImport()
-    setReportOpenState(false)
     setImportSelection(normalized)
     setImportPrompt(null)
     setErrorMessage(null)
@@ -313,8 +358,8 @@ export default function FileImporter() {
     // import's report later (a feed with no stations still marks the data initialized).
     wipeOnLandingRef.current = true
     setValidationStatus(null)
+    setValidationSource(null)
     reportDialog.newImport()
-    setReportOpenState(false)
 
     if (abortController) {
       abortController.abort()
@@ -368,121 +413,25 @@ export default function FileImporter() {
     return true
   }
 
-  // Waits for the database the last reset created (null while it is being replaced).
-  const currentDatabase = async (signal: AbortSignal) => {
-    for (let waited = 0; waited < 60_000; waited += 50) {
-      const current = duckDBRef.current
-      if (current?.db && current.conn && !current.loading) return current
-      if (signal.aborted) return null
-      await new Promise((resolve) => setTimeout(resolve, 50))
-    }
-    return null
-  }
-
-  // GTFS DuckDB's rules in DuckDB-WASM, on their own connection, for the zip the check just read.
-  const runValidation = async (
-    file: File,
-    zipCheck: ValidationResult,
-    signal: AbortSignal,
-    band: [number, number],
-  ): Promise<ValidationOutcome> => {
-    setIsValidating(true)
-    setValidationAnnouncement(`Validating ${file.name}.`)
-    setUploadProgress(band[0])
-    setUploadMessage(`Validating ${file.name}: Loading the validator`)
-
-    // A cancelled run stops only once its current query (a statement, or a whole PRAGMA) ends, and
-    // the database runs one query at a time: say so rather than seem stuck behind it. A run in a
-    // database that a reset has replaced is not waited for: a terminated DuckDB-WASM database never
-    // answers the queries it still had.
-    let database = await currentDatabase(signal)
-    const previous = runningValidationRef.current
-    if (previous && database && previous.db === database.db) {
-      setUploadMessage("Stopping the previous validation…")
-      await previous.run.catch(() => undefined)
-      database = await currentDatabase(signal)
-    }
-    if (!database && !signal.aborted) throw new Error("The browser database is not ready.")
-    const validationConn = database?.conn
-
-    const run = validateGTFSFeed(
-      database?.db,
-      {
-        label: file.name,
-        files: zipCheck.files.map((item) => ({
-          name: item.name,
-          sizeBytes: item.uncompressedSizeBytes || item.sizeBytes || 0,
-        })),
-        read: (name) => readGTFSZipFile(zipCheck, name),
-      },
-      {
-        includeNotices: true,
-        signal,
-        prepare: validationConn
-          ? async () => {
-              await downloaded(validationConn)
-            }
-          : undefined,
-        onProgress: ({ percent, message }) => {
-          if (signal.aborted) return
-          setUploadProgress(inBand(band, percent))
-          setUploadMessage(`Validating ${file.name}: ${message}`)
-        },
-      },
-    )
-    const running = { run, db: database?.db }
-    runningValidationRef.current = running
-    return await run.finally(() => {
-      if (runningValidationRef.current === running) runningValidationRef.current = null
-    })
-  }
-
-  // Skip: the validation stops after its current statement, and the import goes on.
-  const skipValidation = () => {
-    if (!skipControllerRef.current || skipControllerRef.current.signal.aborted) return
-    skipControllerRef.current.abort()
-    setSkipRequested(true)
-    setUploadMessage("Stopping the validation…")
-    setValidationAnnouncement("Skipping validation.")
-  }
-
-  // Every browser import: the zip check, then validation (not in a gtfs-tools launch), then the
-  // import plan. Reports a failed zip check itself; starts the import or the selection prompt.
-  const validateAndImport = async (
-    file: File,
-    validationBands: ProgressBands,
-    promptReason: string,
-  ) => {
-    const bands = duckDB?.isCliLaunch ? withoutValidation(validationBands) : validationBands
+  // Every browser import: the zip check, then the import plan. Reports a failed zip check itself
+  // (validating a zip without stops.txt, so its report says why); starts the import or the
+  // selection prompt. Nothing is validated before the import.
+  const checkAndImport = async (file: File, band: [number, number], promptReason: string) => {
     const cancelController = new AbortController()
-    const skipController = new AbortController()
-    validationControllerRef.current = cancelController
-    skipControllerRef.current = skipController
-    setSkipRequested(false)
-    setUploadMessage(`Validating ${file.name}...`)
+    checkControllerRef.current = cancelController
+    setUploadMessage(`Reading ${file.name}...`)
 
     try {
-      const result = await validateBeforeImport({
-        file,
+      const result = await checkBeforeImport({
         zipCheck: () =>
           validateGTFSZip(file, ({ percent, message }) => {
             if (cancelController.signal.aborted) return
-            setUploadProgress(inBand(bands.check, percent))
+            setUploadProgress(inBand(band, percent))
             setUploadMessage(message)
           }),
-        validate: duckDB?.isCliLaunch
-          ? undefined
-          : (zipCheck, signal) => runValidation(file, zipCheck, signal, bands.validate),
         signal: cancelController.signal,
-        skipSignal: skipController.signal,
-        store: setValidationStatus,
       })
       if (result.kind === "cancelled" || isCancelledRef.current) return
-      if (result.kind !== "unreadable" && result.stored) {
-        setValidationAnnouncement(
-          validationStatusText(result.stored.outcome, result.stored.skipped === true),
-        )
-      }
 
       if (result.kind === "unreadable" || result.kind === "invalid") {
         logger.error("Validation error:", result.message)
@@ -491,7 +440,9 @@ export default function FileImporter() {
         setLoadingState(false)
         setUploadProgress(0)
         setAbortController(null)
-        if (result.kind === "invalid") openReportOnce()
+        // An unreadable zip cannot be validated either.
+        if (result.kind === "unreadable") setValidationSource(null)
+        else await validateFailedImport(FILE_VALIDATION_ERROR_TITLE, result.message)
         return
       }
 
@@ -501,21 +452,14 @@ export default function FileImporter() {
         return
       }
 
-      setUploadMessage("Validation complete! Starting import...")
-      setUploadProgress(bands.validate[1])
+      setUploadMessage("Starting import...")
+      setUploadProgress(band[1])
       setImportSelection(plan.selection)
       importValidationRef.current = result.zipCheck
       setImportedFile(file)
       setAbortController(null)
     } finally {
-      // Once Cancel or a newer import has taken over, the validating state is theirs.
-      const current = validationControllerRef.current === cancelController
-      if (current) validationControllerRef.current = null
-      if (skipControllerRef.current === skipController) skipControllerRef.current = null
-      if (current) {
-        setIsValidating(false)
-        setSkipRequested(false)
-      }
+      if (checkControllerRef.current === cancelController) checkControllerRef.current = null
     }
   }
 
@@ -526,8 +470,14 @@ export default function FileImporter() {
       setUploadMessage("Starting upload...")
 
       await resetBeforeNewUpload()
+      // The zip of the dataset, for the Validation status page's Validate button.
+      setValidationSource(file)
 
-      await validateAndImport(file, UPLOAD_BANDS, "This feed may be too large for browser import.")
+      await checkAndImport(
+        file,
+        UPLOAD_CHECK_BAND,
+        "This feed may be too large for browser import.",
+      )
     } catch (error) {
       logger.error("Validation error:", error)
       setErrorTitle(FILE_VALIDATION_ERROR_TITLE)
@@ -597,13 +547,14 @@ export default function FileImporter() {
           return
         }
 
-        setUploadMessage("Download complete, validating...")
+        setUploadMessage("Download complete, reading the zip...")
         setUploadProgress(18)
         setAbortController(null)
 
-        await validateAndImport(
+        setValidationSource(file)
+        await checkAndImport(
           file,
-          EXAMPLE_BANDS,
+          EXAMPLE_CHECK_BAND,
           "This example feed may be too large for browser import.",
         )
         return
@@ -647,12 +598,10 @@ export default function FileImporter() {
 
     isCancelledRef.current = true
     handledErrorRef.current = null
-    // Also stops a running validation; a cancelled import keeps no report.
-    validationControllerRef.current?.abort()
-    validationControllerRef.current = null
-    skipControllerRef.current = null
-    setIsValidating(false)
-    setSkipRequested(false)
+    // Also stops the zip check and a failed import's validation; a cancelled import keeps no report.
+    checkControllerRef.current?.abort()
+    checkControllerRef.current = null
+    setValidationSource(null)
     setValidationStatus(null)
     setReportOpen(false)
     setValidationAnnouncement("Import cancelled.")
@@ -783,16 +732,13 @@ export default function FileImporter() {
           setUploadMessage(NO_STOPS_MESSAGE)
           setErrorTitle(NO_STOPS_TITLE)
           setErrorMessage(NO_STOPS_MESSAGE)
-          updateValidationStatus({
-            importError: { title: NO_STOPS_TITLE, message: NO_STOPS_MESSAGE },
-          })
           await postCliStatus(
             cliLaunchProfile,
             "error",
             "Import complete, but no stations or stops found",
           )
           setLoadingState(false)
-          openReportOnce()
+          await validateFailedImport(NO_STOPS_TITLE, NO_STOPS_MESSAGE)
         }
       } catch (error) {
         logger.error("Error checking data availability:", error)
@@ -865,10 +811,6 @@ export default function FileImporter() {
       const message = error instanceof Error ? error.message : "Unknown error"
       setErrorTitle(title)
       setErrorMessage(message)
-      // The failure viewer: the feed's report, with why it could not be imported. The stored
-      // validation survives the database reset below.
-      updateValidationStatus({ importError: { title, message } })
-      openReportOnce()
       setLoadingState(false)
       setUploadProgress(0)
       setImportedFile(null)
@@ -900,11 +842,21 @@ export default function FileImporter() {
         }
       }
 
+      // The failure viewer: the feed's report, with why it could not be imported. Validated now,
+      // after the reset, so the run has the memory the import used.
+      await validateFailedImport(title, message)
+      if (isCancelledRef.current) return
+
       if (isLikelyDuckDBMemoryError(error) && failedFile) {
         try {
           setUploadMessage("Preparing reduced import options...")
           const analysis = await prepareGTFSZipForWebImport(failedFile)
-          showImportSelectionPrompt(failedFile, analysis.plan, analysis.validation, memoryReason)
+          offerFailurePrompt({
+            file: failedFile,
+            plan: analysis.plan,
+            validation: analysis.validation,
+            reason: memoryReason,
+          })
         } catch (planError) {
           logger.error("Failed to prepare reduced import options:", planError)
           setErrorTitle(title)
@@ -982,7 +934,7 @@ export default function FileImporter() {
     )
   }
 
-  const showUploadComponents = !LoadingState && !importPrompt
+  const showUploadComponents = !LoadingState && !importPrompt && !failureRun
   const errorRecoveryMessage =
     errorTitle === "File Selection Error" || errorTitle === FILE_VALIDATION_ERROR_TITLE
       ? "No import was started. Choose another GTFS ZIP."
@@ -998,7 +950,7 @@ export default function FileImporter() {
 
   return (
     <div className="flex flex-col items-center w-full max-w-2xl mx-auto">
-      {ErrorMessage && !importPrompt && (
+      {ErrorMessage && !importPrompt && !failureRun && (
         <div className="w-full bg-yellow-50 dark:bg-yellow-900/20 border-2 border-yellow-400 shadow-md rounded-lg mb-4 overflow-hidden">
           <Accordion type="single" collapsible className="w-full">
             <AccordionItem value="import-error" className="border-none">
@@ -1060,6 +1012,31 @@ export default function FileImporter() {
           )}
         </div>
       )}
+      {!ErrorMessage &&
+        !importPrompt &&
+        !failureRun &&
+        !LoadingState &&
+        storedValidation?.outcome.status === "out-of-memory" &&
+        storedValidation.outcome.detail === TAB_STOPPED_DETAIL && (
+          // The tab stopped while validating (status.ts). A dataset kept in memory went with it, so
+          // the app reopened here; the report says what happened.
+          <div
+            className="w-full bg-yellow-50 dark:bg-yellow-900/20 border-2 border-yellow-400 shadow-md rounded-lg mb-4 px-4 py-3 space-y-2"
+            data-tab-stopped
+          >
+            <p className="text-sm text-yellow-800 dark:text-yellow-200">
+              {storedValidation.outcome.message}
+            </p>
+            <Button
+              ref={viewReportButtonRef}
+              size="sm"
+              variant="outline"
+              onClick={() => setReportOpen(true)}
+            >
+              View validation report
+            </Button>
+          </div>
+        )}
       {importPrompt && promptSelection && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4">
           <div className="w-full max-w-2xl max-h-[90vh] bg-yellow-50 dark:bg-yellow-900/20 border-2 border-yellow-400 shadow-lg rounded-lg text-left flex flex-col">
@@ -1260,19 +1237,35 @@ export default function FileImporter() {
             </div>
           </div>
           <div className="mt-4 flex w-full max-w-xs gap-2">
-            {isValidating && (
-              <Button
-                variant="outline"
-                onClick={skipValidation}
-                disabled={skipRequested}
-                className="flex-1"
-                title="Stop validating and import the feed now"
-              >
-                Skip validation
-              </Button>
-            )}
             <Button variant="destructive" onClick={handleCancel} className="flex-1">
               Cancel
+            </Button>
+          </div>
+        </>
+      )}
+      {failureRun && !LoadingState && (
+        <>
+          <div className="w-full max-w-md space-y-2" aria-busy="true">
+            <p className="px-4 text-sm font-medium">
+              The import failed. Validating {failureRun.label} to show why.
+            </p>
+            <Progress className="w-full m-4" value={failureRun.percent} max={100} />
+            <div className="flex items-baseline justify-between gap-3 px-4">
+              <p
+                className="text-sm text-muted-foreground truncate"
+                title={failureRun.message}
+                data-validation-progress
+              >
+                {failureRun.message}
+              </p>
+              <span className="text-xs tabular-nums text-muted-foreground shrink-0">
+                {Math.round(failureRun.percent)}%
+              </span>
+            </div>
+          </div>
+          <div className="mt-4 flex w-full max-w-xs gap-2">
+            <Button variant="outline" onClick={cancelValidation} className="flex-1">
+              Skip validation
             </Button>
           </div>
         </>

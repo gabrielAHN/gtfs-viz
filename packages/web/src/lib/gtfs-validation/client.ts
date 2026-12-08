@@ -5,11 +5,10 @@
 import { isLikelyDuckDBMemoryError } from "@/lib/gtfs-ingestion/memory"
 import { countNotices, type Counts, type NoticeRow, type Severity, type SummaryRow } from "./report"
 
-// The largest stop_times.txt (uncompressed) validated in the browser. DuckDB-WASM cannot spill to disk,
-// and with the app's memory limit a 155 MB file ran out of memory (in the travel speed rule), while
-// 37, 55, 78 and 110 MB files validated in Chromium. The limit leaves room below that for the app's
-// own tables, which share the memory.
-export const VALIDATION_STOP_TIMES_LIMIT_BYTES = 75 * 1000 * 1000
+// The largest stop_times.txt (uncompressed) validated in the browser. DuckDB-WASM cannot spill to
+// disk. In a database of its own with a 3500MB limit, feeds with 362 and 380 MB stop_times.txt
+// (CTA, Budapest) validated in Chromium; an 809 MB one (Paris) is for gtfs-tools.
+export const VALIDATION_STOP_TIMES_LIMIT_BYTES = 500 * 1000 * 1000
 
 // The files PRAGMA gtfs_import reads, which are the files the validator checks.
 export const VALIDATED_FILES = [
@@ -38,6 +37,9 @@ export interface ValidationConnection {
 export interface ValidationDatabase {
   connect(): Promise<ValidationConnection>
   registerFileBuffer(name: string, buffer: Uint8Array): Promise<unknown>
+  // Registers a Blob that DuckDB reads in slices when a query reads the file, so its bytes are not
+  // copied into DuckDB-WASM's memory up front (AsyncDuckDB.registerFileHandle with BROWSER_FILEREADER).
+  registerFileBlob?(name: string, blob: Blob): Promise<unknown>
   dropFile(name: string): Promise<unknown>
 }
 
@@ -52,6 +54,8 @@ export interface ValidationFeed {
   label: string
   files: ValidationFeedFile[]
   read(name: string): Promise<ArrayBuffer | Uint8Array>
+  // The file as a Blob, used instead of read() when the database can register Blobs.
+  blob?(name: string): Promise<Blob>
 }
 
 // "statements": gtfs_validate_sql, one query per statement, cancellable between them.
@@ -300,6 +304,7 @@ export async function validateGTFSFeed(
       }
     }
 
+    const useBlobs = Boolean(feed.blob && db.registerFileBlob)
     for (const [index, name] of files.entries()) {
       checkCancelled()
       onProgress?.({
@@ -309,24 +314,39 @@ export async function validateGTFSFeed(
         mode,
         file: name,
       })
-      const bytes = await feed.read(name)
+      const data = useBlobs ? await feed.blob!(name) : await feed.read(name)
       checkCancelled()
+      const sizeBytes = data instanceof Blob ? data.size : data.byteLength
       // A zip's directory can understate a file's size, so the bytes read are checked too.
-      if (name === "stop_times.txt" && bytes.byteLength > limitBytes) {
+      if (name === "stop_times.txt" && sizeBytes > limitBytes) {
         return {
           ...base,
           status: "too-large",
-          message: tooLargeMessage(name, bytes.byteLength, limitBytes, label),
+          message: tooLargeMessage(name, sizeBytes, limitBytes, label),
           fileName: name,
-          sizeBytes: bytes.byteLength,
+          sizeBytes,
           limitBytes,
         }
       }
       const path = `${prefix}/${name}`
       registered.push(path)
-      await db.registerFileBuffer(path, bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes))
+      if (data instanceof Blob) await db.registerFileBlob!(path, data)
+      else
+        await db.registerFileBuffer(path, data instanceof Uint8Array ? data : new Uint8Array(data))
     }
     checkCancelled()
+
+    // A registered file can go once its own load section has run: that section reads it whole
+    // (read_blob), and no later statement reads a file. Dropping it then frees its bytes before the
+    // rules, which need the most memory.
+    const dropRegistered = async (path: string) => {
+      const at = registered.indexOf(path)
+      if (at < 0) return
+      registered.splice(at, 1)
+      try {
+        await db.dropFile(path)
+      } catch {}
+    }
 
     let summaryRows: Record<string, unknown>[]
     if (mode === "statements") {
@@ -336,6 +356,12 @@ export async function validateGTFSFeed(
         ),
       )
       if (statements.length === 0) throw new Error("gtfs_validate_sql returned no statements")
+      const lastLoadStep = new Map<string, number>()
+      statements.forEach((statement, index) => {
+        if (statement.section === "load" && typeof statement.file === "string") {
+          lastLoadStep.set(statement.file, index)
+        }
+      })
       let last: ValidationQueryResult | null = null
       for (const [index, statement] of statements.entries()) {
         checkCancelled()
@@ -352,6 +378,9 @@ export async function validateGTFSFeed(
           total: statements.length,
         })
         last = await conn.query(String(statement.sql))
+        if (file !== null && lastLoadStep.get(file) === index) {
+          await dropRegistered(`${prefix}/${file}`)
+        }
       }
       summaryRows = last ? rowsOf(last) : []
     } else {
