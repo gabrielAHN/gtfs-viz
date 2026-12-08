@@ -188,7 +188,9 @@ export const fetchDistinctColumnValues = async (
 // replaces or deletes. The Edit tables' row_id is text and the imported tables' is an integer (the
 // trip, calendar and new-stop saves write 'edit_<id>', their deletes 'del_<id>'), so row ids
 // compare as text; an Edit row whose row_id is no imported row's (those saves) replaces the
-// imported row that has its merge id, as TripsView and CalendarView do.
+// imported row that has its merge id, as TripsView and CalendarView do. In an edited row's column
+// expressions (mappedColumns), edt is the Edit row and b the imported row it replaces (NULL for a
+// new row), so a column the Edit table does not hold keeps its imported value.
 export const EditMergeQuery = (
   columns: string[],
   mappedColumns: string[],
@@ -202,6 +204,9 @@ export const EditMergeQuery = (
       CAST(edt.row_id AS VARCHAR) AS row_id,
       ${mappedColumns.join(", ")}
     FROM ${editTable} edt
+    LEFT JOIN ${tableName} b
+      ON CAST(b.row_id AS VARCHAR) = CAST(edt.row_id AS VARCHAR)
+      OR (edt.status = 'edit' AND b.${merge_id} = edt.${merge_id})
     WHERE edt.status IN ('new', 'edit', 'new edit')
     UNION ALL
     SELECT
@@ -231,12 +236,45 @@ export const EditMergeQuery = (
   ) combined
 `
 
-// Columns whose exported value is not the Edit table's value as it is. Edit rows saved before
-// colours were saved without "#" (an open session) still have "#rrggbb"; GTFS has "rrggbb".
+// Columns whose exported value is not the Edit table's value as it is (edt: the Edit row, b: the
+// imported row it replaces, NULL for a new row).
+// - routes: Edit rows saved before colours were saved without "#" (an open session) have
+//   "#rrggbb"; GTFS has "rrggbb".
+// - stops: the Edit table holds the location type and the wheelchair status the way the app shows
+//   them (location_type_to_name and wheelchair_to_emoji of the gtfs extension); stops.txt has the
+//   numbers. A value the edit did not change keeps the imported number (an imported NULL stays
+//   NULL).
 const EXPORT_COLUMN_SQL: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   routes: {
     route_color: "NULLIF(LTRIM(TRIM(edt.route_color), '#'), '')",
     route_text_color: "NULLIF(LTRIM(TRIM(edt.route_text_color), '#'), '')",
+  },
+  stops: {
+    location_type: `CASE
+        WHEN b.row_id IS NOT NULL AND edt.location_type_name IS NOT DISTINCT FROM b.location_type_name
+          THEN b.location_type
+        ELSE CASE edt.location_type_name
+          WHEN 'Stop' THEN 0
+          WHEN 'Platform' THEN 0
+          WHEN 'Station' THEN 1
+          WHEN 'Exit/Entrance' THEN 2
+          WHEN 'Entrance/Exit' THEN 2
+          WHEN 'Pathway Node' THEN 3
+          WHEN 'Generic Node' THEN 3
+          WHEN 'Boarding Area' THEN 4
+          ELSE b.location_type
+        END
+      END`,
+    wheelchair_boarding: `CASE
+        WHEN b.row_id IS NOT NULL AND edt.wheelchair_status IS NOT DISTINCT FROM b.wheelchair_status
+          THEN b.wheelchair_boarding
+        ELSE CASE edt.wheelchair_status
+          WHEN '🔵' THEN 0
+          WHEN '🟢' THEN 1
+          WHEN '🔴' THEN 2
+          ELSE NULL
+        END
+      END`,
   },
 }
 
@@ -258,7 +296,9 @@ export const mergedExportQuery = async (
   const mapped = columns.map((col) => {
     const sql = EXPORT_COLUMN_SQL[table.name]?.[col]
     if (sql) return `${sql} AS ${col}`
-    return editColumns.includes(col) ? `COALESCE(edt.${col}, NULL) AS ${col}` : `NULL AS ${col}`
+    // A column the Edit table does not hold (stop_code, zone_id, trip_load_information, ...) was
+    // not edited: it keeps the imported row's value.
+    return editColumns.includes(col) ? `COALESCE(edt.${col}, NULL) AS ${col}` : `b.${col} AS ${col}`
   })
   return {
     columns,

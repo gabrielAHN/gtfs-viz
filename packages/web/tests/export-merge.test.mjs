@@ -56,11 +56,11 @@ test("the merge compares row ids as text (the Edit tables' are text, the importe
   )
   // every comparison of a row id is between two casts
   const comparisons = sql.split("\n").filter((line) => /row_id/.test(line) && /\s=\s/.test(line))
-  assert.equal(comparisons.length, 2)
+  assert.equal(comparisons.length, 3)
   for (const line of comparisons)
     assert.match(
       line.trim(),
-      /^(?:AND |WHERE )?CAST\(\w+\.row_id AS VARCHAR\) = CAST\(\w+\.row_id AS VARCHAR\)$/,
+      /^(?:AND |WHERE |ON )?CAST\(\w+\.row_id AS VARCHAR\) = CAST\(\w+\.row_id AS VARCHAR\)$/,
     )
   // the two halves of the union have the same (text) row id
   assert.match(sql, /CAST\(edt\.row_id AS VARCHAR\) AS row_id/)
@@ -102,4 +102,40 @@ test("the export and the recheck's sub-feed build their merge with the same func
     assert.match(text, /mergedExportQuery/, file)
     assert.doesNotMatch(text, /NOT EXISTS/, `${file} has no merge SQL of its own`)
   }
+})
+
+test("an edited row keeps the imported values of the columns the Edit table does not hold", async () => {
+  const { mergedExportQuery } = await load("src/lib/duckdb/QueryHelper.tsx")
+  const conn = fakeConn({
+    stops: STOPS,
+    EditStopTable: [...EDIT_STOPS, "location_type_name", "wheelchair_status"],
+  })
+  const { query } = await mergedExportQuery(conn, {
+    name: "stops",
+    removeList: ["row_id", "location_type_name"],
+    editTable: "EditStopTable",
+    mergeId: "stop_id",
+  })
+  // stop_code and zone_id-like columns: the imported row's (b), never NULL
+  assert.match(query, /b\.stop_code AS stop_code/)
+  assert.doesNotMatch(query, /NULL AS /)
+  // the imported row is the one with the edit's row id or, for an edit, its stop_id
+  assert.match(
+    query,
+    /LEFT JOIN stops b\s+ON CAST\(b\.row_id AS VARCHAR\) = CAST\(edt\.row_id AS VARCHAR\)/,
+  )
+  // location_type / wheelchair_boarding: the number of the Edit row's name/emoji, the imported
+  // number if the edit did not change it
+  assert.match(
+    query,
+    /edt\.location_type_name IS NOT DISTINCT FROM b\.location_type_name\s+THEN b\.location_type/,
+  )
+  assert.match(query, /WHEN 'Station' THEN 1/)
+  assert.match(query, /WHEN 'Exit\/Entrance' THEN 2/)
+  assert.match(
+    query,
+    /edt\.wheelchair_status IS NOT DISTINCT FROM b\.wheelchair_status\s+THEN b\.wheelchair_boarding/,
+  )
+  assert.match(query, /WHEN '🟢' THEN 1/)
+  assert.match(query, /WHEN '🔴' THEN 2/)
 })
