@@ -2,7 +2,7 @@ import { executeQuery, formatSqlValue } from "@/lib/duckdb/QueryHelper"
 import { createEditRouteTable } from "@/lib/extensions"
 import { withRecheck } from "@/lib/gtfs-validation/recheck"
 import { toGtfsColor } from "./gtfsColor"
-import { deleteRouteTripsWrites, routeDeleteSeeds } from "./deleteCascade"
+import { deleteRouteTripsCascade, routeDeleteSeeds } from "./deleteCascade"
 
 // A GTFS colour: the form's value, else the route's own colour (its "#rrggbb" display form), else
 // the default; always six hex digits without "#" (routes.txt would otherwise have invalid_color).
@@ -85,7 +85,7 @@ const mutationDeleteRouteFnWrites = async ({ conn, SelectRoute }: any) => {
   if (!routeId) throw new Error("Route ID is required")
   // The route's trips (and their stop_times) go with it: they would name a route that is not in
   // routes.txt. Read before the route's marker hides them.
-  await deleteRouteTripsWrites(conn, routeId)
+  await deleteRouteTripsCascade(conn, routeId)
   await deleteEditRowsForRoute(conn, routeId)
   if (SelectRoute?.status === "new" || SelectRoute?.status === "new edit") {
     return { routeId }

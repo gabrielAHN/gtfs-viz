@@ -71,9 +71,9 @@ test("a missing stop_times or calendar_dates table does not fail the save", asyn
 })
 
 test("a route's trips are deleted with it: stop_times markers, then a deleted marker per trip", async () => {
-  const { deleteRouteTripsWrites } = await load("src/lib/duckdb/DataEditing/deleteCascade.ts")
+  const { deleteRouteTripsCascade } = await load("src/lib/duckdb/DataEditing/deleteCascade.ts")
   const conn = fakeConn({ "FROM TripsView WHERE route_id": [{ trip_id: "a" }, { trip_id: "b" }] })
-  await deleteRouteTripsWrites(conn, "R1")
+  await deleteRouteTripsCascade(conn, "R1")
   const sql = conn.log.join("\n")
   assert.match(sql, /WHERE route_id = 'R1'/)
   assert.match(sql, /INSERT INTO EditStopTimesTable/)
@@ -81,7 +81,7 @@ test("a route's trips are deleted with it: stop_times markers, then a deleted ma
   assert.match(sql, /'del_' \|\| trip_id, route_id, service_id, trip_id, 'deleted' FROM TripsView/)
   // a route with no trips writes nothing
   const none = fakeConn()
-  await deleteRouteTripsWrites(none, "R2")
+  await deleteRouteTripsCascade(none, "R2")
   assert.deepEqual(
     none.log.map((q) => /Edit/.test(q)),
     [false],

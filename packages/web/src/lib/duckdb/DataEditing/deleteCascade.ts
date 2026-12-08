@@ -78,7 +78,7 @@ export const tripIdsOfRoute = async (conn: any, routeId: string): Promise<string
 }
 
 // A route's trips with their stop_times: a deleted route must not leave trips that name it.
-export const deleteRouteTripsWrites = async (conn: any, routeId: string) => {
+export const deleteRouteTripsCascade = async (conn: any, routeId: string) => {
   const tripIds = await tripIdsOfRoute(conn, routeId)
   if (tripIds.length === 0) return
   await markStopTimesDeleted(conn, tripIds)

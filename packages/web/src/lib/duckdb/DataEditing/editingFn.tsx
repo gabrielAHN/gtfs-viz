@@ -7,7 +7,7 @@ import {
   refreshMaterializedTable,
 } from "@/lib/duckdb/DataEditing/insertData"
 import { formatSqlValue } from "@/lib/duckdb/QueryHelper"
-import { deletePathwaysOfStopsWrites } from "@/lib/duckdb/DataEditing/editPathways"
+import { deletePathwaysOfStopsCascade } from "@/lib/duckdb/DataEditing/editPathways"
 import { stopDeleteSeeds } from "@/lib/duckdb/DataEditing/deleteCascade"
 import { logger } from "@/lib/logger"
 import {
@@ -630,7 +630,7 @@ const mutationDeleteStationFnWrites = async ({ conn, SelectStation }) => {
   }
 
   // Their pathways go with them (a pathway to a deleted stop is a foreign_key_violation).
-  await deletePathwaysOfStopsWrites(conn, [
+  await deletePathwaysOfStopsCascade(conn, [
     SelectStation.stop_id,
     ...platforms
       .filter((platform: any) => platform.stop_lat && platform.stop_lon)
@@ -657,7 +657,7 @@ const deleteStopWrites = async ({ conn, SelectStop }) => {
   }
   await deleteStopRows({ conn, SelectStop, stopStatus, stopFormData })
   // Its pathways go with it (a pathway to a deleted stop is a foreign_key_violation).
-  await deletePathwaysOfStopsWrites(conn, [SelectStop.stop_id])
+  await deletePathwaysOfStopsCascade(conn, [SelectStop.stop_id])
 }
 
 const deleteStopRows = async ({ conn, SelectStop, stopStatus, stopFormData }: any) => {

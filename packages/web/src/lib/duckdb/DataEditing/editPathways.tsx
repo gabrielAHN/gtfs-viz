@@ -291,7 +291,7 @@ const deletePathwayWrites = async (props: { conn: any; SelectPathway: any }) => 
  * pathway to a stop that is not in stops.txt is a foreign_key_violation). Each pathway goes the way
  * deletePathway does it: new ones are removed, imported ones get a 'deleted' Edit row.
  */
-export const deletePathwaysOfStopsWrites = async (conn: any, stopIds: string[]) => {
+export const deletePathwaysOfStopsCascade = async (conn: any, stopIds: string[]) => {
   const ids = [...new Set(stopIds.map((id) => String(id ?? "").trim()).filter(Boolean))]
   if (ids.length === 0) return
   const list = sqlList(ids)
