@@ -477,8 +477,8 @@ export default function FileImporter() {
         }
         if (result.kind === "invalid") {
           failZipCheck(result.message)
-          setValidationAnnouncement(validationStatusText(result.stored.outcome))
-          openReportOnce()
+          // The report opens by itself, with why the feed was not imported.
+          reportImportFailure(FILE_VALIDATION_ERROR_TITLE, result.message)
           return
         }
         setValidationAnnouncement(

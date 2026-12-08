@@ -3,7 +3,7 @@
 // which belong to that connection) and its own registered files under a private prefix, and both are
 // removed when it ends, also on error and on cancel. UI-free, so tests drive it with a fake database.
 import { isLikelyDuckDBMemoryError } from "@/lib/gtfs-ingestion/memory"
-import { ROW_KEY_COLUMNS, noticeSubjects } from "./entities"
+import { ROW_KEY_COLUMNS, noticeFields, noticeSubjects } from "./entities"
 import { countNotices, type Counts, type NoticeRow, type Severity, type SummaryRow } from "./report"
 
 // The largest stop_times.txt (uncompressed) validated in the browser. DuckDB-WASM cannot spill to
@@ -255,80 +255,202 @@ const needsRowKey = (notice: NoticeRow): notice is NoticeRow & { filename: strin
   notice.filename in ROW_KEY_COLUMNS &&
   noticeSubjects(notice).length === 0
 
-// Sets `rowKey` on row-level notices from the validator's TEMP tables gtfs_v_<table> (which hold each
-// loaded file's rows with a csv_row_number column), on the validation connection. Keys are set only
-// when every query succeeded; any error (a table or column another extension version lacks, a
-// cancel, ...) leaves the notices as they were and is logged.
+// Phase 1 of the row keys: the validator's TEMP tables gtfs_v_<table> hold each loaded file's rows
+// with a csv_row_number column, but not the rows it dropped for an error in the core parse
+// (invalid_url, invalid_integer, ...). Returns the keys found; throws on any query error.
+async function rowKeysFromTables(
+  conn: ValidationConnection,
+  byFile: Map<string, NoticeRow[]>,
+  signal?: AbortSignal,
+): Promise<Array<[NoticeRow, Record<string, string>]>> {
+  const tables = [...byFile.keys()].map(rowTableName)
+  const present = new Map<string, Set<string>>()
+  for (const row of rowsOf(
+    await conn.query(
+      `SELECT table_name, column_name FROM duckdb_columns() WHERE table_name IN (${tables.map(sqlText).join(", ")})`,
+    ),
+  )) {
+    const table = String(row.table_name)
+    const set = present.get(table) ?? new Set<string>()
+    set.add(String(row.column_name))
+    present.set(table, set)
+  }
+
+  const found: Array<[NoticeRow, Record<string, string>]> = []
+  for (const [filename, list] of byFile) {
+    const table = rowTableName(filename)
+    const columns = present.get(table)
+    if (!columns || !columns.has("csv_row_number")) continue
+    const keyColumns = ROW_KEY_COLUMNS[filename].filter((column) => columns.has(column))
+    if (keyColumns.length === 0) continue
+    const numbers = [...new Set(list.map((notice) => notice.csvRowNumber as number))].sort(
+      (a, b) => a - b,
+    )
+    const keys = new Map<number, Record<string, string>>()
+    for (let at = 0; at < numbers.length; at += ROW_KEY_CHUNK_SIZE) {
+      if (signal?.aborted) throw new CancelledError()
+      const chunk = numbers.slice(at, at + ROW_KEY_CHUNK_SIZE)
+      const rows = rowsOf(
+        await conn.query(
+          `SELECT csv_row_number, ${keyColumns.map((column) => `${quoteIdent(column)}::VARCHAR AS ${quoteIdent(column)}`).join(", ")} FROM ${table} WHERE csv_row_number IN (${chunk.join(", ")})`,
+        ),
+      )
+      for (const row of rows) {
+        const key: Record<string, string> = {}
+        for (const column of keyColumns) {
+          const value = idValue(row[column])
+          if (value !== null) key[column] = value
+        }
+        keys.set(Number(row.csv_row_number), key)
+      }
+    }
+    for (const notice of list) {
+      const key = keys.get(notice.csvRowNumber as number)
+      if (key && Object.keys(key).length > 0) found.push([notice, key])
+    }
+  }
+  return found
+}
+
+// An empty value in the raw file; a short row's missing values stay null.
+const RAW_NULL = "__gtfs_viz_null__"
+const rawText = (value: unknown): string | null =>
+  value === null || value === undefined ? null : String(value)
+
+// Whether the raw row agrees with the notice, so that it is the row the notice is about. A notice
+// that names a field and its value needs that value in that column; missing_required_field needs
+// the column empty; invalid_row_length needs the row's field count. Anything else cannot be told.
+export const rawRowAgrees = (notice: NoticeRow, row: Record<string, unknown>): boolean => {
+  const fields = noticeFields(notice)
+  const name = typeof fields.fieldName === "string" ? fields.fieldName : null
+  if (notice.code === "invalid_row_length") {
+    const length = Number(fields.rowLength)
+    if (!Number.isInteger(length)) return false
+    // Only a row shorter than the header can be counted: its missing values are null.
+    const values = Object.values(row)
+    let count = values.length
+    while (count > 0 && values[count - 1] === null) count--
+    return count < values.length && count === length
+  }
+  if (name === null || !(name in row)) return false
+  const value = rawText(row[name])
+  if (value === null) return false
+  if (notice.code === "missing_required_field") return value === ""
+  if (!("fieldValue" in fields) || fields.fieldValue === null || fields.fieldValue === undefined) {
+    return false
+  }
+  return value === String(fields.fieldValue)
+}
+
+// Phase 2: the rows phase 1 could not find are read from the feed's raw file with read_csv (the
+// header is row 1, so csv_row_number N is the (N-1)th data row). A row is taken only when it agrees
+// with its notice (rawRowAgrees); numbering that drifts (a multi-line value counted differently)
+// therefore gives no key, never a wrong one.
+async function rowKeysFromRawFile(
+  conn: ValidationConnection,
+  path: string,
+  filename: string,
+  list: NoticeRow[],
+  signal?: AbortSignal,
+): Promise<Array<[NoticeRow, Record<string, string>]>> {
+  const numbers = [...new Set(list.map((notice) => notice.csvRowNumber as number))].sort(
+    (a, b) => a - b,
+  )
+  const rows = new Map<number, Record<string, unknown>>()
+  for (let at = 0; at < numbers.length; at += ROW_KEY_CHUNK_SIZE) {
+    if (signal?.aborted) throw new CancelledError()
+    const wanted = numbers.slice(at, at + ROW_KEY_CHUNK_SIZE).map((number) => number - 1)
+    const result = rowsOf(
+      await conn.query(
+        `SELECT n::VARCHAR AS n, to_json(t)::VARCHAR AS row FROM (SELECT row_number() OVER () AS n, * FROM read_csv(${sqlText(path)}, header = true, all_varchar = true, delim = ',', quote = '"', escape = '"', null_padding = true, strict_mode = false, parallel = false, nullstr = '${RAW_NULL}')) t WHERE n IN (${wanted.join(", ")})`,
+      ),
+    )
+    for (const row of result) {
+      const record = JSON.parse(String(row.row)) as Record<string, unknown>
+      delete record.n
+      rows.set(Number(row.n) + 1, record)
+    }
+  }
+  const found: Array<[NoticeRow, Record<string, string>]> = []
+  for (const notice of list) {
+    const row = rows.get(notice.csvRowNumber as number)
+    if (!row || !rawRowAgrees(notice, row)) continue
+    const key: Record<string, string> = {}
+    for (const column of ROW_KEY_COLUMNS[filename]) {
+      const value = idValue(row[column])
+      if (value !== null) key[column] = value
+    }
+    if (Object.keys(key).length > 0) found.push([notice, key])
+  }
+  return found
+}
+
+// Sets `rowKey` on row-level notices, on the validation connection (before it closes): from the
+// validator's TEMP tables first, then, for the notices still without one, from the feed's raw rows
+// (`rawPath` registers a file for read_csv and returns its path, or null). Phase 1 sets keys only
+// when all its queries succeed; phase 2 works per file. Any error leaves those notices without a
+// key, is reported through `warn`, and never changes the outcome.
 export async function resolveRowKeys(
   conn: ValidationConnection,
   notices: NoticeRow[],
-  options: Pick<ValidationOptions, "signal" | "onProgress" | "warn"> = {},
+  options: Pick<ValidationOptions, "signal" | "onProgress" | "warn"> & {
+    rawPath?: (filename: string) => Promise<string | null>
+  } = {},
   mode?: ValidationMode,
 ): Promise<void> {
   const wanted = notices.filter(needsRowKey)
   if (wanted.length === 0) return
-  try {
-    options.onProgress?.({
-      stage: "notices",
-      percent: 97,
-      message: `Reading the rows of ${wanted.length.toLocaleString("en-US")} notices`,
-      mode,
-    })
+  const warn = (error: unknown) =>
+    options.warn?.("Could not read the rows of the validation notices:", errorText(error))
+  options.onProgress?.({
+    stage: "notices",
+    percent: 97,
+    message: `Reading the rows of ${wanted.length.toLocaleString("en-US")} notices`,
+    mode,
+  })
+  const group = (list: NoticeRow[]) => {
     const byFile = new Map<string, NoticeRow[]>()
-    for (const notice of wanted) {
-      const list = byFile.get(notice.filename!)
-      if (list) list.push(notice)
+    for (const notice of list) {
+      const entry = byFile.get(notice.filename!)
+      if (entry) entry.push(notice)
       else byFile.set(notice.filename!, [notice])
     }
-    const tables = [...byFile.keys()].map(rowTableName)
-    const present = new Map<string, Set<string>>()
-    for (const row of rowsOf(
-      await conn.query(
-        `SELECT table_name, column_name FROM duckdb_columns() WHERE table_name IN (${tables.map(sqlText).join(", ")})`,
-      ),
-    )) {
-      const table = String(row.table_name)
-      const set = present.get(table) ?? new Set<string>()
-      set.add(String(row.column_name))
-      present.set(table, set)
+    return byFile
+  }
+  try {
+    for (const [notice, key] of await rowKeysFromTables(conn, group(wanted), options.signal)) {
+      notice.rowKey = key
     }
-
-    const found: Array<[NoticeRow, Record<string, string>]> = []
-    for (const [filename, list] of byFile) {
-      const table = rowTableName(filename)
-      const columns = present.get(table)
-      if (!columns || !columns.has("csv_row_number")) continue
-      const keyColumns = ROW_KEY_COLUMNS[filename].filter((column) => columns.has(column))
-      if (keyColumns.length === 0) continue
-      const numbers = [...new Set(list.map((notice) => notice.csvRowNumber as number))].sort(
-        (a, b) => a - b,
-      )
-      const keys = new Map<number, Record<string, string>>()
-      for (let at = 0; at < numbers.length; at += ROW_KEY_CHUNK_SIZE) {
-        if (options.signal?.aborted) throw new CancelledError()
-        const chunk = numbers.slice(at, at + ROW_KEY_CHUNK_SIZE)
-        const rows = rowsOf(
-          await conn.query(
-            `SELECT csv_row_number, ${keyColumns.map((column) => `${quoteIdent(column)}::VARCHAR AS ${quoteIdent(column)}`).join(", ")} FROM ${table} WHERE csv_row_number IN (${chunk.join(", ")})`,
-          ),
-        )
-        for (const row of rows) {
-          const key: Record<string, string> = {}
-          for (const column of keyColumns) {
-            const value = idValue(row[column])
-            if (value !== null) key[column] = value
-          }
-          keys.set(Number(row.csv_row_number), key)
-        }
-      }
-      for (const notice of list) {
-        const key = keys.get(notice.csvRowNumber as number)
-        if (key && Object.keys(key).length > 0) found.push([notice, key])
-      }
-    }
-    for (const [notice, key] of found) notice.rowKey = key
   } catch (error) {
-    options.warn?.("Could not read the rows of the validation notices:", errorText(error))
+    if (error instanceof CancelledError) throw error
+    warn(error)
+  }
+  if (!options.rawPath) return
+  const open = group(wanted.filter((notice) => !notice.rowKey))
+  for (const [filename, list] of open) {
+    if (options.signal?.aborted) throw new CancelledError()
+    try {
+      const path = await options.rawPath(filename)
+      if (!path) continue
+      options.onProgress?.({
+        stage: "notices",
+        percent: 97,
+        message: `Reading the rows of ${filename}`,
+        mode,
+      })
+      for (const [notice, key] of await rowKeysFromRawFile(
+        conn,
+        path,
+        filename,
+        list,
+        options.signal,
+      )) {
+        notice.rowKey = key
+      }
+    } catch (error) {
+      if (error instanceof CancelledError) throw error
+      warn(error)
+    }
   }
 }
 
@@ -510,7 +632,29 @@ export async function validateGTFSFeed(
       checkCancelled()
       // The validator's row tables live on this connection until it closes (finally below).
       if (options.resolveRowKeys) {
-        await resolveRowKeys(conn, notices, { signal, onProgress, warn: options.warn }, mode)
+        // A feed file registered again for read_csv (the load sections dropped them to free
+        // memory); it is dropped with the others when the run ends.
+        const rawPath = async (filename: string) => {
+          if (!files.includes(filename)) return null
+          const path = `${prefix}/${filename}`
+          if (!registered.includes(path)) {
+            const data = useBlobs ? await feed.blob!(filename) : await feed.read(filename)
+            registered.push(path)
+            if (data instanceof Blob) await db.registerFileBlob!(path, data)
+            else
+              await db.registerFileBuffer(
+                path,
+                data instanceof Uint8Array ? data : new Uint8Array(data),
+              )
+          }
+          return path
+        }
+        await resolveRowKeys(
+          conn,
+          notices,
+          { signal, onProgress, warn: options.warn, rawPath },
+          mode,
+        )
         checkCancelled()
       }
     }

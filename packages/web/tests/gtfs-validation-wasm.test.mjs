@@ -454,6 +454,17 @@ test(
             n.filename === entry.filename &&
             n.csvRowNumber === entry.csvRowNumber,
         )
+        // "optional": numbering that may drift (a multi-line value); no key is fine, a wrong key is not.
+        if (entry.absent) {
+          // Numbering that drifts (physical lines after a multi-line value): no key, never a wrong one.
+          assert.equal(
+            hit,
+            undefined,
+            `no row key for ${entry.code} ${entry.filename}:${entry.csvRowNumber}`,
+          )
+          continue
+        }
+        if (!hit && entry.optional) continue
         assert.ok(
           hit,
           `a row-keyed ${entry.code} notice at ${entry.filename}:${entry.csvRowNumber}`,
@@ -467,15 +478,15 @@ test(
     }
 
     // Registered under the run's own directory, and every one of them dropped.
-    assert.equal(out.registeredNames.length, files.length)
+    // (A file is registered again after the rules when notices need its raw rows.)
+    assert.ok(out.registeredNames.length >= files.length)
     const dir = out.registeredNames[0].split("/")[0]
     assert.match(dir, /^gtfs-validate-[a-z0-9]+-\d+$/)
-    assert.deepEqual(
-      out.registeredNames,
-      files.map((name) => `${dir}/${name}`),
-    )
-    assert.deepEqual(out.dropped, out.registeredNames)
-    assert.deepEqual(out.during, [...out.registeredNames].sort(), "the files were registered")
+    const initial = files.map((name) => `${dir}/${name}`)
+    assert.deepEqual(out.registeredNames.slice(0, files.length), initial)
+    for (const again of out.registeredNames.slice(files.length)) assert.ok(initial.includes(again))
+    assert.deepEqual([...out.dropped].sort(), [...out.registeredNames].sort())
+    assert.deepEqual(out.during, [...initial].sort(), "the files were registered")
     assert.deepEqual(out.afterInDir, [], "no registered file is left")
     assert.deepEqual(out.after, out.before, "the importer's file is kept")
     assert.equal(out.importerFile, "stop_id\nimporter\n")
