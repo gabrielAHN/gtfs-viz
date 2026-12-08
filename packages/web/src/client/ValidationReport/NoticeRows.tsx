@@ -127,7 +127,7 @@ function NoticeTable({ id, code, visible, total, onShowMore, lookup }: NoticeTab
                           params={target.params as never}
                           search={target.search as never}
                           aria-label={`Open ${subjectLabel(subject)}`}
-                          className="font-medium text-primary underline-offset-4 hover:underline"
+                          className="font-medium text-foreground underline decoration-primary decoration-2 underline-offset-4 hover:decoration-foreground"
                         >
                           Open
                         </Link>

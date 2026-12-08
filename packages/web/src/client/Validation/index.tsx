@@ -102,7 +102,7 @@ function Validation({ code, subject }: ValidationProps) {
               <Link
                 to="/validation"
                 search={code ? { code } : {}}
-                className="font-medium text-primary underline-offset-4 hover:underline"
+                className="font-medium text-foreground underline decoration-primary decoration-2 underline-offset-4 hover:decoration-foreground"
               >
                 Show all
               </Link>
