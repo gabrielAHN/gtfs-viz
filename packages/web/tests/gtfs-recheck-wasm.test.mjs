@@ -98,10 +98,11 @@ import { getRecheckState } from "@/lib/gtfs-validation/recheckState"
 import {
   mutationAddStationFn,
   mutationEditStationFn,
+  mutationDeleteStationFn,
   deleteStop,
   revertEditRows,
 } from "@/lib/duckdb/DataEditing/editingFn"
-import { mutationEditRouteFn } from "@/lib/duckdb/DataEditing/editRoutes"
+import { mutationEditRouteFn, mutationDeleteRouteFn } from "@/lib/duckdb/DataEditing/editRoutes"
 import { insertPathway, deletePathway } from "@/lib/duckdb/DataEditing/editPathways"
 import {
   fetchTripRerouteRoutes,
@@ -110,6 +111,7 @@ import {
   saveTripReroute,
 } from "@/lib/duckdb/DataEditing/rerouteTrip"
 import {
+  deleteServiceCascade,
   deleteTripCascade,
   fetchServiceTripStopTimesData,
   saveCalendarEdit,
@@ -119,7 +121,8 @@ import {
 window.__app = {
   JSZip, setupGTFSData, importGTFSFromZip, buildFeed, exportSources, memoryFeedRunner,
   configureRecheckRunner, getLastRecheckStats, rechecksIdle, getValidationStatus, setValidationStatus, getRecheckState,
-  mutationAddStationFn, mutationEditStationFn, deleteStop, revertEditRows, mutationEditRouteFn,
+  mutationAddStationFn, mutationEditStationFn, mutationDeleteStationFn, deleteStop, revertEditRows,
+  mutationEditRouteFn, mutationDeleteRouteFn, deleteServiceCascade,
   insertPathway, deletePathway, fetchTripRerouteRoutes, fetchTripRerouteBoundaryPairs,
   fetchTripReroutePreview, saveTripReroute, deleteTripCascade, fetchServiceTripStopTimesData,
   saveCalendarEdit, saveStopTimesEdits, saveTripEdit,
@@ -489,6 +492,81 @@ async function pageRun({ files, date, plan, compare, label }) {
         await step("revert the moved stop (Export page)", "revertEditRows", () =>
           app.revertEditRows(conn, [{ table: "EditStopTable", field: "stop_id", value: "A10-1" }]),
         )
+        // The deletion cascades (a deleted route, service, stop or station takes its trips,
+        // stop_times, calendar_dates and pathways with it). BART has no pathways: they are added
+        // first, as the "add a pathway" scenario does.
+        const smallest = async (sql) => (await rows(conn, sql))[0]
+        const delRoute = await smallest(
+          `SELECT route_id, count(*) AS n FROM ${await trips()} t
+           WHERE route_id NOT IN ('1', '3', '4', '5', '7') GROUP BY route_id ORDER BY n, route_id LIMIT 1`,
+        )
+        note(`route to delete: ${delRoute.route_id} (${delRoute.n} trips)`)
+        await step(
+          `delete a route (${delRoute.n} trips and their stop_times go too)`,
+          "mutationDeleteRouteFn",
+          async () =>
+            app.mutationDeleteRouteFn({ conn, SelectRoute: await route(delRoute.route_id) }),
+        )
+        const delService = await smallest(
+          `SELECT service_id, count(*) AS n FROM ${await trips()} t
+           WHERE service_id IN (SELECT service_id FROM calendar_dates) GROUP BY service_id ORDER BY n, service_id LIMIT 1`,
+        )
+        const [svcTrip] = delService
+          ? await rows(
+              conn,
+              `SELECT route_id FROM ${await trips()} t WHERE service_id = '${esc(delService.service_id)}' LIMIT 1`,
+            )
+          : []
+        if (delService && svcTrip) {
+          note(`service to delete: ${delService.service_id} (${delService.n} trips)`)
+          await step(
+            `delete a service (${delService.n} trips, their stop_times and calendar_dates go too)`,
+            "deleteServiceCascade",
+            () => app.deleteServiceCascade(conn, delService.service_id, svcTrip.route_id),
+          )
+        }
+        const otherKid = await smallest(
+          `SELECT parent_station, min(stop_id) AS kid FROM StopsView
+           WHERE parent_station IS NOT NULL AND parent_station NOT IN ('19TH', 'FTVL', '12TH')
+             AND stop_id NOT IN ('A10-1', 'A20-1', 'A20-2', 'A30-1', 'A30-2', 'A40-1', 'A50-1')
+           GROUP BY parent_station ORDER BY parent_station LIMIT 1`,
+        )
+        const kids = (
+          await rows(
+            conn,
+            "SELECT stop_id FROM StopsView WHERE parent_station = '19TH' ORDER BY stop_id",
+          )
+        ).map((r) => r.stop_id)
+        note(
+          `pathway stops: ${otherKid.kid} (station ${otherKid.parent_station}); 19TH parts ${kids.join(" ")}`,
+        )
+        await step(
+          "add pathways for the stop and station deletions",
+          "insertPathway ×3",
+          async () => {
+            for (const [id, from, to] of [
+              ["B2-PW-STOP", otherKid.parent_station, otherKid.kid],
+              ["B2-PW-IN", "19TH", kids[0]],
+              ["B2-PW-OUT", kids[0], otherKid.parent_station],
+            ])
+              await app.insertPathway({
+                conn,
+                pathway_id: id,
+                from_stop_id: from,
+                to_stop_id: to,
+                pathway_mode: 1,
+                is_bidirectional: 1,
+              })
+          },
+        )
+        await step("delete a stop that has a pathway", "deleteStop", async () =>
+          app.deleteStop({ conn, SelectStop: await stopRow(otherKid.kid) }),
+        )
+        await step(
+          `delete a station with its ${kids.length} parts and their pathways (one pathway leads to another station)`,
+          "mutationDeleteStationFn",
+          async () => app.mutationDeleteStationFn({ conn, SelectStation: await stopRow("19TH") }),
+        )
         const callsBefore = runnerCalls
         await step(
           "three saves at once (queued scopes join one recheck)",
@@ -830,6 +908,7 @@ test(
           name: s.name,
           equal: s.equal,
           error: s.error?.split("\n")[0] ?? null,
+          fallback: s.recheck?.fallback,
           rechecked: s.recheckedNotices,
           full: s.fullNotices,
           missing: s.missingCount,
@@ -867,6 +946,6 @@ test(
         )
       }
     }
-    if (plan === "bart") assert.ok(scenarios.length >= 12)
+    if (plan === "bart") assert.ok(scenarios.length >= 17)
   },
 )
