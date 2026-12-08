@@ -11,10 +11,17 @@ import test from "node:test"
 import { fileURLToPath } from "node:url"
 
 const src = fileURLToPath(new URL("../src", import.meta.url))
-const PRIMITIVES = ["insertTableRow", "editTableRow", "editNewTableRow", "deleteEditRow"]
+const PRIMITIVES = [
+  "insertTableRow",
+  "editTableRow",
+  "editNewTableRow",
+  "deleteEditRow",
+  "truncateTable",
+]
 // The primitives themselves, and the recheck (which reads Edit tables only).
 const EXEMPT = new Set(["lib/duckdb/DataEditing/insertData.tsx", "lib/gtfs-validation/recheck.ts"])
-const SQL_WRITE = /\b(INSERT\s+INTO|DELETE\s+FROM|UPDATE)\s+["'`]?\$?\{?\s*Edit[A-Za-z]*Table/i
+const SQL_WRITE =
+  /\b(INSERT\s+INTO|DELETE\s+FROM|UPDATE|TRUNCATE(\s+TABLE)?)\s+["'`]?\$?\{?\s*Edit[A-Za-z]*Table/i
 const PRIMITIVE_CALL = new RegExp(`\\b(${PRIMITIVES.join("|")})\\s*\\(`)
 
 const walk = async (dir) => {
@@ -174,4 +181,27 @@ test("the known save paths go through the recheck", () => {
   assert.match(reroute, /\bsaveStopTimesEdits\s*\(/)
   const category = files.find((f) => f.rel === "client/Export/CategoryView.tsx").text
   assert.match(category, /\brevertEditRows\s*\(/)
+})
+
+// Writes that are not edits: they create the Edit tables (CREATE ... IF NOT EXISTS in the gtfs
+// extension's edit-table setup) or refresh the extension's views, and change no row.
+const SETUP =
+  /\b(createEdit[A-Za-z]*Table|installEnumsAndEditTables)\s*\(|\b(CREATE|DROP|ALTER|COPY)\b[^;`]{0,80}\bEdit[A-Za-z]*Table|PRAGMA gtfs_refresh/g
+const ALLOWED_SETUP = {
+  "client/Export/components/PathwaysTable.tsx": "creates the Edit tables before reading them",
+  "lib/duckdb/DataEditing/editRoutes.tsx":
+    "creates EditRouteTable before a route save (inside the wrapped save)",
+  "lib/duckdb/DataEditing/refreshPathwayFlow.ts": "creates the Edit tables before reading pathways",
+  "lib/duckdb/DataFetching/pathways/fetchStationPathways.tsx":
+    "creates the Edit tables before reading pathways",
+  "lib/extensions.ts": "defines the setup (installEnumsAndEditTables, PRAGMA gtfs_refresh)",
+}
+
+test("Edit-table setup that is not an edit is allowlisted with a reason", () => {
+  const found = files
+    .filter(({ rel, text }) => !EXEMPT.has(rel) && new RegExp(SETUP.source).test(text))
+    .map(({ rel }) => rel)
+    .sort()
+  assert.deepEqual(found, Object.keys(ALLOWED_SETUP).sort())
+  for (const reason of Object.values(ALLOWED_SETUP)) assert.ok(reason.length > 10)
 })
