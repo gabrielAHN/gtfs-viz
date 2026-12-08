@@ -3,13 +3,24 @@
 // are validated when they are imported (browser app) and saves recheck the edited parts, so this
 // page only shows what is stored.
 import { Link } from "@tanstack/react-router"
+import { Button } from "@/components/ui/button"
 import { useDuckDB } from "@/context/duckdb.client"
 import { parseEntityKey, subjectLabel } from "@/lib/gtfs-validation/entities"
+import { revalidateAll } from "@/lib/gtfs-validation/recheck"
+import { useRecheckState } from "@/lib/gtfs-validation/recheckState"
 import { useValidationStatus } from "@/lib/gtfs-validation/status"
 import ValidationReportView from "@/client/ValidationReport/ValidationReportView"
 
 export const NO_REPORT_TEXT =
   "No validation report for this dataset. GTFS Viz validates a feed when you import it in the browser."
+
+export const OUTDATED_TEXT = "This report may be out of date."
+
+// An error message as a sentence (it may not end with a full stop).
+const sentence = (text: string) => {
+  const trimmed = text.trim()
+  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`
+}
 
 type ValidationProps = {
   // The page's search parameters, already checked (links.ts validationSearch).
@@ -25,6 +36,7 @@ const countText = (count: number) =>
 function Validation({ code, subject }: ValidationProps) {
   const duckDB = useDuckDB()
   const validation = useValidationStatus()
+  const { running } = useRecheckState()
   const isCliLaunch = duckDB?.isCliLaunch ?? false
   const outcome = validation?.outcome
   const complete = outcome?.status === "complete" && !validation?.skipped
@@ -60,6 +72,26 @@ function Validation({ code, subject }: ValidationProps) {
               <span className="font-medium text-foreground">{validation.label}</span>, for service
               on {outcome.date}.{edited > 0 && <> {countText(edited)}</>}
             </p>
+          )}
+          {complete && validation.outdated && (
+            <div
+              role="status"
+              data-testid="validation-outdated"
+              className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-yellow-400 bg-yellow-50 px-3 py-2 text-sm dark:bg-yellow-900/20"
+            >
+              <p className="min-w-0 flex-1 break-words text-yellow-900 dark:text-yellow-100">
+                {OUTDATED_TEXT} {sentence(validation.outdated.reason)} Validate the edited feed
+                again to bring it up to date.
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={running > 0 || !duckDB?.conn}
+                onClick={() => void revalidateAll(duckDB?.conn)}
+              >
+                {running > 0 ? "Checking…" : "Validate again"}
+              </Button>
+            </div>
           )}
           {complete && about && (
             <p className="flex flex-wrap items-center gap-x-3 text-sm" data-testid="subject-filter">

@@ -237,7 +237,7 @@ export const parts: Part[] = [
               },
               {
                 type: "text",
-                text: "Saving an edit rechecks the parts of the feed the edit can change, such as a moved stop's neighbours and the trips that serve it, and updates the report; the save shows **Checking…** meanwhile. Notices found this way are marked **Edited** and have no row number, because their rows are your edited data, not the imported file. A recheck that cannot run never blocks the save.",
+                text: "Saving an edit rechecks the parts of the feed the edit can change, such as a moved stop's neighbours and the trips that serve it, and updates the report; the save shows **Checking…** meanwhile. Notices found this way are marked **Edited** and have no row number, because their rows are your edited data, not the imported file. A recheck that cannot run never blocks the save. The report then says it may be out of date, and **Validate again** on the Validation page validates the whole edited feed.",
               },
               {
                 type: "text",
