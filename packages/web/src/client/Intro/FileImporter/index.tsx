@@ -51,6 +51,7 @@ import {
   useValidationStatus,
 } from "@/lib/gtfs-validation/status"
 import { validateInBrowser } from "@/lib/gtfs-validation/browser"
+import { stopRechecks } from "@/lib/gtfs-validation/recheck"
 import { localDate } from "@/lib/gtfs-validation/client"
 import { validationStatusText } from "@/client/ValidationReport/ValidationReportView"
 
@@ -175,6 +176,8 @@ export default function FileImporter() {
     if (!duckDB.resetDb) return
     wipeOnLandingRef.current = true
     setValidationStatus(null)
+    // Stops a running recheck at once (not waited for: an import may start before it ends).
+    void stopRechecks()
     setReportOpen(false)
     clearGTFSAvailabilityStorage()
     queryClient.clear()
@@ -353,6 +356,9 @@ export default function FileImporter() {
     wipeOnLandingRef.current = true
     setValidationStatus(null)
     reportDialog.newImport()
+    // A recheck or Validate again of the feed this replaces: its validation database must not stay
+    // open beside this import's, nor read the database the reset below empties.
+    await stopRechecks()
 
     if (abortController) {
       abortController.abort()

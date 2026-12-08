@@ -811,24 +811,35 @@ const mergeScopes = (items: readonly PendingRecheck[]): Scope => {
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-// The whole edited feed, validated (an edit changed whether a file parses, or Validate again).
+// The whole edited feed, validated (an edit changed whether a file parses, or Validate again). Its
+// row keys are read from the validator's rows, as at import: parsing the whole feed's files again
+// in JS (withRowKeys) would hold all of them in memory at once.
 const validateWholeFeed = async (
   conn: any,
   start: StoredValidation,
   sources: Record<string, ExportSource>,
   stats: RecheckStats,
+  signal: AbortSignal,
 ): Promise<StoredValidation> => {
   stats.fallback = true
   const all = await buildFeed(conn, null, sources)
   for (const file of all) stats.files[file.name] = file.rows
-  const whole = await (await getRunner())(start.label, all, start.outcome.date)
+  const whole = await (
+    await getRunner()
+  )(start.label, all, start.outcome.date, {
+    signal,
+    resolveRowKeys: true,
+  })
   if (whole.status !== "complete" || !whole.notices) {
     throw new Error(
       whole.status === "complete" ? "The validation returned no notices" : whole.message,
     )
   }
-  return replaceAllNotices(start, withRowKeys(whole.notices, all))
+  return replaceAllNotices(start, whole.notices)
 }
+
+// The running batch's stop (stopRechecks).
+let current: AbortController | null = null
 
 const runBatch = async (items: Queued[]) => {
   const start = getValidationStatus()
@@ -858,6 +869,8 @@ const runBatch = async (items: Queued[]) => {
     error: null,
   }
   const full = live.some((item) => item.pending.full)
+  const controller = new AbortController()
+  current = controller
   try {
     const conn = live[live.length - 1].pending.conn
     const scope = mergeScopes(live.map((item) => item.pending))
@@ -866,7 +879,7 @@ const runBatch = async (items: Queued[]) => {
     let next: StoredValidation
     if (full) {
       // Validate again: the saves batched with it are covered by the whole feed's validation.
-      next = await validateWholeFeed(conn, start, sources, stats)
+      next = await validateWholeFeed(conn, start, sources, stats, controller.signal)
       stats.ms = {
         snapshot: t1 - t0,
         expand: 0,
@@ -884,7 +897,7 @@ const runBatch = async (items: Queued[]) => {
       for (const file of files) stats.files[file.name] = file.rows
       const outcome: ValidationOutcome = await (
         await getRunner()
-      )(start.label, files, start.outcome.date)
+      )(start.label, files, start.outcome.date, { signal: controller.signal })
       const t4 = performance.now()
       stats.ms = { snapshot: t1 - t0, expand: t2 - t1, build: t3 - t2, validate: t4 - t3, total: 0 }
       if (outcome.status !== "complete" || !outcome.notices) {
@@ -901,7 +914,7 @@ const runBatch = async (items: Queued[]) => {
       } else {
         // Whether a file parses changed (or differs between the sub-feed and the feed): the rules
         // that read it turn off or on for the whole feed, so validate all of it.
-        next = await validateWholeFeed(conn, start, sources, stats)
+        next = await validateWholeFeed(conn, start, sources, stats, controller.signal)
         stats.ms.validate = performance.now() - t3
       }
     }
@@ -915,21 +928,34 @@ const runBatch = async (items: Queued[]) => {
     stats.merged = true
   } catch (failure) {
     error = errorText(failure)
-    logger.warn("Recheck after save failed; the stored validation is marked out of date:", failure)
+    const stopped = controller.signal.aborted
+    if (!stopped) {
+      logger.warn(
+        "Recheck after save failed; the stored validation is marked out of date:",
+        failure,
+      )
+    }
     if (getValidationStatus() === start) {
       markOutdated(
         start,
-        full
-          ? `Validating the edited feed failed: ${error}`
-          : `Rechecking an edit failed: ${error}`,
+        stopped
+          ? full
+            ? "Validating the edited feed was stopped."
+            : "Rechecking an edit was stopped."
+          : full
+            ? `Validating the edited feed failed: ${error}`
+            : `Rechecking an edit failed: ${error}`,
       )
     }
   } finally {
+    if (current === controller) current = null
     stats.ms.total = performance.now() - t0
     stats.error = error
     lastStats = stats
+    // A stop is not a failure to show: the feed it was about is being replaced.
+    const shown = controller.signal.aborted ? null : error
     for (const item of live) {
-      recheckFinished(error)
+      recheckFinished(shown)
       item.done()
     }
   }
@@ -1035,6 +1061,21 @@ const enqueue = (
 // Resolves once no recheck is queued or running (tests).
 export const rechecksIdle = async (): Promise<void> => {
   while (draining) await draining
+}
+
+// Before an import validates the feed that replaces this one: drops the queued rechecks and
+// Validate again, stops the running one (its validation database is terminated at once), and
+// resolves once none runs, so a recheck's validation database is never open beside the import's.
+// Their results would be discarded anyway: the import has cleared the stored validation.
+export const stopRechecks = async (): Promise<void> => {
+  const dropped = queue
+  queue = []
+  for (const item of dropped) {
+    recheckFinished(null)
+    item.done()
+  }
+  current?.abort()
+  await rechecksIdle()
 }
 
 // The seeds of an Edit table's rows (all of them, or those whose `column` is `value`): for saves

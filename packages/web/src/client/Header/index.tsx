@@ -18,6 +18,7 @@ import {
   type StatusBadge,
 } from "@/lib/gtfs-validation/status"
 import { useRecheckState } from "@/lib/gtfs-validation/recheckState"
+import { stopRechecks } from "@/lib/gtfs-validation/recheck"
 
 // The Validation count's colours. The theme's badge foregrounds are too light on its amber and red
 // (about 2:1 and 3.4:1), so the count uses the page's text colour: at least 4.5:1 in both themes
@@ -216,6 +217,9 @@ function Header() {
     setValidationStatus(null)
     duckDB.setLoadingMessage("Resetting database...")
     duckDB.setLoadingSubMessage("Clearing all data and preparing for import")
+    // A running recheck or Validate again: its validation database closes, and it stops reading the
+    // database the reset below empties.
+    await stopRechecks()
 
     router.navigate({ to: "/" })
     await new Promise((resolve) => setTimeout(resolve, 150))

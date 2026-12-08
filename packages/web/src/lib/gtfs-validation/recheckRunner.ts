@@ -6,10 +6,19 @@ import { outOfMemoryMessage, validateGTFSFeed, type ValidationOutcome } from "./
 
 export type MemoryFeedFile = { name: string; bytes: Uint8Array }
 
+export type RecheckRunOptions = {
+  // Stops the run: its database is terminated at once and the run resolves as cancelled.
+  signal?: AbortSignal
+  // Reads the row keys of row-level notices from the validator's rows, as the import does
+  // (client.ts resolveRowKeys), instead of leaving them to the caller.
+  resolveRowKeys?: boolean
+}
+
 export type RecheckRunner = (
   label: string,
   files: readonly MemoryFeedFile[],
   date: string,
+  options?: RecheckRunOptions,
 ) => Promise<ValidationOutcome>
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -18,8 +27,20 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 // terminated right after, so its memory (up to the validation limit) is never held between saves.
 export const memoryFeedRunner =
   (open: () => Promise<ValidationDuckDB> = () => openValidationDuckDB()): RecheckRunner =>
-  async (label, files, date) => {
+  async (label, files, date, options = {}) => {
+    const { signal, resolveRowKeys } = options
+    const cancelled = (): ValidationOutcome => ({
+      label,
+      date,
+      status: "cancelled",
+      message: "Validation cancelled.",
+    })
+    if (signal?.aborted) return cancelled()
     const scratch = await open()
+    if (signal?.aborted) {
+      await scratch.dispose()
+      return cancelled()
+    }
     let workerFailed = (_error: unknown) => {}
     const failed = new Promise<ValidationOutcome>((resolve) => {
       workerFailed = (error) =>
@@ -32,6 +53,17 @@ export const memoryFeedRunner =
         })
     })
     scratch.failed.catch(workerFailed)
+    // A stop terminates the database at once, so its memory is free before anything else opens a
+    // validation database. DuckDB-WASM never settles a query that was running in a terminated
+    // worker, so the run is not waited for after that.
+    let stop = () => {}
+    const stopped = new Promise<ValidationOutcome>((resolve) => {
+      stop = () => {
+        void scratch.dispose()
+        resolve(cancelled())
+      }
+    })
+    signal?.addEventListener("abort", stop, { once: true })
     try {
       const byName = new Map(files.map((file) => [file.name, file.bytes]))
       const run = validateGTFSFeed(
@@ -49,13 +81,16 @@ export const memoryFeedRunner =
         {
           date,
           includeNotices: true,
+          resolveRowKeys,
+          signal,
           prepare: async () => {
             await downloaded(scratch.conn)
           },
         },
       )
-      return await Promise.race([run, failed])
+      return await Promise.race([run, failed, stopped])
     } finally {
+      signal?.removeEventListener("abort", stop)
       await scratch.dispose()
     }
   }

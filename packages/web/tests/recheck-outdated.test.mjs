@@ -201,3 +201,63 @@ test("the stored shape check accepts the mark and rejects a malformed one", () =
   assert.equal(m.isStoredValidation(stored([], { outdated: "x" })), false)
   assert.equal(m.isStoredValidation(stored([], { outdated: {} })), false)
 })
+
+// A runner that runs until it is stopped, as the real one does (recheckRunner.ts): a stop resolves
+// it as cancelled at once.
+const untilStopped =
+  (seen, started) =>
+  async (label, files, date, options = {}) => {
+    seen.push(options)
+    started()
+    return new Promise((resolve) => {
+      const stop = () =>
+        resolve({ label, date, status: "cancelled", message: "Validation cancelled." })
+      if (options.signal?.aborted) return stop()
+      options.signal?.addEventListener("abort", stop, { once: true })
+    })
+  }
+
+test("an import stops a running Validate again and drops the saves queued behind it", async () => {
+  const seen = []
+  let started
+  const begun = new Promise((resolve) => (started = resolve))
+  m.configureRecheckRunner(untilStopped(seen, started))
+  m.setValidationStatus(stored([close("A", "B")]))
+  const running = m.revalidateAll(conn)
+  await begun
+  const queued = m.recheckAfterSave(await m.recheckBefore(conn, { stops: ["A"] }))
+  assert.equal(m.getRecheckState().running, 2)
+
+  // What the importer does before it replaces the feed (FileImporter resetBeforeNewUpload).
+  m.setValidationStatus(null)
+  await m.stopRechecks()
+  await Promise.all([running, queued])
+  // The whole feed's validation read its row keys from the validator, and was stopped; the queued
+  // save never ran, and nothing is shown as failed.
+  assert.equal(seen.length, 1)
+  assert.equal(seen[0].resolveRowKeys, true)
+  assert.equal(seen[0].signal.aborted, true)
+  assert.equal(m.getValidationStatus(), null)
+  assert.deepEqual(m.getRecheckState(), { running: 0, lastError: null })
+})
+
+test("a stopped recheck marks the report it was about out of date, not failed", async () => {
+  const seen = []
+  let started
+  const begun = new Promise((resolve) => (started = resolve))
+  m.configureRecheckRunner(untilStopped(seen, started))
+  m.setValidationStatus(stored([close("A", "B")]))
+  const saving = m.recheckAfterSave(await m.recheckBefore(conn, { stops: ["A"] }))
+  await begun
+  await m.stopRechecks()
+  await saving
+  assert.equal(seen[0].signal.aborted, true)
+  assert.equal(seen[0].resolveRowKeys, undefined)
+  const after = m.getValidationStatus()
+  assert.deepEqual(after.outdated, { reason: "Rechecking an edit was stopped." })
+  assert.deepEqual(after.outcome.notices, [close("A", "B")])
+  assert.deepEqual(m.getRecheckState(), { running: 0, lastError: null })
+  // With nothing running, a stop is a no-op.
+  await m.stopRechecks()
+  assert.equal(m.getValidationStatus(), after)
+})
