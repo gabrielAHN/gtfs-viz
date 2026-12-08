@@ -77,13 +77,13 @@ function StationPartsLayout() {
       value: "map",
       label: "Map",
       icon: <BiMap className="w-5" />,
-      path: `/stations/station/${stationId}/parts/map`,
+      path: "/stations/parts/map",
     },
     {
       value: "table",
       label: "Table",
       icon: <BiTable className="w-5" />,
-      path: `/stations/station/${stationId}/parts/table`,
+      path: "/stations/parts/table",
     },
   ]
 
@@ -97,7 +97,8 @@ function StationPartsLayout() {
             to={tab.path}
             search={(prev) => ({
               ...prev,
-              selectedPartId: search.selectedPartId,
+              selectedStationId: stationId,
+              selectedNodeId: search.selectedPartId,
             })}
             activeOptions={{
               exact: true,
