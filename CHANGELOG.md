@@ -26,6 +26,11 @@ Notable changes to GTFS Viz: the web app, the docs site, `@gtfs-viz/duckdb-clien
 
 - The MBTA, Chicago CTA and Budapest example datasets import instead of running out of memory. The importer hands each file to DuckDB as a Blob that DuckDB reads in slices, rather than copying the whole file into DuckDB-WASM's memory first, and the app's DuckDB memory limit is 3000 MB instead of 1600 MB.
 - The route service view selects the service named in its link.
+- Exporting after editing a trip or a calendar no longer fails.
+- Edited trips keep their short name, block and accessibility columns. Edited stops keep `location_type`, `wheelchair_boarding` and their other columns in the export.
+- Route colours are saved the GTFS way: six hex digits, without `#`.
+- Deleting a trip, service, route, stop or station takes the rows that name it with it: a trip's stop times, a route's or service's trips with their stop times, a service's calendar and calendar dates, a stop's pathways, and a station's platforms and entrances with their pathways. The export no longer keeps rows that point at deleted ones.
+- A station page's **Parts** tab opens that station's parts instead of Not Found, and its **Info** tab loads.
 
 ## 2026-11-06
 
