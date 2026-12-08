@@ -231,6 +231,15 @@ export const EditMergeQuery = (
   ) combined
 `
 
+// Columns whose exported value is not the Edit table's value as it is. Edit rows saved before
+// colours were saved without "#" (an open session) still have "#rrggbb"; GTFS has "rrggbb".
+const EXPORT_COLUMN_SQL: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  routes: {
+    route_color: "NULLIF(LTRIM(TRIM(edt.route_color), '#'), '')",
+    route_text_color: "NULLIF(LTRIM(TRIM(edt.route_text_color), '#'), '')",
+  },
+}
+
 // The export's query for one table, and its columns: the imported table's columns (minus the
 // removed ones), each filled from the Edit table's column of the same name. Shared by the export
 // (DataExporting/exportingData.tsx) and the recheck's sub-feed (DataExporting/subFeed.ts), so both
@@ -246,9 +255,11 @@ export const mergedExportQuery = async (
 ): Promise<{ columns: string[]; query: string }> => {
   const columns = await generateDynamicSelectQuery(conn, table.name, [...table.removeList])
   const editColumns = await generateDynamicSelectQuery(conn, table.editTable)
-  const mapped = columns.map((col) =>
-    editColumns.includes(col) ? `COALESCE(edt.${col}, NULL) AS ${col}` : `NULL AS ${col}`,
-  )
+  const mapped = columns.map((col) => {
+    const sql = EXPORT_COLUMN_SQL[table.name]?.[col]
+    if (sql) return `${sql} AS ${col}`
+    return editColumns.includes(col) ? `COALESCE(edt.${col}, NULL) AS ${col}` : `NULL AS ${col}`
+  })
   return {
     columns,
     query: EditMergeQuery(columns, mapped, table.name, table.editTable, table.mergeId),
