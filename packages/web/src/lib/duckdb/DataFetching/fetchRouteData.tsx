@@ -6,10 +6,18 @@ import {
   refreshMaterializedTable,
 } from "@/lib/duckdb/DataEditing/insertData"
 import { logger } from "@/lib/logger"
-import { withRecheck } from "@/lib/gtfs-validation/recheck"
+import type { RecheckSeeds } from "@/lib/gtfs-validation/recheck"
 import { markPersistedStopTimeEdits } from "@/lib/tripUtils"
 import { queryWithSpatial } from "@/lib/cli/nativeDuckDb"
 import { getPathfindingFunctions } from "./pathways/hybridPathfinding"
+
+// The recheck loads on the first save: the route queries here are also used (and tested) without
+// the validation modules.
+const withRecheck = async <T,>(
+  conn: any,
+  seeds: RecheckSeeds,
+  write: () => Promise<T>,
+): Promise<T> => (await import("@/lib/gtfs-validation/recheck")).withRecheck(conn, seeds, write)
 
 export const fetchRouteData = async (props) => {
   const { conn, StationView } = props

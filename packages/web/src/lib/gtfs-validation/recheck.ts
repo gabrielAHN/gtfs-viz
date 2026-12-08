@@ -699,8 +699,17 @@ export const configureRecheckRunner = (value: RecheckRunner | null): void => {
   runner = value
 }
 
-const getRunner = async (): Promise<RecheckRunner> =>
-  runner ?? (await import("./recheckRunner")).defaultRecheckRunner
+// Not a static import, and not an import() esbuild would follow: the runner opens the validation
+// database (context/duckdbConfig, whose DuckDB bundles are Vite `?url` assets), and the modules that
+// save edits are also bundled without Vite (the duckdb-client and web tests).
+const getRunner = async (): Promise<RecheckRunner> => {
+  if (runner) return runner
+  const load = import.meta.glob<{ defaultRecheckRunner: RecheckRunner }>("./recheckRunner.ts")[
+    "./recheckRunner.ts"
+  ]
+  if (!load) throw new Error("The recheck runner is not bundled")
+  return (await load()).defaultRecheckRunner
+}
 
 export type RecheckStats = {
   affected: Record<keyof Affected, number>
