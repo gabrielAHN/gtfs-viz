@@ -220,6 +220,7 @@ test("the deletion cascades are called only from *Writes functions (inside the s
     ["lib/duckdb/DataEditing/deleteCascade.ts", "markStopTimesDeleted"],
     ["lib/duckdb/DataEditing/deleteCascade.ts", "markCalendarDatesDeleted"],
     ["lib/duckdb/DataEditing/deleteCascade.ts", "deleteRouteTripsCascade"],
+    ["lib/duckdb/DataEditing/deleteCascade.ts", "deleteStopPartsCascade"],
     ["lib/duckdb/DataEditing/editPathways.tsx", "deletePathwaysOfStopsCascade"],
   ].map(([rel, name]) => ({ rel, name }))
   for (const { rel, name } of cascade) {
