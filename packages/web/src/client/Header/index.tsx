@@ -1,6 +1,6 @@
 import { Link, useRouter, useRouterState } from "@tanstack/react-router"
 import { useDuckDB } from "@/context/duckdb.client"
-import { useCallback, useMemo, useState } from "react"
+import { useCallback, useMemo, useRef, useState, type KeyboardEvent } from "react"
 import { logger } from "@/lib/logger"
 import { BiImport, BiMap, BiTable, BiMenu } from "react-icons/bi"
 import { Button } from "@/components/ui/button"
@@ -8,6 +8,7 @@ import ThemeSwitcher from "@/components/ui/ThemeSwitcher"
 import { DocsButton, GithubButton } from "@/components/contact"
 import { Separator } from "@/components/ui/separator"
 import { cn } from "@/lib/utils"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import {
@@ -16,9 +17,9 @@ import {
   useValidationStatus,
   type StatusBadge,
 } from "@/lib/gtfs-validation/status"
-import { setValidationSource, useValidationRun } from "@/lib/gtfs-validation/onDemand"
+import { useRecheckState } from "@/lib/gtfs-validation/recheckState"
 
-// The Validation status badge's colours. The theme's badge foregrounds are too light on its amber and red
+// The Validation count's colours. The theme's badge foregrounds are too light on its amber and red
 // (about 2:1 and 3.4:1), so the count uses the page's text colour: at least 4.5:1 in both themes
 // (dark red: 6.2:1 for white text, on a darker shade of the theme's destructive red).
 const STATUS_BADGE_COLORS: Record<NonNullable<StatusBadge["variant"]>, string> = {
@@ -28,7 +29,7 @@ const STATUS_BADGE_COLORS: Record<NonNullable<StatusBadge["variant"]>, string> =
   outline: "border-border bg-background text-foreground",
 }
 
-// The count (or OK) on the Validation status item. The link's accessible name already says it.
+// The count (or OK) on the Validation item. The link's accessible name already says it.
 function StatusCount({ badge, className }: { badge: StatusBadge; className?: string }) {
   if (!badge.variant || !badge.text) return null
   return (
@@ -43,6 +44,140 @@ function StatusCount({ badge, className }: { badge: StatusBadge; className?: str
     >
       {badge.text}
     </span>
+  )
+}
+
+// The header's icon buttons (GitHub, Docs, theme) at the slim row's size.
+const COMPACT_ICONS = "flex items-center gap-2 [&_a]:h-8 [&_a]:w-8 [&_button]:h-8 [&_button]:w-8"
+
+const MENU_ITEM =
+  "flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm font-medium outline-none transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground disabled:pointer-events-none disabled:opacity-50"
+
+const MENU_ITEM_ACTIVE =
+  "bg-primary text-primary-foreground hover:bg-primary/90 hover:text-primary-foreground focus-visible:bg-primary/90 focus-visible:text-primary-foreground"
+
+// The trigger's accessible name: "Menu", and the Validation count when there are errors or warnings.
+const menuName = (badge: StatusBadge) =>
+  badge.variant === "destructive" || badge.variant === "secondary" ? `Menu, ${badge.label}` : "Menu"
+
+type HeaderMenuProps = {
+  badge: StatusBadge
+  rechecking: boolean
+  isCliLaunch: boolean
+  isResetting: boolean
+  isExportActive: boolean
+  isValidationActive: boolean
+  onImport: () => void
+}
+
+// The Menu button of the header (desktop): Import, Export and Validation in a popover menu. Opening
+// focuses the first item; the arrow keys, Home and End move between items, Escape closes the menu and
+// returns focus to the button, and choosing an item closes it.
+function HeaderMenu({
+  badge,
+  rechecking,
+  isCliLaunch,
+  isResetting,
+  isExportActive,
+  isValidationActive,
+  onImport,
+}: HeaderMenuProps) {
+  const [open, setOpen] = useState(false)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const close = () => setOpen(false)
+  const hasCount = badge.variant === "destructive" || badge.variant === "secondary"
+
+  const items = () =>
+    Array.from(
+      menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])') ?? [],
+    )
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const all = items()
+    if (all.length === 0) return
+    const at = all.indexOf(document.activeElement as HTMLElement)
+    let next: number | null = null
+    if (event.key === "ArrowDown") next = at < 0 ? 0 : (at + 1) % all.length
+    else if (event.key === "ArrowUp") next = at <= 0 ? all.length - 1 : at - 1
+    else if (event.key === "Home") next = 0
+    else if (event.key === "End") next = all.length - 1
+    if (next === null) return
+    event.preventDefault()
+    all[next]?.focus()
+  }
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          variant="outline"
+          className="hidden h-8 gap-1.5 rounded-md px-3 text-sm sm:inline-flex"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-label={menuName(badge)}
+        >
+          <BiMenu className="h-4 w-4" aria-hidden="true" />
+          <span>Menu</span>
+          {hasCount && !rechecking && <StatusCount badge={badge} className="ml-0.5" />}
+          {rechecking && <span className="text-xs text-muted-foreground">Checking…</span>}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        ref={menuRef}
+        role="menu"
+        aria-label="Menu"
+        align="end"
+        sideOffset={6}
+        className="w-56 p-1"
+        onKeyDown={onKeyDown}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault()
+          items()[0]?.focus()
+        }}
+      >
+        {!isCliLaunch && (
+          <button
+            type="button"
+            role="menuitem"
+            className={MENU_ITEM}
+            disabled={isResetting}
+            onClick={() => {
+              close()
+              onImport()
+            }}
+          >
+            <BiImport className="h-4 w-4" aria-hidden="true" />
+            {isResetting ? "Resetting..." : "Import"}
+          </button>
+        )}
+        <Link
+          to="/export"
+          role="menuitem"
+          onClick={close}
+          className={cn(MENU_ITEM, isExportActive && MENU_ITEM_ACTIVE)}
+        >
+          <span aria-hidden="true">📁</span>
+          Export
+        </Link>
+        {!isCliLaunch && (
+          <Link
+            to="/validation"
+            role="menuitem"
+            onClick={close}
+            aria-label={badge.label}
+            className={cn(MENU_ITEM, isValidationActive && MENU_ITEM_ACTIVE)}
+          >
+            <span aria-hidden="true">📋</span>
+            <span>Validation</span>
+            {rechecking ? (
+              <span className="ml-auto text-xs">Checking…</span>
+            ) : (
+              <StatusCount badge={badge} className="ml-auto" />
+            )}
+          </Link>
+        )}
+      </PopoverContent>
+    </Popover>
   )
 }
 
@@ -69,17 +204,16 @@ function Header() {
   const isStationsActive = currentPath.startsWith("/stations")
   const isStopsActive = currentPath.startsWith("/stops")
   const isExportActive = currentPath.startsWith("/export")
-  const isStatusActive = currentPath.startsWith("/status")
+  const isValidationActive = currentPath.startsWith("/validation")
   const validation = useValidationStatus()
-  const validationRun = useValidationRun()
-  const badge = statusBadge(validation, validationRun !== null)
+  const badge = statusBadge(validation)
+  const rechecking = useRecheckState().running > 0
 
   const handleImport = useCallback(async () => {
     if (isResetting || !duckDB) return
 
     duckDB.setIsResetting(true)
     setValidationStatus(null)
-    setValidationSource(null)
     duckDB.setLoadingMessage("Resetting database...")
     duckDB.setLoadingSubMessage("Clearing all data and preparing for import")
 
@@ -207,7 +341,7 @@ function Header() {
                   disabled={isResetting}
                 >
                   <BiImport className="mr-2 h-4 w-4" />
-                  {isResetting ? "Resetting..." : "Import Data"}
+                  {isResetting ? "Resetting..." : "Import"}
                 </Button>
 
                 <Separator />
@@ -295,17 +429,21 @@ function Header() {
 
                 {!isCliLaunch && (
                   <Link
-                    to="/status"
+                    to="/validation"
                     onClick={handleNavigate}
                     aria-label={badge.label}
                     className={cn(
                       "flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors",
-                      isStatusActive ? "bg-primary text-primary-foreground" : "hover:bg-muted",
+                      isValidationActive ? "bg-primary text-primary-foreground" : "hover:bg-muted",
                     )}
                   >
                     <span>📋</span>
-                    <span>Validation status</span>
-                    <StatusCount badge={badge} className="ml-auto" />
+                    <span>Validation</span>
+                    {rechecking ? (
+                      <span className="ml-auto text-xs">Checking…</span>
+                    ) : (
+                      <StatusCount badge={badge} className="ml-auto" />
+                    )}
                   </Link>
                 )}
               </div>
@@ -322,156 +460,122 @@ function Header() {
         </SheetContent>
       </Sheet>
 
-      <div className="bg-card shadow-sm">
-        <div className="mx-4 py-4">
-          <div className="mb-4 flex items-center justify-between">
-            <div className="flex items-center gap-2 sm:gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10">
-                <span className="text-2xl">🚉</span>
+      <header className="bg-card shadow-sm">
+        <div className="mx-4 flex h-12 items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-4">
+            <div className="flex shrink-0 items-center gap-2">
+              <div className="flex h-7 w-7 items-center justify-center rounded-md bg-primary/10">
+                <span className="text-base leading-none">🚉</span>
               </div>
-              <h1 className="text-xl font-bold text-foreground">GTFS Viz</h1>
+              <h1 className="text-base font-semibold text-foreground">GTFS Viz</h1>
             </div>
-            <div className="flex items-center gap-2">
-              {!isCliLaunch && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={handleImport}
-                  disabled={isResetting}
-                  className="text-xs"
-                >
-                  <BiImport className="mr-1.5 h-3.5 w-3.5" />
-                  {isResetting ? "Resetting..." : "Import"}
-                </Button>
-              )}
-              <div className="ml-2 hidden items-center gap-2 pl-2 sm:flex">
-                <GithubButton />
-                <DocsButton />
-              </div>
-              <ThemeSwitcher />
-              <Button
-                variant="ghost"
-                size="icon"
-                className="ml-2 h-8 w-8 sm:hidden"
-                onClick={() => setMobileMenuOpen(true)}
-              >
-                <BiMenu className="h-5 w-5" />
-              </Button>
-            </div>
+
+            <nav aria-label="Main" className="hidden sm:block">
+              <TooltipProvider>
+                <div className="flex items-center gap-1">
+                  {navigationGroups.map((group) => (
+                    <div key={group.id} className="group relative">
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          {group.enabled ? (
+                            <Link
+                              to={group.defaultPath}
+                              search={group.search}
+                              className={cn(
+                                "inline-flex h-8 items-center justify-center whitespace-nowrap rounded-md px-3 text-sm font-medium transition-colors",
+                                group.active
+                                  ? "bg-primary font-semibold text-primary-foreground hover:bg-primary/90"
+                                  : "bg-muted/50 text-muted-foreground hover:bg-primary/80 hover:text-primary-foreground",
+                              )}
+                            >
+                              <span className="mr-1.5">{group.icon}</span>
+                              {group.label}
+                            </Link>
+                          ) : (
+                            <span className="inline-flex h-8 cursor-not-allowed items-center justify-center whitespace-nowrap rounded-md bg-muted/50 px-3 text-sm font-medium text-muted-foreground opacity-50">
+                              <span className="mr-1.5">{group.icon}</span>
+                              {group.label}
+                            </span>
+                          )}
+                        </TooltipTrigger>
+                        {!group.enabled && (
+                          <TooltipContent>
+                            <p>{group.disabledText}</p>
+                          </TooltipContent>
+                        )}
+                      </Tooltip>
+
+                      {group.enabled && group.views.length > 0 && (
+                        <div className="invisible absolute left-0 top-full z-50 pt-2 opacity-0 transition-opacity group-focus-within:visible group-focus-within:opacity-100 group-hover:visible group-hover:opacity-100">
+                          <ul className="grid w-[200px] gap-2 rounded-md border bg-popover p-2 text-popover-foreground shadow-lg">
+                            {group.views.map((view) => {
+                              const ViewIcon = view.icon
+
+                              return (
+                                <li key={view.id}>
+                                  <Link
+                                    to={view.path}
+                                    search={group.search}
+                                    activeOptions={{
+                                      exact: false,
+                                      includeSearch: false,
+                                    }}
+                                    className={cn(
+                                      "flex select-none items-center gap-2 rounded-md px-3 py-2 text-sm font-medium outline-none transition-colors",
+                                      "hover:bg-primary/80 hover:text-primary-foreground focus:bg-primary/80 focus:text-primary-foreground",
+                                    )}
+                                    activeProps={{
+                                      className: cn(
+                                        "flex select-none items-center gap-2 rounded-md px-3 py-2 text-sm font-medium outline-none transition-colors",
+                                        "bg-primary font-semibold text-primary-foreground shadow-sm hover:bg-primary/90",
+                                      ),
+                                    }}
+                                  >
+                                    <ViewIcon className="h-4 w-4" />
+                                    <span>{view.label}</span>
+                                  </Link>
+                                </li>
+                              )
+                            })}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </TooltipProvider>
+            </nav>
           </div>
 
-          <div className="hidden pt-3 sm:block">
-            <TooltipProvider>
-              <div className="flex items-center gap-1">
-                {navigationGroups.map((group) => (
-                  <div key={group.id} className="group relative">
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        {group.enabled ? (
-                          <Link
-                            to={group.defaultPath}
-                            search={group.search}
-                            className={cn(
-                              "inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md px-4 py-2 text-sm font-medium transition-colors",
-                              group.active
-                                ? "bg-primary font-semibold text-primary-foreground hover:bg-primary/90"
-                                : "bg-muted/50 text-muted-foreground hover:bg-primary/80 hover:text-primary-foreground",
-                            )}
-                          >
-                            <span className="mr-1.5">{group.icon}</span>
-                            {group.label}
-                          </Link>
-                        ) : (
-                          <span
-                            className={cn(
-                              "inline-flex h-10 cursor-not-allowed items-center justify-center whitespace-nowrap rounded-md bg-muted/50 px-4 py-2 text-sm font-medium text-muted-foreground opacity-50",
-                            )}
-                          >
-                            <span className="mr-1.5">{group.icon}</span>
-                            {group.label}
-                          </span>
-                        )}
-                      </TooltipTrigger>
-                      {!group.enabled && (
-                        <TooltipContent>
-                          <p>{group.disabledText}</p>
-                        </TooltipContent>
-                      )}
-                    </Tooltip>
-
-                    {group.enabled && group.views.length > 0 && (
-                      <div className="invisible absolute left-0 top-full z-50 pt-2 opacity-0 transition-opacity group-hover:visible group-hover:opacity-100">
-                        <ul className="grid w-[200px] gap-2 rounded-md border bg-popover p-2 text-popover-foreground shadow-lg">
-                          {group.views.map((view) => {
-                            const ViewIcon = view.icon
-
-                            return (
-                              <li key={view.id}>
-                                <Link
-                                  to={view.path}
-                                  search={group.search}
-                                  activeOptions={{
-                                    exact: false,
-                                    includeSearch: false,
-                                  }}
-                                  className={cn(
-                                    "flex select-none items-center gap-2 rounded-md px-3 py-2 text-sm font-medium outline-none transition-colors",
-                                    "hover:bg-primary/80 hover:text-primary-foreground focus:bg-primary/80 focus:text-primary-foreground",
-                                  )}
-                                  activeProps={{
-                                    className: cn(
-                                      "flex select-none items-center gap-2 rounded-md px-3 py-2 text-sm font-medium outline-none transition-colors",
-                                      "bg-primary font-semibold text-primary-foreground shadow-sm hover:bg-primary/90",
-                                    ),
-                                  }}
-                                >
-                                  <ViewIcon className="h-4 w-4" />
-                                  <span>{view.label}</span>
-                                </Link>
-                              </li>
-                            )
-                          })}
-                        </ul>
-                      </div>
-                    )}
-                  </div>
-                ))}
-
-                <Link
-                  to="/export"
-                  className={cn(
-                    "inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md px-4 py-2 text-sm font-medium transition-colors",
-                    isExportActive
-                      ? "bg-primary font-semibold text-primary-foreground hover:bg-primary/90"
-                      : "bg-muted/50 text-muted-foreground hover:bg-primary/80 hover:text-primary-foreground",
-                  )}
-                >
-                  <span className="mr-1.5">📁</span>
-                  Export
-                </Link>
-
-                {!isCliLaunch && (
-                  <Link
-                    to="/status"
-                    aria-label={badge.label}
-                    title={badge.label}
-                    className={cn(
-                      "inline-flex h-10 items-center justify-center whitespace-nowrap rounded-md px-4 py-2 text-sm font-medium transition-colors",
-                      isStatusActive
-                        ? "bg-primary font-semibold text-primary-foreground hover:bg-primary/90"
-                        : "bg-muted/50 text-muted-foreground hover:bg-primary/80 hover:text-primary-foreground",
-                    )}
-                  >
-                    <span className="mr-1.5">📋</span>
-                    Validation status
-                    <StatusCount badge={badge} />
-                  </Link>
-                )}
-              </div>
-            </TooltipProvider>
+          <div className="flex shrink-0 items-center gap-2">
+            <div className={cn("hidden md:flex", COMPACT_ICONS)}>
+              <GithubButton />
+              <DocsButton />
+            </div>
+            <div className={COMPACT_ICONS}>
+              <ThemeSwitcher className="h-8 w-8" />
+            </div>
+            <HeaderMenu
+              badge={badge}
+              rechecking={rechecking}
+              isCliLaunch={isCliLaunch}
+              isResetting={isResetting}
+              isExportActive={isExportActive}
+              isValidationActive={isValidationActive}
+              onImport={handleImport}
+            />
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8 border-0 sm:hidden"
+              aria-label={menuName(badge)}
+              onClick={() => setMobileMenuOpen(true)}
+            >
+              <BiMenu className="h-5 w-5" />
+            </Button>
           </div>
         </div>
-      </div>
+      </header>
     </>
   )
 }

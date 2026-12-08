@@ -11,9 +11,9 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as LayoutRouteImport } from './routes/_layout'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as LayoutValidationIndexRouteImport } from './routes/_layout/validation/index'
 import { Route as LayoutTripsIndexRouteImport } from './routes/_layout/trips/index'
 import { Route as LayoutStopsIndexRouteImport } from './routes/_layout/stops/index'
-import { Route as LayoutStatusIndexRouteImport } from './routes/_layout/status/index'
 import { Route as LayoutStationsIndexRouteImport } from './routes/_layout/stations/index'
 import { Route as LayoutRoutesIndexRouteImport } from './routes/_layout/routes/index'
 import { Route as LayoutExportIndexRouteImport } from './routes/_layout/export/index'
@@ -63,6 +63,11 @@ const IndexRoute = IndexRouteImport.update({
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const LayoutValidationIndexRoute = LayoutValidationIndexRouteImport.update({
+  id: '/validation/',
+  path: '/validation/',
+  getParentRoute: () => LayoutRoute,
+} as any)
 const LayoutTripsIndexRoute = LayoutTripsIndexRouteImport.update({
   id: '/trips/',
   path: '/trips/',
@@ -71,11 +76,6 @@ const LayoutTripsIndexRoute = LayoutTripsIndexRouteImport.update({
 const LayoutStopsIndexRoute = LayoutStopsIndexRouteImport.update({
   id: '/stops/',
   path: '/stops/',
-  getParentRoute: () => LayoutRoute,
-} as any)
-const LayoutStatusIndexRoute = LayoutStatusIndexRouteImport.update({
-  id: '/status/',
-  path: '/status/',
   getParentRoute: () => LayoutRoute,
 } as any)
 const LayoutStationsIndexRoute = LayoutStationsIndexRouteImport.update({
@@ -320,9 +320,9 @@ export interface FileRoutesByFullPath {
   '/export/': typeof LayoutExportIndexRoute
   '/routes/': typeof LayoutRoutesIndexRoute
   '/stations/': typeof LayoutStationsIndexRoute
-  '/status/': typeof LayoutStatusIndexRoute
   '/stops/': typeof LayoutStopsIndexRoute
   '/trips/': typeof LayoutTripsIndexRoute
+  '/validation/': typeof LayoutValidationIndexRoute
   '/routes/route/$routeId': typeof LayoutRoutesRouteRouteIdRouteWithChildren
   '/stations/parts/map': typeof LayoutStationsPartsMapRoute
   '/stations/parts/table': typeof LayoutStationsPartsTableRoute
@@ -365,9 +365,9 @@ export interface FileRoutesByTo {
   '/export': typeof LayoutExportIndexRoute
   '/routes': typeof LayoutRoutesIndexRoute
   '/stations': typeof LayoutStationsIndexRoute
-  '/status': typeof LayoutStatusIndexRoute
   '/stops': typeof LayoutStopsIndexRoute
   '/trips': typeof LayoutTripsIndexRoute
+  '/validation': typeof LayoutValidationIndexRoute
   '/stations/parts/map': typeof LayoutStationsPartsMapRoute
   '/stations/parts/table': typeof LayoutStationsPartsTableRoute
   '/trips/trips-routes/table': typeof LayoutTripsTripsRoutesTableRoute
@@ -408,9 +408,9 @@ export interface FileRoutesById {
   '/_layout/export/': typeof LayoutExportIndexRoute
   '/_layout/routes/': typeof LayoutRoutesIndexRoute
   '/_layout/stations/': typeof LayoutStationsIndexRoute
-  '/_layout/status/': typeof LayoutStatusIndexRoute
   '/_layout/stops/': typeof LayoutStopsIndexRoute
   '/_layout/trips/': typeof LayoutTripsIndexRoute
+  '/_layout/validation/': typeof LayoutValidationIndexRoute
   '/_layout/routes/route/$routeId': typeof LayoutRoutesRouteRouteIdRouteWithChildren
   '/_layout/stations/parts/map': typeof LayoutStationsPartsMapRoute
   '/_layout/stations/parts/table': typeof LayoutStationsPartsTableRoute
@@ -455,9 +455,9 @@ export interface FileRouteTypes {
     | '/export/'
     | '/routes/'
     | '/stations/'
-    | '/status/'
     | '/stops/'
     | '/trips/'
+    | '/validation/'
     | '/routes/route/$routeId'
     | '/stations/parts/map'
     | '/stations/parts/table'
@@ -500,9 +500,9 @@ export interface FileRouteTypes {
     | '/export'
     | '/routes'
     | '/stations'
-    | '/status'
     | '/stops'
     | '/trips'
+    | '/validation'
     | '/stations/parts/map'
     | '/stations/parts/table'
     | '/trips/trips-routes/table'
@@ -542,9 +542,9 @@ export interface FileRouteTypes {
     | '/_layout/export/'
     | '/_layout/routes/'
     | '/_layout/stations/'
-    | '/_layout/status/'
     | '/_layout/stops/'
     | '/_layout/trips/'
+    | '/_layout/validation/'
     | '/_layout/routes/route/$routeId'
     | '/_layout/stations/parts/map'
     | '/_layout/stations/parts/table'
@@ -590,6 +590,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/_layout/validation/': {
+      id: '/_layout/validation/'
+      path: '/validation'
+      fullPath: '/validation/'
+      preLoaderRoute: typeof LayoutValidationIndexRouteImport
+      parentRoute: typeof LayoutRoute
+    }
     '/_layout/trips/': {
       id: '/_layout/trips/'
       path: '/trips'
@@ -602,13 +609,6 @@ declare module '@tanstack/react-router' {
       path: '/stops'
       fullPath: '/stops/'
       preLoaderRoute: typeof LayoutStopsIndexRouteImport
-      parentRoute: typeof LayoutRoute
-    }
-    '/_layout/status/': {
-      id: '/_layout/status/'
-      path: '/status'
-      fullPath: '/status/'
-      preLoaderRoute: typeof LayoutStatusIndexRouteImport
       parentRoute: typeof LayoutRoute
     }
     '/_layout/stations/': {
@@ -1021,9 +1021,9 @@ interface LayoutRouteChildren {
   LayoutExportIndexRoute: typeof LayoutExportIndexRoute
   LayoutRoutesIndexRoute: typeof LayoutRoutesIndexRoute
   LayoutStationsIndexRoute: typeof LayoutStationsIndexRoute
-  LayoutStatusIndexRoute: typeof LayoutStatusIndexRoute
   LayoutStopsIndexRoute: typeof LayoutStopsIndexRoute
   LayoutTripsIndexRoute: typeof LayoutTripsIndexRoute
+  LayoutValidationIndexRoute: typeof LayoutValidationIndexRoute
   LayoutRoutesRouteRouteIdRoute: typeof LayoutRoutesRouteRouteIdRouteWithChildren
   LayoutStationsStationStationIdRoute: typeof LayoutStationsStationStationIdRouteWithChildren
   LayoutTripsTripsRoutesTableRoute: typeof LayoutTripsTripsRoutesTableRoute
@@ -1048,9 +1048,9 @@ const LayoutRouteChildren: LayoutRouteChildren = {
   LayoutExportIndexRoute: LayoutExportIndexRoute,
   LayoutRoutesIndexRoute: LayoutRoutesIndexRoute,
   LayoutStationsIndexRoute: LayoutStationsIndexRoute,
-  LayoutStatusIndexRoute: LayoutStatusIndexRoute,
   LayoutStopsIndexRoute: LayoutStopsIndexRoute,
   LayoutTripsIndexRoute: LayoutTripsIndexRoute,
+  LayoutValidationIndexRoute: LayoutValidationIndexRoute,
   LayoutRoutesRouteRouteIdRoute: LayoutRoutesRouteRouteIdRouteWithChildren,
   LayoutStationsStationStationIdRoute:
     LayoutStationsStationStationIdRouteWithChildren,

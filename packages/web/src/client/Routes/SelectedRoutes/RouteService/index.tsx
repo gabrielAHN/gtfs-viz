@@ -90,7 +90,8 @@ function RouteService({
   const services = servicesProp
   const [selectedTripId, setSelectedTripIdLocal] = useState<string | undefined>()
   const [serviceFilterId, setServiceFilterId] = useState(selectedServiceId || "")
-  // Local selection state — only set by table click, not by URL param
+  // The selected service: set by a table click, and by the URL's selectedServiceId (a link from
+  // the Validation page) once the route's services are loaded.
   const [activeServiceId, setActiveServiceId] = useState<string | undefined>()
 
   // Sync serviceFilterId with selectedServiceId prop (e.g. navigating from trips page)
@@ -123,6 +124,11 @@ function RouteService({
     () => services.map((s) => ({ ...s, service_days: serviceDays(s) })),
     [services],
   )
+  useEffect(() => {
+    if (selectedServiceId && serviceRows.some((s) => String(s.service_id) === selectedServiceId)) {
+      setActiveServiceId(selectedServiceId)
+    }
+  }, [selectedServiceId, serviceRows])
   const selectedService = useMemo(() => {
     if (!activeServiceId) return undefined
     return serviceRows.find((s) => String(s.service_id) === String(activeServiceId))

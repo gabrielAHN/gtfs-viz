@@ -201,7 +201,7 @@ test("a validation the tab never finished is reported as out of memory on the ne
   assert.equal(storage.items.has(RUNNING), false)
   assert.deepEqual(JSON.parse(storage.items.get(KEY)), value)
   assert.deepEqual((await loadStatus(storage)).getValidationStatus(), value)
-  assert.equal(status.statusBadge(value).label, "Validation status: browser ran out of memory")
+  assert.equal(status.statusBadge(value).label, "Validation: browser ran out of memory")
 
   // A malformed note is dropped and the stored report stays.
   const other = fakeStorage(Infinity, { [KEY]: JSON.stringify(older), [RUNNING]: "{bad" })
@@ -319,61 +319,61 @@ test("statusBadge: badge and accessible name for every case", async () => {
   const cases = [
     [
       stored(complete({ errors: 3, warnings: 146, infos: 45 })),
-      { variant: "destructive", text: "3", label: "Validation status: 3 errors, 146 warnings" },
+      { variant: "destructive", text: "3", label: "Validation: 3 errors, 146 warnings" },
     ],
     [
       stored(complete({ errors: 81020, warnings: 1, infos: 0 })),
       {
         variant: "destructive",
         text: "81,020",
-        label: "Validation status: 81,020 errors, 1 warning",
+        label: "Validation: 81,020 errors, 1 warning",
       },
     ],
     [
       stored(complete({ errors: 1, warnings: 0, infos: 0 })),
-      { variant: "destructive", text: "1", label: "Validation status: 1 error, 0 warnings" },
+      { variant: "destructive", text: "1", label: "Validation: 1 error, 0 warnings" },
     ],
     [
       stored(complete({ errors: 0, warnings: 146, infos: 45 })),
-      { variant: "secondary", text: "146", label: "Validation status: 0 errors, 146 warnings" },
+      { variant: "secondary", text: "146", label: "Validation: 0 errors, 146 warnings" },
     ],
     [
       stored(complete({ errors: 0, warnings: 1234, infos: 0 })),
-      { variant: "secondary", text: "1,234", label: "Validation status: 0 errors, 1,234 warnings" },
+      { variant: "secondary", text: "1,234", label: "Validation: 0 errors, 1,234 warnings" },
     ],
     [
       stored(complete({ errors: 0, warnings: 0, infos: 45 })),
-      { variant: "outline", text: "OK", label: "Validation status: no errors or warnings" },
+      { variant: "outline", text: "OK", label: "Validation: no errors or warnings" },
     ],
     [
       stored(complete({ errors: 0, warnings: 0, infos: 0 }, null), { noticesDropped: true }),
-      { variant: "outline", text: "OK", label: "Validation status: no errors or warnings" },
+      { variant: "outline", text: "OK", label: "Validation: no errors or warnings" },
     ],
     [
       stored(problem("cancelled"), { skipped: true }),
-      { variant: null, text: null, label: "Validation status: validation skipped" },
+      { variant: null, text: null, label: "Validation: validation skipped" },
     ],
     [
       stored(problem("too-large", { fileName: "stop_times.txt", sizeBytes: 1, limitBytes: 1 })),
       {
         variant: null,
         text: null,
-        label: "Validation status: too large to validate in the browser",
+        label: "Validation: too large to validate in the browser",
       },
     ],
     [
       stored(problem("unavailable")),
-      { variant: null, text: null, label: "Validation status: validation not available" },
+      { variant: null, text: null, label: "Validation: validation not available" },
     ],
     [
       stored(problem("out-of-memory", { detail: "x" })),
-      { variant: null, text: null, label: "Validation status: browser ran out of memory" },
+      { variant: null, text: null, label: "Validation: browser ran out of memory" },
     ],
     [
       stored(problem("failed", { detail: "x" })),
-      { variant: null, text: null, label: "Validation status: validation failed" },
+      { variant: null, text: null, label: "Validation: validation failed" },
     ],
-    [null, { variant: null, text: null, label: "Validation status: not validated" }],
+    [null, { variant: null, text: null, label: "Validation: not validated" }],
   ]
   for (const [value, expected] of cases) {
     assert.deepEqual(statusBadge(value), expected, expected.label)
@@ -383,7 +383,7 @@ test("statusBadge: badge and accessible name for every case", async () => {
     assert.deepEqual(statusBadge(value, true), {
       variant: "outline",
       text: "…",
-      label: "Validation status: validating",
+      label: "Validation: validating",
     })
   }
 })

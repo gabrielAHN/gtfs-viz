@@ -1,6 +1,8 @@
-// The body of a validation report, shared by the importer's report dialog and the Validation status page:
-// counts by severity, notices by code, the problem alert (with the gtfs-tools command to copy) and
-// the two downloads.
+// The body of a validation report, shared by the importer's report dialog and the Validation page:
+// counts by severity, notices by code (each code opens into its troubled rows), the problem alert
+// (with the gtfs-tools command to copy) and the two downloads.
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react"
+import { BiChevronDown, BiChevronRight } from "react-icons/bi"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -18,7 +20,10 @@ import {
   type Severity,
   type ValidationOutcome,
 } from "@/lib/gtfs-validation"
+import { buildSubjectIndex, entityKey, parseEntityKey } from "@/lib/gtfs-validation/entities"
+import { countNotices, orderedNotices, type NoticeRow } from "@/lib/gtfs-validation/report"
 import type { StoredValidation } from "@/lib/gtfs-validation/status"
+import NoticeRows from "./NoticeRows"
 
 const SEVERITY_LABELS: Record<Severity, string> = {
   ERROR: "Error",
@@ -44,7 +49,7 @@ export const SKIPPED_TEXT =
   "Validation was skipped for this import. Import the feed again to validate it."
 
 export const NOTICES_DROPPED_TEXT =
-  "The notice list was too large to keep after reloading the page. Import the feed again to download it."
+  "The notice list was too large to keep after reloading the page. Import the feed again to see the rows."
 
 const plural = (count: number, word: string) =>
   `${count.toLocaleString()} ${word}${count === 1 ? "" : "s"}`
@@ -125,16 +130,86 @@ interface ValidationReportViewProps {
   validation: StoredValidation
   // The dialog puts the downloads in its footer instead.
   showDownloads?: boolean
+  // Whether each troubled row has an Open link to the view in GTFS Viz that shows it. Only the
+  // Validation page has a dataset to link to; the importer's dialog (a failed import) has none.
+  links?: boolean
+  // `kind:id` (the Validation page's subject parameter): only the notices about this entity.
+  subject?: string | null
+  // A notice code whose rows start expanded and are scrolled into view.
+  code?: string | null
 }
+
+type SummaryRowView = { severity: Severity; code: string; totalNotices: number }
 
 export default function ValidationReportView({
   validation,
   showDownloads = true,
+  links = false,
+  subject = null,
+  code = null,
 }: ValidationReportViewProps) {
   const { outcome } = validation
-  const dropped =
-    outcome.status === "complete" &&
-    (validation.noticesDropped === true || outcome.notices === null)
+  const notices: NoticeRow[] | null =
+    outcome.status === "complete" && !validation.noticesDropped ? outcome.notices : null
+  const dropped = outcome.status === "complete" && notices === null
+  const summary = useMemo<SummaryRowView[]>(
+    () => (outcome.status === "complete" ? outcome.summary : []),
+    [outcome],
+  )
+  const idPrefix = useId()
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
+  const rowRefs = useRef(new Map<string, HTMLTableRowElement>())
+
+  // The notices in report order, by code, and only those about the subject when there is one.
+  const byCode = useMemo(() => {
+    const map = new Map<string, NoticeRow[]>()
+    if (!notices) return map
+    const ref = subject ? parseEntityKey(subject) : null
+    let kept = notices
+    if (ref) {
+      const about = new Set(
+        (buildSubjectIndex(notices).get(entityKey(ref)) ?? []).map((index) => notices[index]),
+      )
+      kept = notices.filter((notice) => about.has(notice))
+    }
+    for (const notice of orderedNotices(summary, kept)) {
+      const list = map.get(notice.code) ?? []
+      list.push(notice)
+      map.set(notice.code, list)
+    }
+    return map
+  }, [notices, subject, summary])
+
+  const filtered = Boolean(notices && subject && parseEntityKey(subject))
+  const rows: SummaryRowView[] = filtered
+    ? summary
+        .filter((row) => (byCode.get(row.code)?.length ?? 0) > 0)
+        .map((row) => ({ ...row, totalNotices: byCode.get(row.code)?.length ?? 0 }))
+    : summary
+  const counts = filtered
+    ? countNotices(rows)
+    : outcome.status === "complete"
+      ? outcome.counts
+      : null
+
+  const codeShown = code && rows.some((row) => row.code === code) ? code : null
+  useEffect(() => {
+    if (!codeShown || !notices) return
+    setExpanded((previous) =>
+      previous.has(codeShown) ? previous : new Set(previous).add(codeShown),
+    )
+    const frame = requestAnimationFrame(() =>
+      rowRefs.current.get(codeShown)?.scrollIntoView({ block: "center" }),
+    )
+    return () => cancelAnimationFrame(frame)
+  }, [codeShown, notices])
+
+  const toggle = (rowCode: string) =>
+    setExpanded((previous) => {
+      const next = new Set(previous)
+      if (!next.delete(rowCode)) next.add(rowCode)
+      return next
+    })
 
   if (validation.skipped) {
     return (
@@ -144,17 +219,18 @@ export default function ValidationReportView({
     )
   }
 
-  if (outcome.status !== "complete") {
+  if (outcome.status !== "complete" || !counts) {
+    const problem = outcome.status !== "complete" ? outcome : null
     return (
       <div
         role="alert"
         className="rounded-md border-2 border-yellow-400 bg-yellow-50 dark:bg-yellow-900/20 p-3 space-y-2"
       >
         <p className="font-semibold text-yellow-900 dark:text-yellow-100">
-          {PROBLEM_TITLES[outcome.status]}
+          {problem ? PROBLEM_TITLES[problem.status] : ""}
         </p>
         <p className="text-sm text-yellow-800 dark:text-yellow-200 break-words">
-          <ProblemMessage message={outcome.message} />
+          {problem ? <ProblemMessage message={problem.message} /> : null}
         </p>
       </div>
     )
@@ -165,13 +241,9 @@ export default function ValidationReportView({
       <ul className="grid grid-cols-3 gap-2 text-center" aria-label="Notices by severity">
         {(
           [
-            [
-              "Errors",
-              outcome.counts.errors,
-              outcome.counts.errors > 0 ? "text-destructive" : "text-foreground",
-            ],
-            ["Warnings", outcome.counts.warnings, "text-foreground"],
-            ["Infos", outcome.counts.infos, "text-muted-foreground"],
+            ["Errors", counts.errors, counts.errors > 0 ? "text-destructive" : "text-foreground"],
+            ["Warnings", counts.warnings, "text-foreground"],
+            ["Infos", counts.infos, "text-muted-foreground"],
           ] as const
         ).map(([label, count, tone]) => (
           <li key={label} className="rounded-md border px-3 py-2">
@@ -182,33 +254,88 @@ export default function ValidationReportView({
           </li>
         ))}
       </ul>
-      {outcome.summary.length === 0 ? (
-        <p className="text-sm">No notices: the feed passed every rule checked here.</p>
+      {rows.length === 0 ? (
+        <p className="text-sm">
+          {filtered
+            ? "No notices about this."
+            : "No notices: the feed passed every rule checked here."}
+        </p>
       ) : (
         <div className="min-h-0 overflow-y-auto rounded-md border">
-          <Table>
+          <Table className="table-fixed">
             <caption className="sr-only">Notices by code</caption>
             <TableHeader>
               <TableRow>
-                <TableHead>Severity</TableHead>
+                <TableHead className="w-24">Severity</TableHead>
                 <TableHead>Code</TableHead>
-                <TableHead className="text-right">Notices</TableHead>
+                <TableHead className="w-24 text-right">Notices</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {outcome.summary.map((row) => (
-                <TableRow key={`${row.severity}-${row.code}`}>
-                  <TableCell>
-                    <Badge variant={SEVERITY_BADGES[row.severity]}>
-                      {SEVERITY_LABELS[row.severity]}
-                    </Badge>
-                  </TableCell>
-                  <TableCell className="font-mono text-xs break-all">{row.code}</TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    {row.totalNotices.toLocaleString()}
-                  </TableCell>
-                </TableRow>
-              ))}
+              {rows.map((row) => {
+                const open = notices !== null && expanded.has(row.code)
+                const panelId = `${idPrefix}-notices-${row.code}`
+                return (
+                  <Fragment key={`${row.severity}-${row.code}`}>
+                    <TableRow
+                      ref={(element: HTMLTableRowElement | null) => {
+                        if (element) rowRefs.current.set(row.code, element)
+                        else rowRefs.current.delete(row.code)
+                      }}
+                      data-code={row.code}
+                      className="scroll-mt-24"
+                    >
+                      <TableCell className="align-top">
+                        <Badge variant={SEVERITY_BADGES[row.severity]}>
+                          {SEVERITY_LABELS[row.severity]}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="font-mono text-xs break-all">
+                        {notices !== null ? (
+                          <button
+                            type="button"
+                            aria-expanded={open}
+                            aria-controls={panelId}
+                            aria-label={`${open ? "Hide" : "Show"} notices of ${row.code}`}
+                            onClick={() => toggle(row.code)}
+                            className="-ml-1 flex w-full items-start gap-1 rounded px-1 py-0.5 text-left font-mono hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            {open ? (
+                              <BiChevronDown
+                                className="mt-px h-4 w-4 shrink-0"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <BiChevronRight
+                                className="mt-px h-4 w-4 shrink-0"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span className="break-all">{row.code}</span>
+                          </button>
+                        ) : (
+                          row.code
+                        )}
+                      </TableCell>
+                      <TableCell className="text-right align-top tabular-nums">
+                        {row.totalNotices.toLocaleString()}
+                      </TableCell>
+                    </TableRow>
+                    {open && (
+                      <TableRow className="bg-muted/20">
+                        <TableCell colSpan={3} className="p-0">
+                          <NoticeRows
+                            id={panelId}
+                            code={row.code}
+                            rows={byCode.get(row.code) ?? []}
+                            links={links}
+                          />
+                        </TableCell>
+                      </TableRow>
+                    )}
+                  </Fragment>
+                )
+              })}
             </TableBody>
           </Table>
         </div>
