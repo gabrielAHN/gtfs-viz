@@ -282,3 +282,213 @@ test("replaceAllNotices tells apart notices that differ only in their row", () =
   assert.equal(after.outcome.notices[0], before.outcome.notices[1])
   assert.deepEqual(after.outcome.notices[0].rowKey, { stop_id: "S2", parent_station: "" })
 })
+
+// Notices on the rows of a trip, a shape or a service carry only their row number and fields, so
+// two rows can have the same notice. Their rowKey is the import's (the validator's typed rows:
+// stop_sequence 1, date 2026-12-24, empty values left out) or a recheck's (the CSV text).
+const headsign = (row, rowKey) =>
+  notice(
+    "leading_or_trailing_whitespaces",
+    "WARNING",
+    {
+      csvRowNumber: row,
+      fieldName: "stop_headsign",
+      fieldValue: "Downtown ",
+      filename: "stop_times.txt",
+    },
+    { filename: "stop_times.txt", csvRowNumber: row, rowKey },
+  )
+const exception = (row, rowKey) =>
+  notice(
+    "unexpected_enum_value",
+    "WARNING",
+    {
+      csvRowNumber: row,
+      fieldName: "exception_type",
+      fieldValue: "3",
+      filename: "calendar_dates.txt",
+    },
+    { filename: "calendar_dates.txt", csvRowNumber: row, rowKey },
+  )
+const point = (row, rowKey) =>
+  notice(
+    "number_out_of_range",
+    "ERROR",
+    {
+      csvRowNumber: row,
+      fieldName: "shape_dist_traveled",
+      fieldType: "float",
+      fieldValue: -1,
+      filename: "shapes.txt",
+    },
+    { filename: "shapes.txt", csvRowNumber: row, rowKey },
+  )
+
+test("a fixed stop time's notice goes and the trip's other row keeps its own", () => {
+  // Imported rows 10 (stop A, sequence 1) and 11 (stop B, sequence 2) of trip T1 have the same
+  // notice. Row 10 is fixed: the recheck of T1 finds row B's only (sub-feed row 3).
+  const before = stored([
+    headsign(10, { trip_id: "T1", stop_id: "A", stop_sequence: "1" }),
+    headsign(11, { trip_id: "T1", stop_id: "B", stop_sequence: "2" }),
+  ])
+  const rows = [headsign(3, { trip_id: "T1", stop_id: "B", stop_sequence: "2" })]
+  for (const after of [
+    m.applyRecheck(before, [{ kind: "trip", id: "T1" }], rows),
+    m.replaceAllNotices(before, rows),
+  ]) {
+    assert.equal(after.outcome.notices.length, 1)
+    assert.equal(after.outcome.notices[0], before.outcome.notices[1])
+  }
+})
+
+test("a fixed calendar date's or shape point's notice goes and the other row's stays", () => {
+  const before = stored([
+    exception(4, { service_id: "WKDY", date: "2026-12-24" }),
+    exception(5, { service_id: "WKDY", date: "2026-12-25" }),
+    point(7, { shape_id: "S1", shape_pt_sequence: "1" }),
+    point(8, { shape_id: "S1", shape_pt_sequence: "2" }),
+  ])
+  const rows = [
+    exception(3, { service_id: "WKDY", date: "20261225" }),
+    point(3, { shape_id: "S1", shape_pt_sequence: "2" }),
+  ]
+  const after = m.applyRecheck(
+    before,
+    [
+      { kind: "service", id: "WKDY" },
+      { kind: "shape", id: "S1" },
+    ],
+    rows,
+  )
+  assert.deepEqual(after.outcome.notices, [before.outcome.notices[1], before.outcome.notices[3]])
+})
+
+test("the import's typed row keys and a recheck's CSV text name the same rows", () => {
+  const before = stored([
+    exception(4, { service_id: "WKDY", date: "2026-12-24" }),
+    exception(5, { service_id: "WKDY", date: "2026-12-25" }),
+    point(7, { shape_id: "S1", shape_pt_sequence: "1" }),
+    point(8, { shape_id: "S1", shape_pt_sequence: "2" }),
+    headsign(10, { trip_id: "T1", stop_id: "A", stop_sequence: "1" }),
+  ])
+  const rows = [
+    exception(2, { service_id: "WKDY", date: "20261224" }),
+    exception(3, { service_id: "WKDY", date: "20261225" }),
+    point(2, { shape_id: "S1", shape_pt_sequence: "01" }),
+    point(3, { shape_id: "S1", shape_pt_sequence: " 2" }),
+    headsign(2, { trip_id: "T1", stop_id: "A ", stop_sequence: "001" }),
+  ]
+  const after = m.applyRecheck(
+    before,
+    [
+      { kind: "service", id: "WKDY" },
+      { kind: "shape", id: "S1" },
+      { kind: "trip", id: "T1" },
+    ],
+    rows,
+  )
+  assert.equal(after.outcome.notices.length, 5)
+  before.outcome.notices.forEach((row, i) => assert.equal(after.outcome.notices[i], row))
+  assert.equal(
+    after.outcome.notices.some((row) => row.origin === "edit"),
+    false,
+  )
+})
+
+test("a row the validator could not parse keeps its position as text on both sides", () => {
+  // The import reads such a row's key from the CSV text, as a recheck does: a stop_sequence too
+  // big for the validator's INTEGER or a date written with dashes stays as written.
+  const before = stored([
+    headsign(10, { trip_id: "T1", stop_id: "A", stop_sequence: "99999999999" }),
+    headsign(11, { trip_id: "T1", stop_id: "A", stop_sequence: "999999999999999999999" }),
+    exception(4, { service_id: "WKDY", date: "2026-12-24" }),
+  ])
+  const rows = [
+    headsign(2, { trip_id: "T1", stop_id: "A", stop_sequence: "99999999999" }),
+    headsign(3, { trip_id: "T1", stop_id: "A", stop_sequence: "999999999999999999999" }),
+    exception(2, { service_id: "WKDY", date: "2026-12-24" }),
+  ]
+  const after = m.applyRecheck(
+    before,
+    [
+      { kind: "trip", id: "T1" },
+      { kind: "service", id: "WKDY" },
+    ],
+    rows,
+  )
+  assert.equal(after.outcome.notices.length, 3)
+  before.outcome.notices.forEach((row, i) => assert.equal(after.outcome.notices[i], row))
+  // Two sequences that only differ past a double's precision are two rows.
+  const two = m.applyRecheck(
+    stored([headsign(11, { trip_id: "T1", stop_id: "A", stop_sequence: "999999999999999999999" })]),
+    [{ kind: "trip", id: "T1" }],
+    [headsign(3, { trip_id: "T1", stop_id: "A", stop_sequence: "999999999999999999998" })],
+  )
+  assert.equal(two.outcome.notices.length, 1)
+  assert.equal(two.outcome.notices[0].origin, "edit")
+})
+
+test("a notice whose fields name its trip is found again whether or not its row was read", () => {
+  // The import reads no row key for a notice that names its own subjects; a recheck reads one for
+  // every row-level notice.
+  const timepoint = (row, extra = {}) =>
+    notice(
+      "stop_time_timepoint_without_times",
+      "ERROR",
+      { csvRowNumber: row, specifiedField: "arrival_time", stopSequence: 3, tripId: "T1" },
+      { filename: "stop_times.txt", csvRowNumber: row, ...extra },
+    )
+  const before = stored([timepoint(12)])
+  const rows = [timepoint(4, { rowKey: { trip_id: "T1", stop_id: "C", stop_sequence: "3" } })]
+  const after = m.applyRecheck(before, [{ kind: "trip", id: "T1" }], rows)
+  assert.equal(after.outcome.notices.length, 1)
+  assert.equal(after.outcome.notices[0], before.outcome.notices[0])
+})
+
+test("notices only their row numbers tell apart: none is kept unless the recheck finds them all", () => {
+  // Two stop times of trip T1 with the same flex pickup window: the notice names its trip, not
+  // which of its stop times, so its row numbers alone tell the two apart.
+  const window = (row) =>
+    notice(
+      "forbidden_continuous_pickup_drop_off",
+      "ERROR",
+      {
+        endPickupDropOffWindow: "10:00:00",
+        routeCsvRowNumber: 2,
+        startPickupDropOffWindow: "08:00:00",
+        stopTimeCsvRowNumber: row,
+        tripId: "T1",
+      },
+      { filename: "stop_times.txt" },
+    )
+  const before = stored([window(10), window(11), unknownColumn])
+  // One of the two is fixed and which one is unknown: neither stored notice stays (its row number
+  // may be the fixed row's); the recheck's notice is added, without row numbers.
+  for (const after of [
+    m.applyRecheck(before, [{ kind: "trip", id: "T1" }], [window(3)]),
+    m.replaceAllNotices(before, [window(3), unknownColumn]),
+  ]) {
+    const windows = after.outcome.notices.filter((row) => row.code === window(0).code)
+    assert.equal(windows.length, 1)
+    assert.equal(windows[0].origin, "edit")
+    assert.equal(windows[0].csvRowNumber, null)
+    assert.equal(JSON.parse(windows[0].notice).stopTimeCsvRowNumber, undefined)
+    assert.equal(after.outcome.notices.includes(before.outcome.notices[2]), true)
+    assert.equal(after.outcome.counts.errors, 1)
+  }
+  // Both found again: both stay as they were.
+  const both = m.applyRecheck(before, [{ kind: "trip", id: "T1" }], [window(3), window(4)])
+  assert.deepEqual(both.outcome.notices, before.outcome.notices)
+  // One more than before: which one is new is unknown either, so all three are the recheck's.
+  const more = m.applyRecheck(
+    before,
+    [{ kind: "trip", id: "T1" }],
+    [window(3), window(4), window(5)],
+  )
+  assert.equal(more.outcome.notices.length, 3 + 1)
+  assert.equal(more.outcome.notices.filter((row) => row.origin === "edit").length, 3)
+  // A single one found again stays as it was.
+  const one = stored([window(10)])
+  const again = m.applyRecheck(one, [{ kind: "trip", id: "T1" }], [window(3)])
+  assert.equal(again.outcome.notices[0], one.outcome.notices[0])
+})
