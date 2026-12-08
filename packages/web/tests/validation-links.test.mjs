@@ -122,12 +122,12 @@ test("a shape links to the trip link of a trip that uses it", () => {
 test("a pathway links to its station's pathways with the pathway selected", () => {
   // From a generic node of LAKE.
   assert.deepEqual(l.noticeLinkTarget(ref("pathway", "P1"), data), {
-    to: "/stations/pathways/map/directional",
+    to: "/stations/pathways/flow/column",
     search: { selectedStationId: "LAKE", selectedPathwayId: "P1" },
   })
   // The from end has no station: the to end's station.
   assert.deepEqual(l.noticeLinkTarget(ref("pathway", "P2"), data), {
-    to: "/stations/pathways/map/directional",
+    to: "/stations/pathways/flow/column",
     search: { selectedStationId: "12TH", selectedPathwayId: "P2" },
   })
 })

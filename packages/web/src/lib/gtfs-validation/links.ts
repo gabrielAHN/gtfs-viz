@@ -1,6 +1,6 @@
 // Where in GTFS Viz a validation notice is best shown: its primary subject's view (a station's
 // page, a platform on its station's parts map, a stop on the stops map, a trip in the trips table,
-// a route's page, a service on its route's service tab, a pathway on its station's pathways map).
+// a route's page, a service on its route's service tab, a pathway on its station's pathways flow view).
 //
 // The mapping is pure. What it needs to know about the dataset (a stop's location type and
 // parent, which trip uses a shape, ...) comes in as a `LinkLookup`, which
@@ -148,9 +148,9 @@ export const noticeLinkTarget = (ref: EntityRef, lookup: LinkLookup): LinkTarget
         null
       return station
         ? {
-            // /stations/pathways alone is an empty layout; the map view falls back to the flow
-            // view when the station's pathways have no coordinates.
-            to: "/stations/pathways/map/directional",
+            // /stations/pathways alone is an empty layout; only the flow editor selects a pathway from
+            // selectedPathwayId (the pathways map does not).
+            to: "/stations/pathways/flow/column",
             search: { selectedStationId: station, selectedPathwayId: ref.id },
           }
         : null
