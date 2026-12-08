@@ -1,7 +1,7 @@
 // The app's current data, edits included, as GTFS files for validation: the export's SQL
 // (exportingData.tsx, QueryHelper.tsx EditMergeQuery), optionally filtered to a sub-feed for a
 // recheck after a save (lib/gtfs-validation/recheck.ts).
-import { EditMergeQuery, checkTablesExist, generateDynamicSelectQuery } from "../QueryHelper"
+import { checkTablesExist, generateDynamicSelectQuery } from "../QueryHelper"
 
 // The export's files, as exportingData.tsx's Datafiles lists them (tests/recheck-subfeed.test.mjs
 // checks that the two stay the same).
@@ -104,6 +104,45 @@ export type FeedFile = { name: string; bytes: Uint8Array; rows: number }
 const quote = (value: string) => `'${value.replace(/'/g, "''")}'`
 const list = (values: readonly string[]) =>
   values.length === 0 ? "(NULL)" : `(${values.map(quote).join(", ")})`
+// (NOT IN (NULL) is never true.)
+const notIn = (column: string, values: readonly string[]) =>
+  values.length === 0 ? "TRUE" : `${column} NOT IN ${list(values)}`
+
+// Like EditMergeQuery (the export), with two fixes the export needs (see the B2 report): row ids
+// compare as text (the trips and calendar saves write text ids such as 'edit_<trip_id>' while the
+// imported row ids are integers, which makes the export's comparison throw), and an edit row whose
+// row id is no imported row's (those same saves, and their deletes 'del_<id>') replaces the
+// imported row with its merge id, as TripsView and CalendarView do.
+const mergeQuery = (
+  columns: readonly string[],
+  mapped: readonly string[],
+  table: string,
+  editTable: string,
+  mergeId: string,
+) => `
+  SELECT ${columns.join(", ")}
+  FROM (
+    SELECT edt.row_id, ${mapped.join(", ")}
+    FROM ${editTable} edt
+    WHERE edt.status IN ('new', 'edit', 'new edit')
+    UNION ALL
+    SELECT st.row_id, ${columns.join(", ")}
+    FROM ${table} st
+    WHERE NOT EXISTS (
+      SELECT 1 FROM ${editTable} edt
+      WHERE edt.status IN ('deleted', 'edit')
+        AND CAST(edt.row_id AS VARCHAR) = CAST(st.row_id AS VARCHAR)
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM ${editTable} edt
+      WHERE edt.status IN ('deleted', 'edit', 'new edit')
+        AND CAST(edt.${mergeId} AS VARCHAR) = CAST(st.${mergeId} AS VARCHAR)
+        AND (edt.status = 'new edit' OR NOT EXISTS (
+          SELECT 1 FROM ${table} b WHERE CAST(b.row_id AS VARCHAR) = CAST(edt.row_id AS VARCHAR)
+        ))
+    )
+  ) combined
+`
 
 const exportQuery = async (conn: any, file: (typeof EXPORT_FILES)[number]) => {
   const view = "view" in file ? file.view : undefined
@@ -115,7 +154,7 @@ const exportQuery = async (conn: any, file: (typeof EXPORT_FILES)[number]) => {
   )
   return {
     columns,
-    query: EditMergeQuery(columns, mapped, file.table, file.editTable, file.mergeId),
+    query: mergeQuery(columns, mapped, file.table, file.editTable, file.mergeId),
   }
 }
 
@@ -177,13 +216,19 @@ export const buildFeed = async (
     if (filter && file.table === "stop_times") {
       const cols = columns.join(", ")
       sql = `
-        SELECT ${cols} FROM (${query}) full_rows WHERE trip_id IN ${list(filter.trips)}
-        UNION ALL
-        SELECT ${cols} FROM (
-          SELECT ${cols}, row_number() OVER (PARTITION BY stop_id ORDER BY trip_id, stop_sequence) AS marker_rank
-          FROM (${query}) marker_rows
-          WHERE stop_id IN ${list(filter.markerStops)} AND trip_id NOT IN ${list(filter.trips)}
-        ) markers WHERE marker_rank = 1`
+        WITH ranked AS (
+          SELECT ${cols}, row_number() OVER () AS export_rank FROM (${query}) export_rows
+        ),
+        kept AS (
+          SELECT * FROM ranked WHERE trip_id IN ${list(filter.trips)}
+          UNION ALL
+          SELECT * EXCLUDE (marker_rank) FROM (
+            SELECT *, row_number() OVER (PARTITION BY stop_id ORDER BY trip_id, stop_sequence) AS marker_rank
+            FROM ranked
+            WHERE stop_id IN ${list(filter.markerStops)} AND ${notIn("trip_id", filter.trips)}
+          ) markers WHERE marker_rank = 1
+        )
+        SELECT ${cols} FROM kept ORDER BY export_rank`
     }
     const bytes = await copyCsv(conn, sql)
     files.push({ name: file.file, bytes, rows: countRows(bytes) })

@@ -19,8 +19,14 @@ import {
 } from "@/lib/duckdb/DataExporting/subFeed"
 import { logger } from "@/lib/logger"
 import type { ValidationOutcome } from "./client"
-import { ROW_KEY_COLUMNS, type EntityKind, type EntityRef } from "./entities"
-import { applyRecheck } from "./recheckMerge"
+import {
+  ROW_KEY_COLUMNS,
+  entityKey,
+  noticeSubjects,
+  type EntityKind,
+  type EntityRef,
+} from "./entities"
+import { applyRecheck, replaceAllNotices } from "./recheckMerge"
 import type { RecheckRunner } from "./recheckRunner"
 import { recheckFinished, recheckStarted } from "./recheckState"
 import type { NoticeRow } from "./report"
@@ -570,6 +576,86 @@ export const expandAffected = async (
   }
 }
 
+// ---------------------------------------------------------------- parse gate
+
+// A file with a row the loader cannot parse (one of these ERRORs) is UNPARSABLE_ROWS, and every
+// file validator that reads it is skipped for the whole feed (validate_core.sql, the files'
+// `parsed` flag; gtfs_validation_parsed in each rule). The core group's ERROR codes
+// (validate_registry.sql); missing_required_field is also a stop_times rule's, and is counted here
+// too, which can only cost a full validation, never a wrong result.
+const PARSE_ERRORS = new Set([
+  "csv_parsing_failed",
+  "duplicated_column",
+  "empty_column_name",
+  "empty_file",
+  "empty_required_file",
+  "invalid_character",
+  "invalid_color",
+  "invalid_date",
+  "invalid_float",
+  "invalid_integer",
+  "invalid_line_ending",
+  "invalid_row_length",
+  "invalid_time",
+  "invalid_timezone",
+  "invalid_url",
+  "missing_required_column",
+  "missing_required_field",
+  "missing_required_file",
+  "new_line_in_value",
+  "number_out_of_range",
+])
+
+// The sub-feed holds these files in part only; the others are complete.
+const PARTIAL_FILES = new Set(["stop_times.txt", "shapes.txt"])
+
+const noticeFile = (row: NoticeRow): string | null => {
+  if (row.filename) return row.filename
+  try {
+    const value = JSON.parse(row.notice) as { filename?: unknown }
+    return typeof value.filename === "string" ? value.filename : null
+  } catch {
+    return null
+  }
+}
+
+const unparsedFiles = (
+  rows: readonly NoticeRow[],
+  keep: (row: NoticeRow) => boolean = () => true,
+) => {
+  const files = new Set<string>()
+  for (const row of rows) {
+    if (!PARSE_ERRORS.has(row.code) || !keep(row)) continue
+    const file = noticeFile(row)
+    if (file) files.add(file)
+  }
+  return files
+}
+
+const sameSet = (a: ReadonlySet<string>, b: ReadonlySet<string>) =>
+  a.size === b.size && [...a].every((item) => b.has(item))
+
+// Whether the recheck can be merged: the files that do not parse are the same before the edit, in
+// the edited feed and in the sub-feed. For a complete file the sub-feed's state is the edited
+// feed's; a partial file also stays unparsable through stored parse errors outside A.
+export const parseGateHolds = (
+  stored: readonly NoticeRow[],
+  rechecked: readonly NoticeRow[],
+  affected: readonly EntityRef[],
+): boolean => {
+  const keys = new Set(affected.map(entityKey))
+  const before = unparsedFiles(stored)
+  const sub = unparsedFiles(rechecked)
+  const outside = unparsedFiles(
+    stored,
+    (row) =>
+      PARTIAL_FILES.has(noticeFile(row) ?? "") &&
+      !noticeSubjects(row).some((ref) => keys.has(entityKey(ref))),
+  )
+  const after = new Set([...sub, ...outside])
+  return sameSet(before, after) && sameSet(sub, after)
+}
+
 // ---------------------------------------------------------------- runner and stats
 
 let runner: RecheckRunner | null = null
@@ -589,6 +675,8 @@ export type RecheckStats = {
   ms: { snapshot: number; expand: number; build: number; validate: number; total: number }
   notices: { sub: number; added: number }
   merged: boolean
+  // the edit changed whether a file parses: the whole feed was validated
+  fallback: boolean
   error: string | null
 }
 
@@ -668,6 +756,7 @@ const runBatch = async (items: Queued[]) => {
     ms: { snapshot: 0, expand: 0, build: 0, validate: 0, total: 0 },
     notices: { sub: 0, added: 0 },
     merged: false,
+    fallback: false,
     error: null,
   }
   try {
@@ -694,9 +783,27 @@ const runBatch = async (items: Queued[]) => {
     }
     const rows = withRowKeys(outcome.notices, files)
     stats.notices.sub = rows.length
+    let next: StoredValidation
+    const affected = affectedRefs(context.affected)
+    if (parseGateHolds(start.outcome.notices ?? [], rows, affected)) {
+      next = applyRecheck(start, affected, rows)
+    } else {
+      // Whether a file parses changed (or differs between the sub-feed and the feed): the rules
+      // that read it turn off or on for the whole feed, so validate all of it.
+      stats.fallback = true
+      const all = await buildFeed(conn, null, sources)
+      for (const file of all) stats.files[file.name] = file.rows
+      const whole = await (await getRunner())(start.label, all, start.outcome.date)
+      if (whole.status !== "complete" || !whole.notices) {
+        throw new Error(
+          whole.status === "complete" ? "The validation returned no notices" : whole.message,
+        )
+      }
+      stats.ms.validate = performance.now() - t3
+      next = replaceAllNotices(start, withRowKeys(whole.notices, all))
+    }
     // A new import or a reset while this ran: its result belongs to a feed that is gone.
     if (getValidationStatus() !== start) return
-    const next = applyRecheck(start, affectedRefs(context.affected), rows)
     stats.notices.added =
       next.outcome.status === "complete"
         ? (next.outcome.notices ?? []).filter((row) => row.origin === "edit").length
