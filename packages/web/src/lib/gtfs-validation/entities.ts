@@ -302,6 +302,15 @@ export const noticeMentions = (row: NoticeRow): EntityRef[] => {
 
 export const entityKey = (ref: EntityRef): string => `${ref.kind}:${ref.id}`
 
+// "stop S1", "trip T1", ...: how the app names a subject in text.
+export const subjectLabel = (ref: EntityRef): string => `${ref.kind} ${ref.id}`
+
+// A notice code as a title: "stops_too_close" -> "Stops too close".
+export const codeTitle = (code: string): string => {
+  const words = code.replace(/_/g, " ").trim()
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
 // Parses `kind:id` (the Validation page's `subject` search parameter); null when malformed.
 export const parseEntityKey = (key: string): EntityRef | null => {
   const at = key.indexOf(":")

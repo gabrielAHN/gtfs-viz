@@ -39,11 +39,13 @@ export {
   NOTICE_SUBJECTS,
   ROW_KEY_COLUMNS,
   buildSubjectIndex,
+  codeTitle,
   entityKey,
   noticeFields,
   noticeMentions,
   noticeSubjects,
   parseEntityKey,
+  subjectLabel,
   type EntityKind,
   type EntityRef,
 } from "./entities"

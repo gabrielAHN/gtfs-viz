@@ -235,6 +235,9 @@ test("entity keys and the subject index", () => {
   assert.equal(e.parseEntityKey("station:x"), null)
   assert.equal(e.parseEntityKey("trip:"), null)
   assert.equal(e.parseEntityKey(":x"), null)
+  assert.equal(e.subjectLabel({ kind: "trip", id: "T1" }), "trip T1")
+  assert.equal(e.codeTitle("stops_too_close"), "Stops too close")
+  assert.equal(e.codeTitle("unused_shape"), "Unused shape")
   const rows = [
     row("stops_too_close", { stopId1: "A", stopId2: "B" }),
     row("stop_without_stop_time", { stopId: "A" }),
