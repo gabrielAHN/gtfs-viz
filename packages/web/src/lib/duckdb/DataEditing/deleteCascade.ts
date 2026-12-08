@@ -112,6 +112,43 @@ export const stopWithPartsSql = (stopIds: readonly string[]) => `
   )
   SELECT stop_id FROM parts`
 
+// What a deleted stop part needs is its imported row's id: StopsView drops an imported row when an
+// Edit row with the same row_id has status 'deleted', and the export's merge does the same by
+// stop_id. The marker copies the imported row (coordinates may be NULL: a generic node or a boarding
+// area has none). A part the user added or edited is only an Edit row: that goes. The marker is
+// written before the Edit rows are removed, because it reads the row_ids from StopsView.
+export const stopPartsDeletedSql = (stopIds: readonly string[]) => ({
+  mark: `
+    INSERT INTO EditStopTable (row_id, stop_id, stop_name, stop_lat, stop_lon, location_type_name,
+                               parent_station, level_id, wheelchair_status, status)
+    SELECT CAST(st.row_id AS VARCHAR), st.stop_id, st.stop_name, st.stop_lat, st.stop_lon,
+           st.location_type_name, st.parent_station, st.level_id, st.wheelchair_status, 'deleted'
+    FROM stops st
+    WHERE CAST(st.row_id AS VARCHAR) IN (
+      SELECT CAST(row_id AS VARCHAR) FROM StopsView
+      WHERE stop_id IN (${sqlList(stopIds)}) AND status IN ('', 'edit')
+    )
+  `,
+  clear: `DELETE FROM EditStopTable
+          WHERE stop_id IN (${sqlList(stopIds)}) AND status IN ('new', 'new edit', 'edit')`,
+})
+
+export const deleteStopPartsCascade = async (conn: any, stopIds: readonly string[]) => {
+  const parts = ids(stopIds)
+  if (parts.length === 0) return
+  const sql = stopPartsDeletedSql(parts)
+  await conn.query(sql.mark)
+  await conn.query(sql.clear)
+}
+
+// The stops below a stop (children, grandchildren, ...), not the stop itself.
+export const partsOfStop = async (conn: any, stopId: string): Promise<string[]> => {
+  const own = ids([stopId])
+  if (own.length === 0) return []
+  const all = ids((await executeQuery(conn, stopWithPartsSql(own))).map((row: any) => row.stop_id))
+  return all.filter((id) => id !== own[0])
+}
+
 export const pathwaysOfStopsSql = (stopIds: readonly string[]) =>
   `SELECT pathway_id FROM PathwaysView
    WHERE from_stop_id IN (${sqlList(stopIds)}) OR to_stop_id IN (${sqlList(stopIds)})`
