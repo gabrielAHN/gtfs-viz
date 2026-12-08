@@ -619,6 +619,8 @@ async function pageRun({ files, date, plan, compare, label }) {
             runningAtResolve,
             lastError: app.getRecheckState().lastError,
             sameStored: app.getValidationStatus() === before,
+            sameOutcome: app.getValidationStatus()?.outcome === before?.outcome,
+            outdated: app.getValidationStatus()?.outdated?.reason ?? null,
             storedAfter: app.getValidationStatus() === null ? null : "a stored validation",
           }
           result.ok = expect(result, before)
@@ -627,11 +629,13 @@ async function pageRun({ files, date, plan, compare, label }) {
         }
         runnerFails = true
         await checkOnly(
-          "a failed recheck leaves the save and the stored validation alone",
+          "a failed recheck leaves the save and the notices alone and marks the report out of date",
           () => editStop("A30-1", { name: "Fails" }),
           (r) =>
             r.error === null &&
-            r.sameStored &&
+            !r.sameStored &&
+            r.sameOutcome &&
+            r.outdated === "Rechecking an edit failed: test: the validation database is gone" &&
             /validation database is gone/.test(r.lastError ?? ""),
         )
         runnerFails = false

@@ -1143,6 +1143,9 @@ try {
         n.filename,
         JSON.stringify(n.fields),
       ])
+      // Only the new notice is Edited: notices the recheck found again unchanged (the LAKE
+      // entrances' same_name_and_description_for_stop) keep their row numbers.
+      assert.equal(edits.length, 1, `Edited notices: ${JSON.stringify(s.entry.data.editNotices)}`)
       assert.equal(
         s.entry.data.page.note,
         `Validation report for bart-ok.zip, for service on 2026-12-01. ${edits.length === 1 ? "1 notice was" : `${edits.length} notices were`} found by rechecking edits.`,
@@ -1170,6 +1173,7 @@ try {
         0,
         "the stops_too_close notice the edit made is gone",
       )
+      assert.equal(left.length, 0, `Edited notices after moving back: ${JSON.stringify(left)}`)
       assert.equal(
         await menuButton(page).getAttribute("aria-label"),
         `Menu, ${BART_WARNINGS_LABEL}`,

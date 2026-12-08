@@ -1284,7 +1284,7 @@ export default function FileImporter() {
       {LoadingState && (
         <>
           <div className="w-full max-w-md space-y-2">
-            <Progress className="w-full m-4" value={uploadProgress} max={100} />
+            <Progress className="m-4 w-auto" value={uploadProgress} max={100} />
             <div className="flex items-baseline justify-between gap-3 px-4">
               <p className="text-sm text-muted-foreground truncate" title={uploadMessage}>
                 {uploadMessage}
