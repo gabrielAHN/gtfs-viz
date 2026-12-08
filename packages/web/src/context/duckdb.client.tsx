@@ -1,7 +1,7 @@
 import React, { createContext, useState, useContext, ReactNode, FC, useEffect, useRef } from "react"
 import { useNavigate } from "@tanstack/react-router"
 import { useQueryClient } from "@tanstack/react-query"
-import DuckDB, { disposeDuckDB, deleteSessionDatabase, getStorageMode } from "./duckdbConfig"
+import DuckDB, { disposeDuckDB, deleteSessionDatabase } from "./duckdbConfig"
 import { DuckDBContextType } from "@/types/objectTypes"
 import { logger } from "@/lib/logger"
 import { resetProceduresFlag } from "@/lib/duckdb/DataFetching/pathways/fetchStationPathways"
@@ -72,7 +72,6 @@ export const DuckDBProvider: FC<{ children: ReactNode }> = ({ children }) => {
   )
 
   const [isResetting, setIsResetting] = useState<boolean>(false)
-  const [datasetClosed, setDatasetClosed] = useState<boolean>(false)
   const [storage, setStorage] = useState<"opfs" | "memory" | "unknown">("unknown")
   const [loadingMessage, setLoadingMessage] = useState<string>("")
   const [loadingSubMessage, setLoadingSubMessage] = useState<string>("")
@@ -410,38 +409,6 @@ export const DuckDBProvider: FC<{ children: ReactNode }> = ({ children }) => {
     logger.log("✅ Database reset complete - ready for new data")
   }
 
-  // Runs `task` with the dataset's database closed: its worker ends, which gives back all of its
-  // memory (also the peak an import left behind), and the dataset is reopened from its OPFS file
-  // afterwards, also when `task` throws. Pages wait meanwhile (no connection). A database in memory
-  // (no OPFS, e.g. plain http) would lose the dataset, so it stays open then.
-  const runWithDatasetClosed = async <T,>(task: () => Promise<T>): Promise<T> => {
-    if (cliProfile || getStorageMode() !== "opfs" || !connInstance) return task()
-    initGenRef.current++
-    await initInFlightRef.current?.catch(() => {})
-    setDatasetClosed(true)
-    setDbInstance(null)
-    setConnInstance(null)
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    // A terminated database never answers the queries it was running; cancelled, they run again
-    // on the reopened one instead of staying pending.
-    await queryClient.cancelQueries()
-    await disposeDuckDB({ keepSession: true })
-    logger.log("Closed the dataset's database for validation")
-    try {
-      return await task()
-    } finally {
-      try {
-        await initializeDuckDB()
-        void queryClient.invalidateQueries()
-        logger.log("Reopened the dataset's database")
-      } catch (error) {
-        logger.error("Could not reopen the dataset's database:", error)
-      } finally {
-        setDatasetClosed(false)
-      }
-    }
-  }
-
   if (initializationError) {
     return (
       <main role="alert" className="m-6 rounded border border-red-500 p-6 break-words">
@@ -475,8 +442,6 @@ export const DuckDBProvider: FC<{ children: ReactNode }> = ({ children }) => {
         hasCalendar,
         refreshDataAvailability,
         resetDb,
-        runWithDatasetClosed,
-        datasetClosed,
         storage,
         isResetting,
         setIsResetting,

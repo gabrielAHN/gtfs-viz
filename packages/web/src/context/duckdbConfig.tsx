@@ -301,17 +301,11 @@ function DuckDB(): Promise<DuckDBInstance> {
   return instancePromise
 }
 
-// Terminates the app's database worker, which gives back all the memory it holds (WebAssembly memory
-// only grows, so a worker keeps the peak of its biggest import until it ends). keepSession: the
-// session's OPFS file stays this tab's, heartbeat and all, so the next DuckDB() reopens it with the
-// dataset and no other tab removes it meanwhile.
-export async function disposeDuckDB({
-  keepSession = false,
-}: { keepSession?: boolean } = {}): Promise<void> {
+export async function disposeDuckDB(): Promise<void> {
   const pending = instancePromise
   instancePromise = null
   storageMode = "unknown"
-  if (!keepSession) stopHeartbeat()
+  stopHeartbeat()
   if (!pending) return
   try {
     const { conn, db } = await pending

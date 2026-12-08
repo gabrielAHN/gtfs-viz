@@ -1,4 +1,4 @@
-// The stored validation behind the header's Validation status item
+// The stored validation behind the header menu's Validation item
 // (src/lib/gtfs-validation/status.ts): persist and restore through sessionStorage, the quota
 // fallback, malformed JSON, clear and subscribe; the badge and accessible name for every outcome;
 // the zip check and the validation a browser import makes before it imports (importFlow.ts) with

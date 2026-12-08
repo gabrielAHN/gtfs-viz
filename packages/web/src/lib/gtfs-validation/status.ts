@@ -1,6 +1,7 @@
-// The validation report of the dataset being imported or shown, for the header's Validation status
-// item, the Validation status page and the importer's failure viewer. There is one only after a
-// validation the user asked for, or after a failed import (onDemand.ts). Kept in sessionStorage (the lifetime of
+// The validation report of the dataset being imported or shown, for the header menu's Validation
+// item, the Validation page, each selection's status and the importer's failure viewer. A browser
+// import validates the feed first (importFlow.ts) and stores it here; saving an edit rechecks the
+// edited parts and merges the result (recheck.ts). Kept in sessionStorage (the lifetime of
 // gtfs_data_initialized), so a reload keeps the report. Never throws.
 import { useSyncExternalStore } from "react"
 import { gtfsToolsCommand, type ValidationOutcome } from "./client"

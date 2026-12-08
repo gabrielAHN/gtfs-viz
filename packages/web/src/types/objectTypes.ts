@@ -17,10 +17,6 @@ export interface DuckDBContextType {
   hasCalendar: boolean
   refreshDataAvailability: () => Promise<void>
   resetDb: () => Promise<void>
-  // Runs a task with the dataset's database closed (its memory given back), then reopens it.
-  runWithDatasetClosed: <T>(task: () => Promise<T>) => Promise<T>
-  // The dataset's database is closed by runWithDatasetClosed.
-  datasetClosed: boolean
   storage: "opfs" | "memory" | "unknown"
   isResetting: boolean
   setIsResetting: (value: boolean) => void
