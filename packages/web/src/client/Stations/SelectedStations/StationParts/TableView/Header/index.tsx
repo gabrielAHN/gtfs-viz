@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 import { BiPencil, BiTrash } from "react-icons/bi"
 import { useDuckDB } from "@/context/duckdb.client"
 import TableSelectionHeader from "@/components/table/TableSelectionHeader"
+import SubjectStatus from "@/client/ValidationReport/SubjectStatus"
 
 function Header({ setOpen, ClickInfo, setClickInfo }) {
   const { conn } = useDuckDB()
@@ -33,6 +34,9 @@ function Header({ setOpen, ClickInfo, setClickInfo }) {
       onClose={() => setClickInfo(undefined)}
       emptyMessage="Select a row to view actions"
     >
+      {ClickInfo?.stop_id && (
+        <SubjectStatus subjects={[{ kind: "stop", id: String(ClickInfo.stop_id) }]} />
+      )}
       {ClickInfo?.location_type_name !== "Station" && (
         <div className="grid grid-cols-2 gap-2">
           <Button

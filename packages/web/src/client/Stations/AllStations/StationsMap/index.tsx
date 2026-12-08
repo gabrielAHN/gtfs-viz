@@ -25,6 +25,7 @@ import MapContainer from "@/components/maps/MapContainer"
 import MapLegend from "@/components/maps/MapLegend"
 import { createStationsTable, createStopsView } from "@/lib/extensions"
 import { RouteChipsForStop } from "@/components/routes/RouteChips"
+import { StationStatus } from "@/client/ValidationReport/SubjectStatus"
 
 function StationsMap({ data, setOpen, ClickInfo, setClickInfo, externalViewState }) {
   const duckDB = useDuckDB()
@@ -140,6 +141,7 @@ function StationsMap({ data, setOpen, ClickInfo, setClickInfo, externalViewState
             actions={
               <TooltipProvider delayDuration={300}>
                 <div className="space-y-2">
+                  <StationStatus stationId={String(clickData.stop_id)} />
                   {hasStopTimes && (
                     <div className="rounded-md border p-2">
                       <div className="mb-2 text-xs font-medium text-muted-foreground">Routes</div>
