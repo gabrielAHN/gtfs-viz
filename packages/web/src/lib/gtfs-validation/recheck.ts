@@ -92,6 +92,12 @@ const inList = (values: Iterable<string>) => {
   return items.length === 0 ? "(NULL)" : `(${items.map(quote).join(", ")})`
 }
 
+// (NOT IN (NULL) is never true.)
+const notInList = (column: string, values: Iterable<string>) => {
+  const items = [...values]
+  return items.length === 0 ? "TRUE" : `${column} NOT IN ${inList(items)}`
+}
+
 const rowsOf = async (conn: any, sql: string): Promise<Record<string, unknown>[]> => {
   const result = await conn.query(sql)
   return result.toArray().map((row: any) => {
@@ -569,10 +575,38 @@ export const expandAffected = async (
       filter: { trips: [...full], markerStops: [...A.stops], shapes: [...shapes] },
     }
   }
+  // No trip of A: stop_times (and shapes, when A has none) would be empty or hold marker rows
+  // only, and an empty file does not parse. One filler row (and its shape) of a trip whose route,
+  // service, shape and first stop are not in A keeps both files parsing; the rules then say things
+  // only about the filler, which the merge leaves out.
+  let fillerTrip: string | null = null
+  const shapes = new Set(A.shapes)
+  if (trips && stopTimes) {
+    const shape = col(sources, "trips", "shape_id")
+    const [filler] = await rowsOf(
+      conn,
+      `SELECT t.trip_id, ${shape} AS shape_id FROM ${trips} t
+       WHERE ${notInList("t.trip_id", A.trips)} AND ${notInList("t.route_id", A.routes)}
+         AND ${notInList("t.service_id", A.services)}
+         AND (${shape} IS NULL OR ${notInList(String(shape), A.shapes)})
+         AND (SELECT st.stop_id FROM ${stopTimes} st WHERE st.trip_id = t.trip_id
+              ORDER BY st.stop_sequence LIMIT 1) IS NOT NULL
+         AND ${notInList(
+           `(SELECT st.stop_id FROM ${stopTimes} st WHERE st.trip_id = t.trip_id ORDER BY st.stop_sequence LIMIT 1)`,
+           A.stops,
+         )}
+       ORDER BY t.trip_id LIMIT 1`,
+    )
+    if (filler) {
+      fillerTrip = text(filler.trip_id)
+      const id = text(filler.shape_id)
+      if (id && shapes.size === 0) shapes.add(id)
+    }
+  }
   return {
     affected: A,
     contextTrips,
-    filter: { trips: [...full], markerStops: [...A.stops], shapes: [...A.shapes] },
+    filter: { trips: [...full], markerStops: [...A.stops], shapes: [...shapes], fillerTrip },
   }
 }
 
@@ -785,7 +819,8 @@ const runBatch = async (items: Queued[]) => {
     stats.notices.sub = rows.length
     let next: StoredValidation
     const affected = affectedRefs(context.affected)
-    if (parseGateHolds(start.outcome.notices ?? [], rows, affected)) {
+    const storedRows = start.outcome.status === "complete" ? (start.outcome.notices ?? []) : []
+    if (parseGateHolds(storedRows, rows, affected)) {
       next = applyRecheck(start, affected, rows)
     } else {
       // Whether a file parses changed (or differs between the sub-feed and the feed): the rules

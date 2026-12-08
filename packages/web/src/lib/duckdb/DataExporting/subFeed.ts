@@ -97,6 +97,9 @@ export type SubFeedFilter = {
   markerStops: readonly string[]
   // shapes: every point of these shapes
   shapes: readonly string[]
+  // stop_times: the first row of this trip, so the file is never empty (an empty file does not
+  // parse, which turns rules off feed-wide); the recheck picks a trip with nothing in A
+  fillerTrip?: string | null
 }
 
 export type FeedFile = { name: string; bytes: Uint8Array; rows: number }
@@ -227,6 +230,14 @@ export const buildFeed = async (
             FROM ranked
             WHERE stop_id IN ${list(filter.markerStops)} AND ${notIn("trip_id", filter.trips)}
           ) markers WHERE marker_rank = 1
+          UNION ALL
+          SELECT * FROM (
+            SELECT * FROM ranked
+            WHERE trip_id = ${filter.fillerTrip ? quote(filter.fillerTrip) : "NULL"}
+              AND ${notIn("trip_id", filter.trips)}
+              AND ${notIn("stop_id", filter.markerStops)}
+            ORDER BY stop_sequence LIMIT 1
+          ) filler
         )
         SELECT ${cols} FROM kept ORDER BY export_rank`
     }
