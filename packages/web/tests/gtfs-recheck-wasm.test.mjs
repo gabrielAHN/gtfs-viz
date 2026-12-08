@@ -12,10 +12,11 @@
 // The page bundles the app's real modules with esbuild and sets its database up as the app does:
 // the zip (built from the feed's files) goes through importGTFSFromZip and setupGTFSData. S0 is a
 // full validation of the unedited export (lib/duckdb/DataExporting/subFeed.ts buildFeed, the
-// export's SQL) in the app's validation database (openValidationDuckDB); it becomes the stored
-// validation. Then each edit goes through the app's own save function, which rechecks (S_k), and F_k
-// is a full validation of the edited export; S_k and F_k, normalised (no origin, rowKey or row
-// numbers; JSON keys sorted), must be equal as multisets.
+// export's SQL) in the app's validation database (openValidationDuckDB), its row keys read as the
+// import reads them (resolveRowKeys); it becomes the stored validation. Then each edit goes through
+// the app's own save function, which rechecks (S_k), and F_k is a full validation of the edited
+// export; S_k and F_k, normalised (no origin, rowKey or row numbers; JSON keys sorted) and each with
+// the entities and the row it is about (noticeSubjects, rowPosition), must be equal as multisets.
 import assert from "node:assert/strict"
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises"
 import { createServer } from "node:http"
@@ -68,7 +69,13 @@ const normalise = (row) => {
   } catch {
     notice = row.notice
   }
-  return JSON.stringify([row.code, row.severity, row.filename ?? null, notice])
+  return JSON.stringify([
+    row.code,
+    row.severity,
+    row.filename ?? null,
+    notice,
+    row.identity ?? null,
+  ])
 }
 // What one multiset has more than the other.
 const difference = (a, b) => {
@@ -88,10 +95,14 @@ import JSZip from "jszip"
 import setupGTFSData, { importGTFSFromZip } from "@/lib/gtfs-ingestion"
 import { buildFeed, exportSources } from "@/lib/duckdb/DataExporting/subFeed"
 import { memoryFeedRunner } from "@/lib/gtfs-validation/recheckRunner"
+import { openValidationDuckDB } from "@/context/duckdbConfig"
+import { entityKey, noticeSubjects, rowPosition } from "@/lib/gtfs-validation/entities"
 import {
   configureRecheckRunner,
   getLastRecheckStats,
   rechecksIdle,
+  revalidateAll,
+  stopRechecks,
   withRowKeys,
 } from "@/lib/gtfs-validation/recheck"
 import { getValidationStatus, setValidationStatus } from "@/lib/gtfs-validation/status"
@@ -120,8 +131,12 @@ import {
   saveStopTimesEdits,
   saveTripEdit,
 } from "@/lib/duckdb/DataFetching/fetchRouteData"
+// Which entities and which of their rows a notice is about, as the recheck merge tells them apart.
+const findingIdentity = (row) =>
+  noticeSubjects(row).map(entityKey).sort().join(" ") + " @ " + rowPosition(row)
 window.__app = {
   JSZip, setupGTFSData, importGTFSFromZip, buildFeed, exportSources, memoryFeedRunner,
+  openValidationDuckDB, findingIdentity, revalidateAll, stopRechecks,
   configureRecheckRunner, getLastRecheckStats, rechecksIdle, withRowKeys, getValidationStatus, setValidationStatus, getRecheckState,
   mutationAddStationFn, mutationEditStationFn, mutationDeleteStationFn, mutationDowngradeToStopFn, deleteStop, revertEditRows,
   mutationEditRouteFn, mutationDeleteRouteFn, deleteServiceCascade,
@@ -172,12 +187,13 @@ async function pageRun({ files, date, plan, compare, label }) {
     // behaviour checks swap these in
     let runnerDelay = 0
     let runnerFails = false
-    app.configureRecheckRunner(async (name, feed, day) => {
+    let runnerOverride = null
+    app.configureRecheckRunner(async (name, feed, day, options) => {
       runnerCalls++
       lastSub = feed
       if (runnerDelay) await new Promise((r) => setTimeout(r, runnerDelay))
       if (runnerFails) throw new Error("test: the validation database is gone")
-      return runner(name, feed, day)
+      return (runnerOverride ?? runner)(name, feed, day, options)
     })
     const decode = (feed, name) => {
       const file = feed?.find((f) => f.name === name)
@@ -191,6 +207,24 @@ async function pageRun({ files, date, plan, compare, label }) {
         notice = JSON.stringify(value, Object.keys(value).sort())
       } catch {}
       return `${row.code} ${notice}`
+    }
+    // Two stop times of one trip with the same row-level notice (equal apart from row numbers): the
+    // trip, and the stop_sequence of the first of the two in stored order.
+    const repeatedRowNotice = (notices) => {
+      const seen = new Map()
+      for (const row of notices) {
+        if (row.filename !== "stop_times.txt" || !row.rowKey?.trip_id) continue
+        const id = `${row.rowKey.trip_id}\u0000${plain(row)}`
+        const first = seen.get(id)
+        if (first)
+          return {
+            tripId: String(first.rowKey.trip_id),
+            stopSequence: Number(first.rowKey.stop_sequence),
+            code: first.code,
+          }
+        seen.set(id, row)
+      }
+      return null
     }
     // For notices on one side only: the stop_times lines of their trips in both feeds.
     const explain = (stored, full, feed) => {
@@ -221,7 +255,7 @@ async function pageRun({ files, date, plan, compare, label }) {
       const start = performance.now()
       const feed = await app.buildFeed(conn, null)
       const built = performance.now()
-      const outcome = await runner(label, feed, date)
+      const outcome = await runner(label, feed, date, { resolveRowKeys: true })
       if (outcome.status !== "complete")
         throw new Error(`full validation: ${outcome.status} ${outcome.message}`)
       return {
@@ -245,11 +279,13 @@ async function pageRun({ files, date, plan, compare, label }) {
         mode: "statements",
         summary: s0.summary,
         counts: { errors: 0, warnings: 0, infos: 0 },
-        // The validation client gives each row-level notice its row's ids (rowKey) when it reads
-        // the outcome at import; the recheck needs them to find the stored notices of a row.
-        notices: app.withRowKeys(s0.notices, s0.feed),
+        // The validation client gives the row-level notices their row's ids (rowKey) when it reads
+        // the outcome at import, as fullValidation does; the recheck needs them to find the stored
+        // notices of a row.
+        notices: s0.notices,
       },
     })
+    const identified = (row) => ({ ...row, identity: app.findingIdentity(row) })
     const steps = []
     const step = async (name, how, run) => {
       const before = app.getValidationStatus()
@@ -278,13 +314,13 @@ async function pageRun({ files, date, plan, compare, label }) {
         recheckState: app.getRecheckState(),
         merged: stored !== before,
         stats,
-        stored: stored.outcome.notices,
+        stored: stored.outcome.notices.map(identified),
         storedSummary: stored.outcome.summary,
         storedCounts: stored.outcome.counts,
       }
       if (compare) {
         const full = await fullValidation()
-        result.full = full.notices
+        result.full = full.notices.map(identified)
         result.fullRows = full.rows
         result.fullMs = { build: full.buildMs, validate: full.validateMs }
         result.explain = explain(stored.outcome.notices, full.notices, full.feed)
@@ -349,6 +385,25 @@ async function pageRun({ files, date, plan, compare, label }) {
     const behaviour = []
     try {
       if (plan === "bart") {
+        // Only in a feed that has two stop times of one trip with the same row-level notice, such
+        // as rows-feed (BART with stop_headsign and pickup_type set on two stop times of trip
+        // 1965118). The first of the two is removed in the trip's stop-times editor: the recheck must
+        // keep the notice of the row that still has the problem, not the removed row's.
+        const twin = repeatedRowNotice(s0.notices)
+        note(
+          `two stop times with the same notice: ${twin ? JSON.stringify(twin) : "none in this feed"}`,
+        )
+        if (twin)
+          await step(
+            "remove one of two stop times with the same notice",
+            "saveStopTimesEdits",
+            async () =>
+              app.saveStopTimesEdits(
+                conn,
+                twin.tripId,
+                (await tripStops(twin.tripId)).filter((s) => s.stop_sequence !== twin.stopSequence),
+              ),
+          )
         const a10 = await stopRow("A10-1")
         const a20 = await stopRow("A20-1")
         await step("move a stop next to another", "mutationEditStationFn", () =>
@@ -684,6 +739,58 @@ async function pageRun({ files, date, plan, compare, label }) {
             /validation database is gone/.test(r.lastError ?? ""),
         )
         runnerFails = false
+        // What an import does before it replaces the feed (FileImporter resetBeforeNewUpload): a
+        // running Validate again of the whole feed stops at once and its database is terminated.
+        const opened = []
+        const disposed = []
+        runnerOverride = app.memoryFeedRunner(async () => {
+          const scratch = await app.openValidationDuckDB()
+          opened.push(performance.now())
+          return {
+            ...scratch,
+            dispose: async () => {
+              disposed.push(performance.now())
+              return scratch.dispose()
+            },
+          }
+        })
+        const stop = {}
+        await checkOnly(
+          "an import stops a running Validate again at once",
+          async (before) => {
+            const begun = performance.now()
+            let settled = false
+            const validating = app.revalidateAll(conn).finally(() => (settled = true))
+            while (!opened.length) await new Promise((r) => setTimeout(r, 10))
+            // Into the validation: the extension loads, the files are read, the rules run.
+            await new Promise((r) => setTimeout(r, 700))
+            stop.runningAtStop = !settled && app.getRecheckState().running === 1
+            stop.disposedBeforeStop = disposed.length
+            const t = performance.now()
+            app.setValidationStatus(null)
+            await app.stopRechecks()
+            stop.stopMs = Math.round(performance.now() - t)
+            stop.disposedAtStop = disposed.length
+            await validating
+            stop.totalMs = Math.round(performance.now() - begun)
+            stop.wholeFeedMs = Math.round(s0.validateMs)
+            app.setValidationStatus(before)
+          },
+          (r) => {
+            Object.assign(r, stop)
+            return (
+              r.error === null &&
+              stop.runningAtStop &&
+              stop.disposedBeforeStop === 0 &&
+              stop.disposedAtStop >= 1 &&
+              stop.stopMs < 1_000 &&
+              stop.totalMs < stop.wholeFeedMs &&
+              r.lastError === null &&
+              r.sameStored
+            )
+          },
+        )
+        runnerOverride = null
         runnerDelay = 16_000
         await checkOnly(
           "a recheck over 15 s: the save resolves, the recheck finishes in the background",
@@ -994,7 +1101,7 @@ test(
       )
     }
     for (const b of out.behaviour) assert.ok(b.ok, `${b.name}: ${JSON.stringify(b)}`)
-    if (plan === "bart") assert.equal(out.behaviour.length, 6)
+    if (plan === "bart") assert.equal(out.behaviour.length, 7)
     for (const s of scenarios) {
       assert.equal(s.error, null, `${s.name}: the save failed`)
       assert.equal(s.recheck?.error ?? null, null, `${s.name}: the recheck failed`)

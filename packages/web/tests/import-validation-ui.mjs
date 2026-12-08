@@ -40,6 +40,10 @@
 //     feed is too large to validate in the browser and gives the gtfs-tools command
 //   12 mobile 390x844: the sheet lists the items, the Validation page has no horizontal overflow; the
 //     dark theme: the Validation page with a row preview open
+//   13 a report marked out of date: Validate again runs to its end once (its time), then again with
+//     Menu > Import while it runs: its validation database (a DuckDB-WASM worker) closes in under
+//     60% of the time a whole run still had left, nothing is stored, and bart-ok.zip imported next
+//     validates as usual
 // Writes <out>/result.json, the screenshots and the downloaded report files.
 import assert from "node:assert/strict"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
@@ -1486,6 +1490,105 @@ try {
         label: BART_WARNINGS_LABEL,
         badge: "146",
       })
+      await context.close()
+    },
+  )
+
+  // ---- 13 ------------------------------------------------------------------------------------
+  await scenario(
+    "13 Validate again, then Menu > Import: its validation database closes, the next import validates",
+    async (s) => {
+      const { context, page } = await openApp()
+      await upload(page, feed("bart-ok.zip"))
+      await waitForApp(page)
+      // A report the app marked out of date (a recheck that could not run), set through the app's
+      // own status module (the Vite dev server, whose root is src/, serves the same instance).
+      const markOutdated = () =>
+        page.evaluate(async () => {
+          const status = await import("/lib/gtfs-validation/status.ts")
+          status.setValidationStatus({
+            ...status.getValidationStatus(),
+            outdated: { reason: "Rechecking an edit failed: test" },
+          })
+        })
+      const banner = page.getByTestId("validation-outdated")
+      // Validate again: its validation database is a DuckDB-WASM worker of its own.
+      const validateAgain = async () => {
+        const opened = page.waitForEvent("worker", {
+          predicate: (worker) => /duckdb/i.test(worker.url()),
+          timeout: 60_000,
+        })
+        await banner.getByRole("button", { name: "Validate again" }).click()
+        const worker = await opened
+        const run = { openedAt: Date.now(), closedAt: null }
+        worker.on("close", () => (run.closedAt = Date.now()))
+        return run
+      }
+      const untilClosed = async (run, ms) => {
+        for (let waited = 0; run.closedAt === null && waited < ms; waited += 50) {
+          await page.waitForTimeout(50)
+        }
+      }
+      await markOutdated()
+      await validationPage(page)
+      await banner.waitFor()
+      // Once to its end (it clears the mark): how long a whole run keeps its database open here.
+      const whole = await validateAgain()
+      await banner.waitFor({ state: "detached", timeout: 120_000 })
+      await untilClosed(whole, 10_000)
+      assert.ok(whole.closedAt !== null, "a whole Validate again closes its database")
+      const wholeMs = whole.closedAt - whole.openedAt
+
+      // Again, and Menu > Import while it runs.
+      await markOutdated()
+      await banner.waitFor()
+      const run = await validateAgain()
+      await banner.getByRole("button", { name: "Checking…" }).waitFor()
+      await page.waitForTimeout(500)
+      const runningAtImport = run.closedAt === null
+      await s.shot(page, "13-validating")
+      await menuButton(page).click()
+      const item = page
+        .getByRole("menu", { name: "Menu" })
+        .getByRole("menuitem", { name: "Import" })
+      await item.waitFor()
+      const clicked = Date.now()
+      await item.click()
+      await page.getByRole("button", { name: "Upload GTFS Zip File" }).waitFor({ timeout: 60_000 })
+      await untilClosed(run, wholeMs + 10_000)
+      s.entry.data = {
+        wholeMs,
+        runningAtImport,
+        importAfterMs: clicked - run.openedAt,
+        openMs: run.closedAt === null ? null : run.closedAt - run.openedAt,
+        closeMs: run.closedAt === null ? null : run.closedAt - clicked,
+        storedAfterImport: await stored(page),
+      }
+      assert.ok(runningAtImport, "Validate again still ran when Import was chosen")
+      // Stopped, not run to its end: after Import it closed in well under the time a whole run
+      // still had left.
+      const left = wholeMs - s.entry.data.importAfterMs
+      assert.ok(
+        s.entry.data.closeMs !== null && s.entry.data.closeMs < left * 0.6,
+        `closed ${s.entry.data.closeMs} ms after Import; a whole run had ${left} ms left`,
+      )
+      assert.equal(s.entry.data.storedAfterImport, null, "nothing stored after Import")
+      await s.shot(page, "13-importer")
+
+      // The next import validates and stores its report as usual.
+      await upload(page, feed("bart-ok.zip"))
+      await waitForApp(page)
+      const next = await page.evaluate(() =>
+        JSON.parse(sessionStorage.getItem("gtfs_validation_status")),
+      )
+      s.entry.data.next = {
+        counts: next.outcome.counts,
+        outdated: next.outdated ?? null,
+        menu: await menuButton(page).getAttribute("aria-label"),
+      }
+      assert.deepEqual(s.entry.data.next.counts, { errors: 0, warnings: 146, infos: 45 })
+      assert.equal(s.entry.data.next.outdated, null)
+      assert.equal(s.entry.data.next.menu, `Menu, ${BART_WARNINGS_LABEL}`)
       await context.close()
     },
   )
