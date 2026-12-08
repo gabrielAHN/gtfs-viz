@@ -123,3 +123,78 @@ test("the recheck seeds of a deleted stop include its parts and the pathways tou
   assert.deepEqual(await stopDeleteSeeds(failing, ["S"], ["PARENT"]), { stops: ["S", "PARENT"] })
   assert.deepEqual(await stopDeleteSeeds(failing, [undefined], []), { stops: [] })
 })
+
+test("a deleted stop's parts get a marker keyed by the imported row_id, with or without coordinates", async () => {
+  const { stopPartsDeletedSql, deleteStopPartsCascade } = await load(
+    "src/lib/duckdb/DataEditing/deleteCascade.ts",
+  )
+  const { mark, clear } = stopPartsDeletedSql(["GN", "o'brien"])
+  // The imported row is copied whole, so a part without coordinates (NULL) is marked like the rest.
+  assert.match(mark, /INSERT INTO EditStopTable/)
+  assert.match(
+    mark,
+    /SELECT CAST\(st\.row_id AS VARCHAR\), st\.stop_id, st\.stop_name, st\.stop_lat, st\.stop_lon/,
+  )
+  assert.match(mark, /, 'deleted'\s+FROM stops st/)
+  assert.doesNotMatch(
+    mark,
+    /stop_lat\s+IS NOT NULL|stop_lat\s*>|stop_lat\s*<>/,
+    "no coordinate filter",
+  )
+  // The ids come from StopsView (the part may be edited: its Edit row carries the imported row_id).
+  assert.match(
+    mark,
+    /FROM StopsView\s+WHERE stop_id IN \('GN', 'o''brien'\) AND status IN \('', 'edit'\)/,
+  )
+  assert.match(
+    clear,
+    /DELETE FROM EditStopTable\s+WHERE stop_id IN \('GN', 'o''brien'\) AND status IN \('new', 'new edit', 'edit'\)/,
+  )
+  // the marker is written before the Edit rows go (it reads the row_ids from StopsView)
+  const conn = fakeConn()
+  await deleteStopPartsCascade(conn, ["GN", "BA", "", null])
+  assert.equal(conn.log.length, 2)
+  assert.match(conn.log[0], /INSERT INTO EditStopTable/)
+  assert.match(conn.log[1], /DELETE FROM EditStopTable/)
+  assert.match(conn.log[0], /IN \('GN', 'BA'\)/)
+  const none = fakeConn()
+  await deleteStopPartsCascade(none, [])
+  assert.deepEqual(none.log, [], "no parts, no statements")
+})
+
+test("the parts of a stop are every stop below it, not the stop itself", async () => {
+  const { partsOfStop, stopWithPartsSql } = await load(
+    "src/lib/duckdb/DataEditing/deleteCascade.ts",
+  )
+  const conn = fakeConn({
+    "WITH RECURSIVE": [
+      { stop_id: "S" },
+      { stop_id: "GN" },
+      { stop_id: "P1" },
+      { stop_id: "BA1" },
+      { stop_id: "BA2" },
+    ],
+  })
+  assert.deepEqual(await partsOfStop(conn, "S"), ["GN", "P1", "BA1", "BA2"])
+  // no filter on coordinates anywhere in the set's query
+  assert.doesNotMatch(stopWithPartsSql(["S"]), /stop_lat|stop_lon/)
+  assert.deepEqual(await partsOfStop(fakeConn(), ""), [])
+})
+
+test("deleting a station or a stop deletes every part and the pathways of all of them", async () => {
+  const { readFile } = await import("node:fs/promises")
+  const source = await readFile(`${webRoot}src/lib/duckdb/DataEditing/editingFn.tsx`, "utf8")
+  for (const fn of ["mutationDeleteStationFnWrites", "deleteStopWrites"]) {
+    const start = source.indexOf(`const ${fn} =`)
+    assert.ok(start > 0, fn)
+    const body = source.slice(start, source.indexOf("\nconst ", start + 10))
+    assert.match(body, /partsOfStop\(conn, /, `${fn} reads the parts below the stop`)
+    assert.match(body, /deleteStopPartsCascade\(conn, partIds\)/, `${fn} marks them deleted`)
+    assert.match(
+      body,
+      /deletePathwaysOfStopsCascade\(conn, \[\w+\.stop_id, \.\.\.partIds\]\)/,
+      `${fn} deletes the pathways of all of them`,
+    )
+    assert.doesNotMatch(body, /missing coordinates/, `${fn} skips no part for lacking coordinates`)
+  }
+})

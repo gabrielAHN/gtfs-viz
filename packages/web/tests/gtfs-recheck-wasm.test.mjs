@@ -92,6 +92,7 @@ import {
   configureRecheckRunner,
   getLastRecheckStats,
   rechecksIdle,
+  withRowKeys,
 } from "@/lib/gtfs-validation/recheck"
 import { getValidationStatus, setValidationStatus } from "@/lib/gtfs-validation/status"
 import { getRecheckState } from "@/lib/gtfs-validation/recheckState"
@@ -121,7 +122,7 @@ import {
 } from "@/lib/duckdb/DataFetching/fetchRouteData"
 window.__app = {
   JSZip, setupGTFSData, importGTFSFromZip, buildFeed, exportSources, memoryFeedRunner,
-  configureRecheckRunner, getLastRecheckStats, rechecksIdle, getValidationStatus, setValidationStatus, getRecheckState,
+  configureRecheckRunner, getLastRecheckStats, rechecksIdle, withRowKeys, getValidationStatus, setValidationStatus, getRecheckState,
   mutationAddStationFn, mutationEditStationFn, mutationDeleteStationFn, mutationDowngradeToStopFn, deleteStop, revertEditRows,
   mutationEditRouteFn, mutationDeleteRouteFn, deleteServiceCascade,
   insertPathway, deletePathway, fetchTripRerouteRoutes, fetchTripRerouteBoundaryPairs,
@@ -244,7 +245,9 @@ async function pageRun({ files, date, plan, compare, label }) {
         mode: "statements",
         summary: s0.summary,
         counts: { errors: 0, warnings: 0, infos: 0 },
-        notices: s0.notices,
+        // The validation client gives each row-level notice its row's ids (rowKey) when it reads
+        // the outcome at import; the recheck needs them to find the stored notices of a row.
+        notices: app.withRowKeys(s0.notices, s0.feed),
       },
     })
     const steps = []
@@ -579,6 +582,48 @@ async function pageRun({ files, date, plan, compare, label }) {
           "mutationDeleteStationFn",
           async () => app.mutationDeleteStationFn({ conn, SelectStation: await stopRow("12TH") }),
         )
+        // The synthetic feed (evidence C/w3-feed/build_feed.py) adds two stations with parts BART has
+        // none of: generic nodes and boarding areas without coordinates, grandchildren, pathways.
+        const [synthetic] = await rows(
+          conn,
+          "SELECT count(*) AS n FROM stops WHERE stop_id = 'SYN'",
+        )
+        if (synthetic.n > 0) {
+          await step(
+            "synthetic: delete a station (parts without coordinates, grandchildren, their pathways)",
+            "mutationDeleteStationFn",
+            async () => app.mutationDeleteStationFn({ conn, SelectStation: await stopRow("SYN") }),
+          )
+          await step(
+            "synthetic: delete a platform (its boarding areas and generic node below it)",
+            "deleteStop",
+            async () => app.deleteStop({ conn, SelectStop: await stopRow("SYN2_P1") }),
+          )
+          await step(
+            "synthetic: add a platform with a boarding area, then delete the platform",
+            "mutationAddStationFn + deleteStop",
+            async () => {
+              for (const [stopId, location_type_name, parent_station] of [
+                ["NEW_PLAT", "Platform", "SYN2"],
+                ["NEW_BA", "Boarding Area", "NEW_PLAT"],
+              ])
+                await app.mutationAddStationFn({
+                  conn,
+                  formData: {
+                    stopId,
+                    name: `New ${stopId}`,
+                    wheelchair: "",
+                    lat: "37.79",
+                    lon: "-122.25",
+                    location_type_name,
+                    parent_station,
+                    level_id: "",
+                  },
+                })
+              await app.deleteStop({ conn, SelectStop: await stopRow("NEW_PLAT") })
+            },
+          )
+        }
         const callsBefore = runnerCalls
         await step(
           "three saves at once (queued scopes join one recheck)",

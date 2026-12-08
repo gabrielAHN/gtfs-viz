@@ -8,6 +8,7 @@ import {
 } from "@/lib/duckdb/DataEditing/insertData"
 import { formatSqlValue } from "@/lib/duckdb/QueryHelper"
 import { deletePathwaysOfStopsCascade } from "@/lib/duckdb/DataEditing/editPathways"
+import { deleteStopPartsCascade, partsOfStop } from "@/lib/duckdb/DataEditing/deleteCascade"
 import { stopDeleteSeeds } from "@/lib/duckdb/DataEditing/deleteCascade"
 import { logger } from "@/lib/logger"
 import {
@@ -479,18 +480,9 @@ const mutationDeleteStationFnWrites = async ({ conn, SelectStation }) => {
     throw new Error("Stop/Station must have valid coordinates to be deleted")
   }
 
-  // The station's parts: its children and, below them, theirs (a boarding area's parent is a platform).
-  const platformsQuery = `
-        WITH RECURSIVE parts AS (
-          SELECT * FROM StopsView WHERE parent_station = ${formatSqlValue(SelectStation.stop_id)}
-          UNION
-          SELECT s.* FROM StopsView s JOIN parts p ON s.parent_station = p.stop_id
-        )
-        SELECT * FROM parts
-    `
-  const platforms = await conn
-    .query(platformsQuery)
-    .then((result) => result.toArray().map((row: any) => row.toJSON()))
+  // Everything below the station: its children and, below them, theirs (a boarding area's parent is
+  // a platform), with or without coordinates. Read before the station's own rows change.
+  const partIds = await partsOfStop(conn, SelectStation.stop_id)
 
   if (SelectStation?.status === "new edit") {
     await deleteEditRow({
@@ -561,81 +553,13 @@ const mutationDeleteStationFnWrites = async ({ conn, SelectStation }) => {
     })
   }
 
-  for (const platform of platforms) {
-    if (!platform.stop_lat || !platform.stop_lon) {
-      logger.warn(`Skipping platform ${platform.stop_id} - missing coordinates`)
-      continue
-    }
-
-    if (platform.status === "new edit" || platform.status === "new") {
-      await deleteEditRow({
-        conn,
-        table: "EditStopTable",
-        formData: {
-          stop_id: platform.stop_id,
-        },
-      })
-    } else if (platform.status === "edit") {
-      await deleteEditRow({
-        conn,
-        table: "EditStopTable",
-        formData: {
-          stop_id: platform.stop_id,
-        },
-      })
-
-      const originalPlatformQuery = `
-                SELECT * FROM stops
-                WHERE stop_id = ${formatSqlValue(platform.stop_id)}
-            `
-      const originalPlatformResult = await conn
-        .query(originalPlatformQuery)
-        .then((result) => result.toArray().map((row: any) => row.toJSON()))
-
-      if (originalPlatformResult.length > 0) {
-        const original = originalPlatformResult[0]
-        await insertTableRow({
-          conn,
-          table: "EditStopTable",
-          formData: {
-            row_id: platform.row_id,
-            stop_id: original.stop_id,
-            stop_name: original.stop_name,
-            wheelchair_status: original.wheelchair_boarding || null,
-            stop_lat: original.stop_lat,
-            stop_lon: original.stop_lon,
-            location_type_name: original.location_type,
-            parent_station: original.parent_station || null,
-            status: "deleted",
-          },
-        })
-      }
-    } else if (platform.status === "") {
-      await insertTableRow({
-        conn,
-        table: "EditStopTable",
-        formData: {
-          row_id: platform.row_id,
-          stop_id: platform.stop_id,
-          stop_name: platform.stop_name,
-          wheelchair_status: platform.wheelchair_status || null,
-          stop_lat: platform.stop_lat,
-          stop_lon: platform.stop_lon,
-          location_type_name: platform.location_type_name,
-          parent_station: platform.parent_station || null,
-          status: "deleted",
-        },
-      })
-    }
-  }
+  // The parts go with the station (a part whose parent is gone is a foreign_key_violation): each
+  // imported one gets a 'deleted' marker, new ones are removed. Not every part has coordinates (a
+  // generic node or a boarding area need none), so none is skipped for lacking them.
+  await deleteStopPartsCascade(conn, partIds)
 
   // Their pathways go with them (a pathway to a deleted stop is a foreign_key_violation).
-  await deletePathwaysOfStopsCascade(conn, [
-    SelectStation.stop_id,
-    ...platforms
-      .filter((platform: any) => platform.stop_lat && platform.stop_lon)
-      .map((platform: any) => platform.stop_id),
-  ])
+  await deletePathwaysOfStopsCascade(conn, [SelectStation.stop_id, ...partIds])
 }
 
 const deleteStopWrites = async ({ conn, SelectStop }) => {
@@ -655,9 +579,13 @@ const deleteStopWrites = async ({ conn, SelectStop }) => {
   if (stopStatus === "deleted") {
     return
   }
+  // A stop can have parts too (a platform's boarding areas): read before its own rows change.
+  const partIds = await partsOfStop(conn, SelectStop.stop_id)
   await deleteStopRows({ conn, SelectStop, stopStatus, stopFormData })
-  // Its pathways go with it (a pathway to a deleted stop is a foreign_key_violation).
-  await deletePathwaysOfStopsCascade(conn, [SelectStop.stop_id])
+  await deleteStopPartsCascade(conn, partIds)
+  // Its pathways, and those of its parts, go with it (a pathway to a deleted stop is a
+  // foreign_key_violation).
+  await deletePathwaysOfStopsCascade(conn, [SelectStop.stop_id, ...partIds])
 }
 
 const deleteStopRows = async ({ conn, SelectStop, stopStatus, stopFormData }: any) => {

@@ -101,7 +101,7 @@ async function pageRun({ files, label }) {
     await conn.query(`UPDATE stops SET wheelchair_boarding = 2, wheelchair_status = '🔴'
       WHERE stop_id = 'A20-1'`)
     await conn.query(`INSERT INTO pathways BY NAME
-      SELECT 1 AS row_id, 'IMP-PW' AS pathway_id, '12TH' AS from_stop_id, '12TH_1' AS to_stop_id,
+      SELECT (SELECT coalesce(max(row_id), 0) + 1 FROM pathways) AS row_id, 'IMP-PW' AS pathway_id, '12TH' AS from_stop_id, '12TH_1' AS to_stop_id,
              1 AS pathway_mode, 1 AS is_bidirectional`)
     await app.refreshRoutesTables(conn)
 
@@ -737,9 +737,110 @@ async function pageRun({ files, label }) {
       ["stop_times.stop_id"],
     )
 
+    // ---- deleting a station or a stop takes everything below it. BART has no part without
+    // coordinates and no grandchild; the synthetic feed (evidence C/w3-feed/build_feed.py) adds two
+    // stations, SYN and SYN2, each with a generic node without coordinates, a platform, and under the
+    // platform two boarding areas (one without coordinates) and a generic node, with pathways.
+    const synthetic = (await one("SELECT count(*) AS n FROM stops WHERE stop_id = 'SYN'")).n > 0
+    if (synthetic) {
+      const namingDeleted = (data, gone) => {
+        const stops = (data.stops ?? []).filter(
+          (r) => gone.has(r.stop_id) || gone.has(r.parent_station),
+        )
+        const pathways = (data.pathways ?? []).filter(
+          (r) => gone.has(r.from_stop_id) || gone.has(r.to_stop_id),
+        )
+        return { stops, pathways }
+      }
+      const report = (data, gone) => {
+        const { stops, pathways } = namingDeleted(data, gone)
+        const problems = []
+        if (stops.length)
+          problems.push(
+            `stops: ${stops.length} rows still name a deleted stop (${stops.map((r) => r.stop_id).join(", ")})`,
+          )
+        if (pathways.length)
+          problems.push(
+            `pathways: ${pathways.length} rows still name a deleted stop (${pathways.map((r) => r.pathway_id).join(", ")})`,
+          )
+        return problems
+      }
+      const kept = (data, prefix, stops, pathways) => {
+        const problems = []
+        const s = (data.stops ?? []).filter((r) => r.stop_id.startsWith(prefix)).length
+        const p = (data.pathways ?? []).filter((r) => r.pathway_id.startsWith(prefix)).length
+        if (s !== stops) problems.push(`${prefix}: ${s} stops kept, expected ${stops}`)
+        if (p !== pathways) problems.push(`${prefix}: ${p} pathways kept, expected ${pathways}`)
+        return problems
+      }
+      const SYN = ["SYN", "SYN_GN", "SYN_P1", "SYN_BA1", "SYN_BA2", "SYN_GN2"]
+      await scenario(
+        "synthetic: delete a station (generic nodes and boarding areas without coordinates, grandchildren, their pathways)",
+        "mutationDeleteStationFn",
+        async () => app.mutationDeleteStationFn({ conn, SelectStation: await stopRow("SYN") }),
+        (data) => [
+          ...report(data, new Set(SYN)),
+          ...kept(data, "SYN2", 6, 5),
+          ...(count(data, "stops") === importedCounts.stops - SYN.length
+            ? []
+            : [
+                `stops: ${count(data, "stops")} rows, expected ${importedCounts.stops - SYN.length}`,
+              ]),
+        ],
+      )
+      const UNDER = ["SYN2_P1", "SYN2_BA1", "SYN2_BA2", "SYN2_GN2"]
+      await scenario(
+        "synthetic: delete a platform (its boarding areas and generic node below it, their pathways)",
+        "deleteStop",
+        async () => app.deleteStop({ conn, SelectStop: await stopRow("SYN2_P1") }),
+        (data) => {
+          const problems = report(data, new Set(UNDER))
+          // the station, its generic node and the pathway from outside stay
+          if (!pick(data, "stops", "stop_id", "SYN2").length) problems.push("SYN2 was deleted too")
+          if (!pick(data, "stops", "stop_id", "SYN2_GN").length)
+            problems.push("SYN2_GN was deleted too")
+          problems.push(...kept(data, "SYN2-PW", 0, 1))
+          return problems
+        },
+      )
+      await scenario(
+        "synthetic: delete a stop that was added in this session, with a new part below it",
+        "mutationAddStationFn + deleteStop",
+        async () => {
+          await app.mutationAddStationFn({
+            conn,
+            formData: {
+              stopId: "NEW_PLAT",
+              name: "New platform",
+              lat: "37.79",
+              lon: "-122.25",
+              location_type_name: "Platform",
+              parent_station: "SYN2",
+              wheelchair: "",
+            },
+          })
+          await app.mutationAddStationFn({
+            conn,
+            formData: {
+              stopId: "NEW_BA",
+              name: "New boarding area",
+              lat: "37.7901",
+              lon: "-122.2501",
+              location_type_name: "Boarding Area",
+              parent_station: "NEW_PLAT",
+              wheelchair: "",
+            },
+          })
+          await app.deleteStop({ conn, SelectStop: await stopRow("NEW_PLAT") })
+        },
+        (data) => [...report(data, new Set(["NEW_PLAT", "NEW_BA"])), ...kept(data, "SYN2", 6, 5)],
+      )
+    }
+
     return {
       baselineErrors: baseline.errors,
       baselineProblems: [...baselineProblems],
+      synthetic,
       importedCounts,
       results,
       log,
@@ -789,6 +890,6 @@ test(
       assert.equal(r.editError, null, `${r.name}: the edit failed`)
       assert.deepEqual(r.problems, [], `${r.name}: the export is wrong`)
     }
-    assert.equal(out.results.length, 15)
+    assert.equal(out.results.length, out.synthetic ? 18 : 15)
   },
 )
