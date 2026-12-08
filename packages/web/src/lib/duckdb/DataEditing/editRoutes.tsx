@@ -2,6 +2,7 @@ import { executeQuery, formatSqlValue } from "@/lib/duckdb/QueryHelper"
 import { createEditRouteTable } from "@/lib/extensions"
 import { withRecheck } from "@/lib/gtfs-validation/recheck"
 import { toGtfsColor } from "./gtfsColor"
+import { deleteRouteTripsWrites, routeDeleteSeeds } from "./deleteCascade"
 
 // A GTFS colour: the form's value, else the route's own colour (its "#rrggbb" display form), else
 // the default; always six hex digits without "#" (routes.txt would otherwise have invalid_color).
@@ -82,6 +83,9 @@ const mutationDeleteRouteFnWrites = async ({ conn, SelectRoute }: any) => {
   await createEditRouteTable(conn)
   const routeId = String(SelectRoute?.route_id || "").trim()
   if (!routeId) throw new Error("Route ID is required")
+  // The route's trips (and their stop_times) go with it: they would name a route that is not in
+  // routes.txt. Read before the route's marker hides them.
+  await deleteRouteTripsWrites(conn, routeId)
   await deleteEditRowsForRoute(conn, routeId)
   if (SelectRoute?.status === "new" || SelectRoute?.status === "new edit") {
     return { routeId }
@@ -115,7 +119,10 @@ export const mutationEditRouteFn = (props: any) =>
     mutationEditRouteFnWrites(props),
   )
 
-export const mutationDeleteRouteFn = (props: any) =>
-  withRecheck(props.conn, { routes: [String(props.SelectRoute?.route_id ?? "").trim()] }, () =>
-    mutationDeleteRouteFnWrites(props),
+// The route's trips go with it, so they are seeds too (the stops they visit may be unused now).
+export const mutationDeleteRouteFn = async (props: any) =>
+  withRecheck(
+    props.conn,
+    await routeDeleteSeeds(props.conn, String(props.SelectRoute?.route_id ?? "").trim()),
+    () => mutationDeleteRouteFnWrites(props),
   )

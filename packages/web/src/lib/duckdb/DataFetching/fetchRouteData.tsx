@@ -5,6 +5,10 @@ import {
   deleteEditRow,
   refreshMaterializedTable,
 } from "@/lib/duckdb/DataEditing/insertData"
+import {
+  markCalendarDatesDeleted,
+  markStopTimesDeleted,
+} from "@/lib/duckdb/DataEditing/deleteCascade"
 import { logger } from "@/lib/logger"
 import type { RecheckSeeds } from "@/lib/gtfs-validation/recheck"
 import { markPersistedStopTimeEdits } from "@/lib/tripUtils"
@@ -1248,40 +1252,20 @@ const deleteServiceCascadeWrites = async (conn: any, serviceId: string, routeId:
     const rid = String(t.route_id || routeId).replace(/'/g, "''")
     const sid = String(t.service_id || serviceId).replace(/'/g, "''")
     // Mark stop times as deleted
-    await conn.query(`DELETE FROM EditStopTimesTable WHERE trip_id = '${tid}'`)
-    try {
-      await conn.query(`
-        INSERT INTO EditStopTimesTable (row_id, trip_id, stop_sequence, stop_id, arrival_time, departure_time, status)
-        SELECT 'del_' || CAST(row_id AS VARCHAR), trip_id, stop_sequence, stop_id, arrival_time, departure_time, 'deleted'
-        FROM stop_times WHERE trip_id = '${tid}'
-      `)
-    } catch {
-      /* stop_times may not exist */
-    }
+    await markStopTimesDeleted(conn, [String(t.trip_id)])
     // Mark trip as deleted
     await conn.query(`DELETE FROM EditTripsTable WHERE trip_id = '${tid}'`)
     await conn.query(
       `INSERT INTO EditTripsTable (row_id, route_id, service_id, trip_id, status) VALUES ('del_${tid}', '${rid}', '${sid}', '${tid}', 'deleted')`,
     )
   }
+  await markCalendarDatesDeleted(conn, serviceId)
   await deleteCalendarWrites(conn, serviceId)
   await refreshMaterializedTable(conn, "TripsTable")
 }
 
 const deleteTripCascadeWrites = async (conn: any, tripId: string) => {
-  const tid = tripId.replace(/'/g, "''")
-  // Remove any existing edit rows for this trip's stop times
-  await conn.query(`DELETE FROM EditStopTimesTable WHERE trip_id = '${tid}'`)
-  // Insert "deleted" markers for all original stop times
-  try {
-    await conn.query(`
-      INSERT INTO EditStopTimesTable (row_id, trip_id, stop_sequence, stop_id, arrival_time, departure_time, status)
-      SELECT 'del_' || CAST(row_id AS VARCHAR), trip_id, stop_sequence, stop_id, arrival_time, departure_time, 'deleted'
-      FROM stop_times WHERE trip_id = '${tid}'
-    `)
-  } catch {
-    /* stop_times table may not exist */
-  }
+  await markStopTimesDeleted(conn, [tripId])
   await deleteTripWrites(conn, tripId)
 }
 
@@ -1317,7 +1301,7 @@ export const saveTripEdit = (
   )
 
 export const deleteTrip = (conn: any, tripId: string) =>
-  withRecheck(conn, { trips: [tripId] }, () => deleteTripWrites(conn, tripId))
+  withRecheck(conn, { trips: [tripId] }, () => deleteTripCascadeWrites(conn, tripId))
 
 export const saveStopTimesEdits = (
   conn: any,
