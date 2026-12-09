@@ -2027,6 +2027,27 @@ try {
         .filter({ hasText: /^Routes/ })
         .first()
         .waitFor({ state: "visible", timeout: 4000 })
+      // The views list under the tab does not cover the tooltip (the tooltip is the topmost thing
+      // at its centre).
+      s.entry.data.tooltipOnTop = await page.evaluate(() => {
+        const tip = [...document.querySelectorAll("[data-radix-popper-content-wrapper]")].find(
+          (el) => /^Routes/.test(el.textContent),
+        )
+        const box = tip.getBoundingClientRect()
+        const at = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+        const list = document.querySelector("nav ul")?.getBoundingClientRect()
+        return {
+          ok: tip.contains(at),
+          tip: [box.left, box.top, box.right, box.bottom].map(Math.round),
+          list: list && [list.left, list.top, list.right, list.bottom].map(Math.round),
+          covering: at && `${at.tagName}.${String(at.className).slice(0, 80)}`,
+        }
+      })
+      assert.equal(
+        s.entry.data.tooltipOnTop.ok,
+        true,
+        `the views list does not cover the tooltip: ${JSON.stringify(s.entry.data.tooltipOnTop)}`,
+      )
       await s.shot(page, "15-tabs-icons-900", { x: 0, y: 0, width: 900, height: 120 })
       await page.mouse.move(600, 500)
       await page.setViewportSize({ width: 1280, height: 900 })
@@ -2182,6 +2203,16 @@ try {
       const editsTab = order.find((tab) => tab.text === "Edits")
       assert.ok(editsTab.left >= stops.right - 0.5, "Edits sits right of Stops")
       assert.ok(await exportEdited(page).isVisible(), "the Export edited feed button")
+      // Its icon is a real 16 px glyph in a button of at least 28 px.
+      s.entry.data.exportIcon = await exportEdited(page).evaluate((el) => ({
+        button: el.getBoundingClientRect().width,
+        icon: el.querySelector("svg").getBoundingClientRect().width,
+      }))
+      assert.ok(
+        s.entry.data.exportIcon.icon >= 14,
+        `export icon: ${s.entry.data.exportIcon.icon}px`,
+      )
+      assert.ok(s.entry.data.exportIcon.button >= 28, "the export button is at least 28 px wide")
       const trigger = await menuTrigger(page)
       s.entry.data.trigger = trigger
       assert.equal(trigger.name, "Menu, edited")

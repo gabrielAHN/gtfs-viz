@@ -630,14 +630,14 @@ function Header() {
                         )}
                         {/* Icon-only tabs (768-1023 px) name themselves in a tooltip. */}
                         {group.enabled && (
-                          <TooltipContent className="lg:hidden">
+                          <TooltipContent className="z-[60] lg:hidden">
                             <p>{group.label}</p>
                           </TooltipContent>
                         )}
                       </Tooltip>
 
                       {group.enabled && group.views.length > 0 && (
-                        <div className="invisible absolute left-0 top-full z-50 pt-2 opacity-0 transition-opacity group-focus-within:visible group-focus-within:opacity-100 group-hover:visible group-hover:opacity-100">
+                        <div className="invisible absolute left-0 top-full z-50 pt-9 opacity-0 lg:pt-2 transition-opacity group-focus-within:visible group-focus-within:opacity-100 group-hover:visible group-hover:opacity-100">
                           <ul className="grid w-[200px] gap-2 rounded-md border bg-popover p-2 text-popover-foreground shadow-lg">
                             {group.views.map((view) => {
                               const ViewIcon = view.icon
@@ -694,7 +694,7 @@ function Header() {
                             <span className={TAB_LABEL}>Edits</span>
                           </Link>
                         </TooltipTrigger>
-                        <TooltipContent className="lg:hidden">
+                        <TooltipContent className="z-[60] lg:hidden">
                           <p>Edits</p>
                         </TooltipContent>
                       </Tooltip>
@@ -707,11 +707,11 @@ function Header() {
                             onClick={() => void handleExportFeed()}
                             className={cn(
                               TAB,
-                              "w-8 rounded-l-none border-l border-border px-0 disabled:pointer-events-none disabled:opacity-50",
+                              "w-8 rounded-l-none border-l border-border px-0 disabled:pointer-events-none disabled:opacity-50 lg:px-0",
                               TAB_IDLE,
                             )}
                           >
-                            <BiDownload className="h-4 w-4" aria-hidden="true" />
+                            <BiDownload className="h-4 w-4 shrink-0" aria-hidden="true" />
                           </button>
                         </TooltipTrigger>
                         <TooltipContent>
