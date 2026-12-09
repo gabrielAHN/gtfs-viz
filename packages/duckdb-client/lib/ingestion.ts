@@ -25,8 +25,10 @@ export async function importGtfs(executor: SqlExecutor, opts: ImportOptions & {
   onCsvImported?: () => Promise<void>;
   onProgress?: (progress: ImportProgress) => void;
 }): Promise<void> {
-  if (!opts.routesPath || !opts.tripsPath || !opts.stopTimesPath || !opts.shapesPath || (!opts.calendarPath && !opts.calendarDatesPath)) {
-    throw new Error("Downloaded extension does not support skipping indexes. Import all related files; no fallback was attempted.");
+  // Only stops.txt is required: PRAGMA gtfs_import creates the empty tables of every file that is absent from the
+  // directory (a feed with files left out is imported), and throws without stops.txt.
+  if (!opts.stopsPath) {
+    throw new Error("stops.txt is required to import a feed. No fallback was attempted.");
   }
   const client = createExtensionClient({ query: executor }, { repository: opts.extensionRepository });
   const report = (phase: ImportProgress["phase"], done: number, total: number) => opts.onProgress?.({ phase, done, total });
