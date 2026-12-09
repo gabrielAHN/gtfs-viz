@@ -15,8 +15,8 @@
 // The page clock is fixed at 2026-12-01 12:00 local time, so the date rules (expired_calendar) give
 // BART 191 notices: Errors 0, Warnings 146, Infos 45, in 7 codes. Scenarios:
 //   1 bart-ok.zip upload: "Validating bart-ok.zip: ..." under one progress bar that never goes
-//     backwards, then the import, then the app; the Menu button is named "Menu, Validation: 0 errors,
-//     146 warnings" and the Validation item shows the badge; the header is at most 48 px tall and
+//     backwards, then the import, then the app; the Menu button is named "Menu" (no validation
+//     count on it) and the Validation item shows the badge; the header is at most 48 px tall and
 //     nothing is clipped at 1280x800 and 1024x768; the Validation page (counts, 7 codes, rows with Open
 //     links, Show 25 more), both downloads against the stored report, a reload on /validation
 //   2 Open links: a platform (stops_too_close), a trip (trip_headsign_matches_intermediate_stop), a
@@ -44,6 +44,24 @@
 //     Menu > Import while it runs: its validation database (a DuckDB-WASM worker) closes in under
 //     60% of the time a whole run still had left, nothing is stored, and bart-ok.zip imported next
 //     validates as usual
+//   14-21 the header's Edits tab, Menu and whole-feed export, on one bart-ok.zip session (the stop
+//     edit of 16 is reverted by 20; each one sets up what it needs when run alone):
+//   14 the header at 20 widths (320-1920, height 800), light, no edits, and dark at 390, 820, 1280:
+//     at most 48 px, no two controls overlapping, every control in the viewport, no sideways scroll
+//   15 tabs: labels from 1024, icons only at 768-1023 (names kept, tooltips on hover and focus), no
+//     tab row below 768; the Menu button named "Menu" without digits or "Checking" (both buttons);
+//     the Validation item keeps 146 and says "Checking…" during Validate again; Menu > Export
+//     downloads gtfs.zip (BART's 7 files, each with its table's row count), the URL unchanged
+//   16 a stop edit through the UI: within 2 s Edits after Stops, the Edited badge ("Menu, edited"),
+//     the Menu button never shows a digit or "Checking" while the recheck runs, badge contrast
+//     >= 4.5 in both themes, Menu > Export goes to /export with no download
+//   17 the same 20 widths with edits
+//   18 Export edited feed downloads gtfs-edited.zip (the same files, the edited stop, the overlay)
+//   19 390x844 with edits: Edited on the side-menu button; the sheet lists Edits and Export edited
+//     feed; its Export goes to /export
+//   20 reverting the edit on /export: the Edits tab and the badge go within 2 s; Menu > Export
+//     downloads gtfs.zip again
+//   21 a failed export: "Export failed: ..." alert below the header, the overlay cleared
 // Writes <out>/result.json, the screenshots and the downloaded report files.
 import assert from "node:assert/strict"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
@@ -473,7 +491,7 @@ const checkMenu = async (page, { label, badge, shot, file }) => {
 }
 
 // The desktop header at 1280x800 and 1024x768: its layout, the open Menu's item, a screenshot of each.
-const desktopHeaders = async (page, shot, prefix, theme, { label, badge }) => {
+const desktopHeaders = async (page, shot, prefix, theme, { label, badge, edited = false }) => {
   const layouts = {}
   for (const [width, height] of [
     [1280, 800],
@@ -484,7 +502,11 @@ const desktopHeaders = async (page, shot, prefix, theme, { label, badge }) => {
     const where = `${theme} ${width}x${height}`
     const header = await headerLayout(page)
     assertHeaderFits(header, where)
-    assert.equal(header.menu.name, `Menu, ${label}`, `${where}: the Menu button's name`)
+    assert.equal(
+      header.menu.name,
+      edited ? "Menu, edited" : "Menu",
+      `${where}: the Menu button's name`,
+    )
     await shot(page, `${prefix}-header-${width}-${theme}`, { x: 0, y: 0, width, height: 80 })
     const menu = await checkMenu(page, {
       label,
@@ -688,13 +710,8 @@ try {
       assert.deepEqual(counts.counts, { errors: 0, warnings: 146, infos: 45 })
       assert.equal(counts.status, "complete")
       await menuButton(page).waitFor()
-      assert.equal(
-        await menuButton(page).getAttribute("aria-label"),
-        `Menu, ${BART_WARNINGS_LABEL}`,
-      )
-      await page
-        .getByRole("button", { name: `Menu, ${BART_WARNINGS_LABEL}`, exact: true })
-        .waitFor()
+      assert.equal(await menuButton(page).getAttribute("aria-label"), "Menu")
+      await page.getByRole("button", { name: "Menu", exact: true }).waitFor()
       await s.shot(page, "1-app", { x: 0, y: 0, width: 1280, height: 200 })
       s.entry.data.layout = await desktopHeaders(page, s.shot, "1", "light", {
         label: BART_WARNINGS_LABEL,
@@ -1080,6 +1097,7 @@ try {
     })
     await dialog.getByRole("button", { name: "Edit", exact: true }).click()
     await dialog.waitFor({ state: "detached", timeout: 120_000 })
+    if (shared && page === shared.page) shared.edited = true
     return page.evaluate(() => {
       window.__overlayObserver.disconnect()
       return window.__overlay
@@ -1121,10 +1139,8 @@ try {
       assert.equal(added.length, 1)
       assert.ok([added[0].fields.stopId1, added[0].fields.stopId2].includes("A10-2"))
       assert.equal(added[0].row, null, "a rechecked notice has no row number")
-      assert.equal(
-        await menuButton(page).getAttribute("aria-label"),
-        "Menu, Validation: 0 errors, 147 warnings",
-      )
+      // The Menu button no longer says anything about validation; the edit makes it "edited".
+      assert.equal(await menuButton(page).getAttribute("aria-label"), "Menu, edited")
 
       // The Validation page marks the notice Edited.
       await validationPage(page, "?code=stops_too_close")
@@ -1178,10 +1194,8 @@ try {
         "the stops_too_close notice the edit made is gone",
       )
       assert.equal(left.length, 0, `Edited notices after moving back: ${JSON.stringify(left)}`)
-      assert.equal(
-        await menuButton(page).getAttribute("aria-label"),
-        `Menu, ${BART_WARNINGS_LABEL}`,
-      )
+      // Moved back, the stop still has its Edit row: the Menu stays "edited".
+      assert.equal(await menuButton(page).getAttribute("aria-label"), "Menu, edited")
       await validationPage(page)
       await page.getByRole("list", { name: "Notices by severity" }).waitFor()
       s.entry.data.pageBack = await severityCounts(page)
@@ -1308,10 +1322,10 @@ try {
         stored: await stored(page),
       }
       assert.equal(s.entry.data.dialogs, 0)
-      const label = await menuButton(page).getAttribute("aria-label")
-      s.entry.data.menu = label
-      assert.match(label, /^Menu, Validation: 81,020 errors, [\d,]+ warnings?$/)
-      const item = label.replace(/^Menu, /, "")
+      s.entry.data.menu = await menuButton(page).getAttribute("aria-label")
+      assert.equal(s.entry.data.menu, "Menu", "the Menu button carries no validation count")
+      const item = (await stored(page)).label
+      assert.match(item, /^Validation: 81,020 errors, [\d,]+ warnings?$/)
       await s.shot(page, "10-app", { x: 0, y: 0, width: 1280, height: 200 })
       s.entry.data.layout = {
         light: await desktopHeaders(page, s.shot, "10", "light", { label: item, badge: "81,020" }),
@@ -1489,6 +1503,7 @@ try {
       s.entry.data.dark = await desktopHeaders(page, s.shot, "12", "dark", {
         label: BART_WARNINGS_LABEL,
         badge: "146",
+        edited: shared.edited === true,
       })
       await context.close()
     },
@@ -1588,10 +1603,754 @@ try {
       }
       assert.deepEqual(s.entry.data.next.counts, { errors: 0, warnings: 146, infos: 45 })
       assert.equal(s.entry.data.next.outdated, null)
-      assert.equal(s.entry.data.next.menu, `Menu, ${BART_WARNINGS_LABEL}`)
+      assert.equal(s.entry.data.next.menu, "Menu")
       await context.close()
     },
   )
+  // ---- 14 - 21 -------------------------------------------------------------------------------
+  // The header's Edits tab, Menu and whole-feed export (TASK-H). One session shared by 14-21:
+  // bart-ok.zip imported, then (16) a real stop edit, kept until the revert of 20.
+  const WIDTHS = [
+    320, 360, 390, 414, 600, 640, 700, 767, 768, 800, 820, 900, 1000, 1023, 1024, 1100, 1180, 1280,
+    1440, 1920,
+  ]
+  const SHOT_WIDTHS = [390, 768, 820, 1023, 1024, 1280]
+  const DARK_WIDTHS = [390, 820, 1280]
+  const BART_FILES = [
+    "calendar.txt",
+    "calendar_dates.txt",
+    "routes.txt",
+    "shapes.txt",
+    "stop_times.txt",
+    "stops.txt",
+    "trips.txt",
+  ]
+
+  // The header's controls (links, buttons, the title) at the viewport's size: each one's box, the
+  // pairs that overlap by more than half a pixel (a control inside another does not count), the ones
+  // outside the viewport or the header, and the page's horizontal overflow.
+  const fitReport = (page) =>
+    page.evaluate(() => {
+      const header = document.querySelector("header")
+      const box = header.getBoundingClientRect()
+      const viewport = document.documentElement.clientWidth
+      const shown = (el) => {
+        const style = getComputedStyle(el)
+        const rect = el.getBoundingClientRect()
+        return (
+          style.visibility !== "hidden" &&
+          style.display !== "none" &&
+          rect.width > 0 &&
+          rect.height > 0
+        )
+      }
+      const nameOf = (el) =>
+        el.getAttribute("aria-label") || el.textContent.trim().slice(0, 30) || el.tagName
+      const controls = [...header.querySelectorAll("a, button, h1")].filter(shown).map((el) => ({
+        el,
+        name: nameOf(el),
+        rect: el.getBoundingClientRect(),
+      }))
+      const overlaps = []
+      const outside = []
+      for (const [i, a] of controls.entries()) {
+        if (
+          a.rect.left < -0.5 ||
+          a.rect.right > viewport + 0.5 ||
+          a.rect.top < -0.5 ||
+          a.rect.bottom > window.innerHeight + 0.5
+        ) {
+          outside.push(`${a.name} (${Math.round(a.rect.left)}..${Math.round(a.rect.right)})`)
+        } else if (a.rect.top < box.top - 0.5 || a.rect.bottom > box.bottom + 0.5) {
+          outside.push(`${a.name} (outside the header)`)
+        }
+        for (const b of controls.slice(i + 1)) {
+          if (a.el.contains(b.el) || b.el.contains(a.el)) continue
+          const x = Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left)
+          const y = Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top)
+          if (x > 0.5 && y > 0.5) overlaps.push([a.name, b.name, Math.round(x * 10) / 10])
+        }
+      }
+      return {
+        headerHeight: box.height,
+        controls: controls.map((control) => control.name),
+        overlaps,
+        outside,
+        overflow: [document.documentElement.scrollWidth, viewport],
+      }
+    })
+
+  const setTheme = async (page, dark) => {
+    const isDark = await page.evaluate(() => document.documentElement.classList.contains("dark"))
+    if (isDark === dark) return
+    await page
+      .getByTitle(dark ? "Switch to dark mode" : "Switch to light mode")
+      .first()
+      .click()
+    await page.waitForFunction(
+      (want) => document.documentElement.classList.contains("dark") === want,
+      dark,
+    )
+    await page.waitForTimeout(300)
+  }
+
+  // H1: the header at each width: at most 48 px, no two controls overlapping, every control in the
+  // viewport, no sideways scrolling. Returns every problem found (not only the first).
+  const sweep = async (page, { widths, theme, state, prefix, shot }) => {
+    const problems = []
+    const reports = {}
+    for (const width of widths) {
+      await page.setViewportSize({ width, height: 800 })
+      await page.waitForTimeout(250)
+      const report = await fitReport(page)
+      reports[width] = {
+        height: report.headerHeight,
+        controls: report.controls.length,
+        overlaps: report.overlaps,
+      }
+      const at = `${theme}/${state} ${width}px`
+      if (report.headerHeight > 48) problems.push(`${at}: header ${report.headerHeight}px tall`)
+      for (const [a, b, px] of report.overlaps) {
+        problems.push(`${at}: "${a}" overlaps "${b}" by ${px}px`)
+      }
+      for (const name of report.outside) problems.push(`${at}: outside: ${name}`)
+      if (report.overflow[0] > report.overflow[1]) {
+        problems.push(`${at}: scrollWidth ${report.overflow[0]} > clientWidth ${report.overflow[1]}`)
+      }
+      if (SHOT_WIDTHS.includes(width) && theme === "light") {
+        await shot(page, `${prefix}-header-${width}-${state}`, { x: 0, y: 0, width, height: 80 })
+      }
+      if (DARK_WIDTHS.includes(width) && theme === "dark") {
+        await shot(page, `${prefix}-header-${width}-dark-${state}`, {
+          x: 0,
+          y: 0,
+          width,
+          height: 80,
+        })
+      }
+    }
+    return { problems, reports }
+  }
+
+  // bart-ok.zip imported once for scenarios 14-21; `edited` says whether the stop edit is in.
+  let headerSession
+  const downloads = []
+  const menuSession = async (wantEdited) => {
+    if (!headerSession) {
+      if (shared) {
+        await shared.context.close().catch(() => {})
+        shared = null
+      }
+      const opened = await openApp()
+      opened.page.on("download", (download) => downloads.push(download.suggestedFilename()))
+      await upload(opened.page, feed("bart-ok.zip"))
+      await waitForApp(opened.page)
+      headerSession = { ...opened, edited: false }
+    }
+    current = headerSession.page
+    const { page } = headerSession
+    await page.setViewportSize({ width: 1280, height: 900 })
+    if (wantEdited && !headerSession.edited) {
+      await editPosition(page, A10_1)
+      headerSession.edited = true
+      await edits(page).waitFor({ timeout: 10_000 }).catch(() => {})
+    } else if (!wantEdited && headerSession.edited) {
+      await revertStopEdit(page)
+      headerSession.edited = false
+    }
+    return headerSession
+  }
+
+  const mainNav = (page) => page.getByRole("navigation", { name: "Main" })
+  const edits = (page) => mainNav(page).getByRole("link", { name: "Edits", exact: true })
+  const exportEdited = (page) => page.getByRole("button", { name: "Export edited feed", exact: true })
+
+  // The visible Menu button (the popover's trigger at 768 and up, the side-menu button below): its
+  // name, its text and its Edited badge.
+  const menuTrigger = (page) =>
+    page.evaluate(() => {
+      const button = [...document.querySelectorAll("button")].find(
+        (el) =>
+          el.getAttribute("aria-label")?.startsWith("Menu") && el.getBoundingClientRect().width > 0,
+      )
+      if (!button) return null
+      const badge = button.querySelector('[data-testid="edited-badge"]')
+      return {
+        name: button.getAttribute("aria-label"),
+        text: button.textContent.trim(),
+        popover: button.getAttribute("aria-haspopup") === "menu",
+        badge: badge && {
+          text: badge.textContent.trim(),
+          visible: badge.getBoundingClientRect().width > 0,
+        },
+      }
+    })
+
+  // The Edited badge's text against its background, from the computed colours (the canvas turns any
+  // CSS colour into sRGB; translucent backgrounds are composited down the ancestors).
+  const badgeContrast = (page) =>
+    page.evaluate(() => {
+      const badge = [...document.querySelectorAll('[data-testid="edited-badge"]')].find(
+        (el) => el.getBoundingClientRect().width > 0,
+      )
+      if (!badge) return null
+      const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true })
+      const rgba = (css) => {
+        ctx.clearRect(0, 0, 1, 1)
+        ctx.fillStyle = "#000"
+        ctx.fillStyle = css
+        ctx.fillRect(0, 0, 1, 1)
+        const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data
+        return [r, g, b, a / 255]
+      }
+      const over = (top, bottom) => {
+        const a = top[3] + bottom[3] * (1 - top[3])
+        return [0, 1, 2]
+          .map((i) => (top[i] * top[3] + bottom[i] * bottom[3] * (1 - top[3])) / (a || 1))
+          .concat(a)
+      }
+      let background = [255, 255, 255, 1]
+      const chain = []
+      for (let el = badge; el; el = el.parentElement) chain.push(el)
+      for (const el of chain.reverse()) {
+        const colour = rgba(getComputedStyle(el).backgroundColor)
+        if (colour[3] > 0) background = over(colour, background)
+      }
+      const text = over(rgba(getComputedStyle(badge).color), background)
+      const luminance = ([r, g, b]) =>
+        [r, g, b]
+          .map((v) => v / 255)
+          .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+          .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0)
+      const [hi, lo] = [luminance(text), luminance(background)].sort((x, y) => y - x)
+      return {
+        ratio: Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100,
+        text: text.slice(0, 3).map(Math.round),
+        background: background.slice(0, 3).map(Math.round),
+      }
+    })
+
+  // What a tab shows at the current width: its label (is the text visible, how wide is the link).
+  const tabReport = (page) =>
+    page.evaluate(() => {
+      const nav = document.querySelector('nav[aria-label="Main"]')
+      const navShown =
+        !!nav && getComputedStyle(nav).display !== "none" && nav.getBoundingClientRect().width > 0
+      const tabs = {}
+      for (const label of ["Routes", "Trips", "Stations", "Stops", "Edits"]) {
+        const link = [...(nav?.querySelectorAll("a") ?? [])].find(
+          (a) => a.textContent.replace(/[^\p{L}]/gu, "") === label,
+        )
+        if (!link) continue
+        let labelWidth = 0
+        const walker = document.createTreeWalker(link, NodeFilter.SHOW_TEXT)
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (node.textContent.trim() !== label) continue
+          const range = document.createRange()
+          range.selectNodeContents(node)
+          labelWidth = range.getBoundingClientRect().width
+        }
+        const rect = link.getBoundingClientRect()
+        tabs[label] = { shown: rect.width > 0, labelWidth, linkWidth: rect.width }
+      }
+      return { navShown, tabs }
+    })
+
+  // The zip a download saved: its names, and each file's rows.
+  const zipOf = async (download, file) => {
+    const path = join(outDir, file)
+    await download.saveAs(path)
+    const zip = await JSZip.loadAsync(await readFile(path))
+    const names = Object.keys(zip.files).sort()
+    const files = {}
+    for (const name of names) {
+      const rows = csvRows(await zip.file(name).async("string")).filter(
+        (row) => !(row.length === 1 && row[0] === ""),
+      )
+      files[name] = { header: rows[0], rows: rows.slice(1) }
+    }
+    return { suggested: download.suggestedFilename(), names, files }
+  }
+
+  const waitDownload = async (page, action) => {
+    const download = page.waitForEvent("download", { timeout: 60_000 })
+    await action()
+    return download
+  }
+
+  // Reverts the stop edit on the Export page; returns when the page says there are no edits.
+  const revertStopEdit = async (page) => {
+    await nav(page, "/export")
+    await page.getByRole("button", { name: "Revert" }).first().waitFor({ timeout: 60_000 })
+    await page.getByRole("button", { name: "Revert" }).first().click()
+    await page.getByRole("heading", { name: "No edits to review" }).waitFor({ timeout: 120_000 })
+  }
+
+  // ---- 14 ------------------------------------------------------------------------------------
+  await scenario("14 header at 20 widths, light and dark, no edits (H1)", async (s) => {
+    const { page } = await menuSession(false)
+    await setTheme(page, false)
+    const light = await sweep(page, {
+      widths: WIDTHS,
+      theme: "light",
+      state: "noedits",
+      prefix: "14",
+      shot: s.shot,
+    })
+    await setTheme(page, true)
+    const dark = await sweep(page, {
+      widths: DARK_WIDTHS,
+      theme: "dark",
+      state: "noedits",
+      prefix: "14",
+      shot: s.shot,
+    })
+    await setTheme(page, false)
+    s.entry.data = { light: light.reports, dark: dark.reports, problems: [...light.problems, ...dark.problems] }
+    assert.deepEqual(s.entry.data.problems, [], `header problems:\n${s.entry.data.problems.join("\n")}`)
+  })
+
+  // ---- 15 ------------------------------------------------------------------------------------
+  await scenario("15 tabs by width, Menu name, Validation count, Export downloads gtfs.zip (H2 H3 H4 H5)", async (s) => {
+    const { page } = await menuSession(false)
+    s.entry.data = {}
+
+    // H2: full tabs from 1024, icons only at 768-1023 (names kept, tooltips), no tab row below 768.
+    s.entry.data.tabs = {}
+    for (const width of [1024, 1180, 1440, 1023, 900, 768, 767, 640, 390]) {
+      await page.setViewportSize({ width, height: 800 })
+      await page.waitForTimeout(250)
+      const report = await tabReport(page)
+      const trigger = await menuTrigger(page)
+      s.entry.data.tabs[width] = { ...report, menu: trigger?.name, popover: trigger?.popover }
+      if (width >= 1024) {
+        assert.ok(report.navShown, `${width}: the tab row`)
+        for (const label of ["Routes", "Trips", "Stations", "Stops"]) {
+          assert.ok(report.tabs[label]?.labelWidth > 20, `${width}: the ${label} label is visible`)
+        }
+      } else if (width >= 768) {
+        assert.ok(report.navShown, `${width}: the tab row`)
+        for (const label of ["Routes", "Trips", "Stations", "Stops"]) {
+          const tab = report.tabs[label]
+          assert.ok(tab, `${width}: the ${label} tab`)
+          assert.ok(tab.labelWidth <= 2, `${width}: ${label} shows only its icon (${tab.labelWidth}px)`)
+          assert.ok(tab.linkWidth < 56, `${width}: ${label} is an icon button (${tab.linkWidth}px)`)
+          assert.equal(
+            await mainNav(page).getByRole("link", { name: label, exact: true }).count(),
+            1,
+            `${width}: the accessible name of the ${label} tab`,
+          )
+        }
+      } else {
+        assert.ok(!report.navShown, `${width}: no tab row`)
+        assert.ok(trigger, `${width}: the side-menu button is visible`)
+        assert.equal(trigger.popover, false, `${width}: the Menu popover button is hidden`)
+      }
+      if (width >= 768) assert.equal(trigger?.popover, true, `${width}: the Menu popover button`)
+    }
+    // Hover and focus show a tab's name in a tooltip at 900 px.
+    await page.setViewportSize({ width: 900, height: 800 })
+    await page.waitForTimeout(300)
+    const tooltip = (label) =>
+      page
+        .locator("[data-radix-popper-content-wrapper]")
+        .filter({ hasText: label })
+        .first()
+        .waitFor({ state: "visible", timeout: 4000 })
+        .then(
+          () => true,
+          () => false,
+        )
+    s.entry.data.tooltips = {}
+    for (const label of ["Routes", "Trips", "Stations", "Stops"]) {
+      const link = mainNav(page).getByRole("link", { name: label, exact: true })
+      await link.hover()
+      const byHover = await tooltip(label)
+      await page.mouse.move(600, 500)
+      await page
+        .locator("[data-radix-popper-content-wrapper]")
+        .waitFor({ state: "detached", timeout: 4000 })
+        .catch(() => {})
+      await link.focus()
+      const byFocus = await tooltip(label)
+      await link.blur()
+      await page.waitForTimeout(300)
+      s.entry.data.tooltips[label] = { hover: byHover, focus: byFocus }
+      assert.ok(byHover, `hovering ${label} shows its name`)
+      assert.ok(byFocus, `focusing ${label} shows its name`)
+    }
+    await mainNav(page).getByRole("link", { name: "Stops", exact: true }).hover()
+    await tooltip("Stops")
+    await s.shot(page, "15-tabs-icons-900", { x: 0, y: 0, width: 900, height: 120 })
+    await page.mouse.move(600, 500)
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await page.waitForTimeout(300)
+
+    // H3: the Menu button: name Menu, no digit, no "Checking", no Edited badge; both buttons.
+    s.entry.data.trigger = {}
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+      await page.waitForTimeout(300)
+      const trigger = await menuTrigger(page)
+      s.entry.data.trigger[width] = trigger
+      assert.ok(trigger, `${width}: a Menu button`)
+      assert.equal(trigger.name, "Menu", `${width}: the Menu button's name`)
+      assert.doesNotMatch(trigger.text, /\d|Checking/, `${width}: the Menu button's text`)
+      assert.equal(trigger.badge, null, `${width}: no Edited badge without edits`)
+    }
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await page.waitForTimeout(300)
+
+    // H4: the Validation item keeps the count.
+    const menu = await checkMenu(page, {
+      label: BART_WARNINGS_LABEL,
+      badge: "146",
+      shot: s.shot,
+      file: "15-menu-open",
+    })
+    s.entry.data.menuItems = menu.items
+
+    // H5: Menu > Export with no edits downloads gtfs.zip and stays on the page.
+    const before = page.url()
+    await menuButton(page).click()
+    const exportItem = page.getByRole("menu", { name: "Menu" }).getByRole("menuitem", { name: /Export$/ })
+    const download = await waitDownload(page, () => exportItem.click())
+    const zip = await zipOf(download, "15-gtfs.zip")
+    s.entry.data.zip = {
+      suggested: zip.suggested,
+      files: Object.fromEntries(Object.entries(zip.files).map(([k, v]) => [k, v.rows.length])),
+    }
+    assert.equal(zip.suggested, "gtfs.zip")
+    assert.equal(page.url(), before, "the page stays where it was")
+    assert.deepEqual(zip.names, BART_FILES)
+    const counts = await page.evaluate(async () => {
+      const { default: DuckDB } = await import("/context/duckdbConfig.tsx")
+      const { conn } = await DuckDB()
+      const count = async (table) =>
+        Number((await conn.query(`SELECT COUNT(*) AS n FROM ${table}`)).toArray()[0].n)
+      return {
+        "calendar.txt": await count("calendar"),
+        "calendar_dates.txt": await count("CalendarDatesView"),
+        "routes.txt": await count("routes"),
+        "shapes.txt": await count("shapes"),
+        "stop_times.txt": await count("StopTimesView"),
+        "stops.txt": await count("stops"),
+        "trips.txt": await count("trips"),
+      }
+    })
+    s.entry.data.appCounts = counts
+    for (const name of BART_FILES) {
+      assert.ok(zip.files[name].header.length >= 2, `${name} has a header`)
+      assert.equal(zip.files[name].rows.length, counts[name], `${name}: the rows of its table`)
+    }
+
+    // H4: "Checking…" on the Validation item during a recheck (Validate again on an out-of-date
+    // report), and none on the Menu button.
+    await page.evaluate(async () => {
+      const status = await import("/lib/gtfs-validation/status.ts")
+      status.setValidationStatus({
+        ...status.getValidationStatus(),
+        outdated: { reason: "Rechecking an edit failed: test" },
+      })
+    })
+    await validationPage(page)
+    const banner = page.getByTestId("validation-outdated")
+    await banner.waitFor()
+    await banner.getByRole("button", { name: "Validate again" }).click()
+    await banner.getByRole("button", { name: "Checking…" }).waitFor()
+    const during = await menuTrigger(page)
+    assert.equal(during.name, "Menu")
+    assert.doesNotMatch(during.text, /\d|Checking/)
+    await menuButton(page).click()
+    const item = page.getByRole("menu", { name: "Menu" }).getByRole("menuitem", { name: /^Validation/ })
+    await item.waitFor()
+    s.entry.data.checking = (await item.innerText()).replace(/\s+/g, " ").trim()
+    assert.match(s.entry.data.checking, /Checking…/, "the Validation item says Checking…")
+    await s.shot(page, "15-menu-checking", { x: 0, y: 0, width: 1280, height: 260 })
+    await page.keyboard.press("Escape")
+    await banner.waitFor({ state: "detached", timeout: 180_000 })
+    await page.getByRole("list", { name: "Notices by severity" }).waitFor()
+    assert.deepEqual(await severityCounts(page), { Errors: "0", Warnings: "146", Infos: "45" })
+  })
+
+  // ---- 16 ------------------------------------------------------------------------------------
+  await scenario("16 after a stop edit: Edits tab, Edited badge, Menu > Export goes to /export (H3 H6)", async (s) => {
+    const hs = await menuSession(false)
+    const { page } = hs
+    s.entry.data = {}
+    await page.evaluate(() => {
+      window.__menuSeen = new Map()
+      window.__menuTimer = setInterval(() => {
+        for (const button of document.querySelectorAll("button")) {
+          const name = button.getAttribute("aria-label")
+          if (!name?.startsWith("Menu") || button.getBoundingClientRect().width === 0) continue
+          const key = `${name}|${button.textContent.trim()}`
+          window.__menuSeen.set(key, (window.__menuSeen.get(key) ?? 0) + 1)
+        }
+      }, 30)
+    })
+    s.entry.data.overlay = await editPosition(page, A10_1)
+    hs.edited = true
+    const saved = Date.now()
+    assert.ok(s.entry.data.overlay.includes("Checking…"), `a recheck ran: ${s.entry.data.overlay}`)
+
+    // H6: within 2 s of the save: Edits right after Stops, the Edited badge.
+    await edits(page).waitFor({ timeout: 2000 })
+    await page.getByRole("button", { name: "Menu, edited", exact: true }).waitFor({ timeout: 2000 })
+    s.entry.data.editsAfterMs = Date.now() - saved
+    const order = await page.evaluate(() => {
+      const links = [...document.querySelectorAll('nav[aria-label="Main"] > * a, nav[aria-label="Main"] a')]
+        .filter((a) => a.getBoundingClientRect().width > 0 && getComputedStyle(a).visibility !== "hidden")
+        .map((a) => ({
+          text: a.textContent.replace(/[^\p{L}]/gu, ""),
+          left: a.getBoundingClientRect().left,
+          right: a.getBoundingClientRect().right,
+        }))
+      return links
+    })
+    s.entry.data.order = order.map((tab) => tab.text)
+    const names = order.map((tab) => tab.text).filter((text) => ["Routes", "Trips", "Stations", "Stops", "Edits"].includes(text))
+    assert.deepEqual(names, ["Routes", "Trips", "Stations", "Stops", "Edits"])
+    const stops = order.find((tab) => tab.text === "Stops")
+    const editsTab = order.find((tab) => tab.text === "Edits")
+    assert.ok(editsTab.left >= stops.right - 0.5, "Edits sits right of Stops")
+    assert.ok(await exportEdited(page).isVisible(), "the Export edited feed button")
+    const trigger = await menuTrigger(page)
+    s.entry.data.trigger = trigger
+    assert.equal(trigger.name, "Menu, edited")
+    assert.equal(trigger.badge?.text, "Edited")
+    assert.ok(trigger.badge.visible)
+    assert.doesNotMatch(trigger.text.replace("Edited", ""), /\d|Checking/)
+    await s.shot(page, "16-header-edited", { x: 0, y: 0, width: 1280, height: 80 })
+
+    // H3: while the recheck ran, the Menu button never carried a digit or "Checking".
+    await storedWarnings(page, 147)
+    const seen = await page.evaluate(() => {
+      clearInterval(window.__menuTimer)
+      return [...window.__menuSeen.keys()]
+    })
+    s.entry.data.menuSeen = seen
+    assert.ok(seen.length > 0)
+    for (const key of seen) {
+      const [name, text] = key.split("|")
+      assert.ok(["Menu", "Menu, edited"].includes(name), `the Menu button's name while saving: ${key}`)
+      assert.doesNotMatch(text, /\d|Checking/, `the Menu button's text while saving: ${key}`)
+    }
+
+    // Badge contrast, both themes, both buttons.
+    s.entry.data.contrast = {}
+    for (const theme of ["light", "dark"]) {
+      await setTheme(page, theme === "dark")
+      for (const width of [1280, 390]) {
+        await page.setViewportSize({ width, height: 900 })
+        await page.waitForTimeout(300)
+        const contrast = await badgeContrast(page)
+        s.entry.data.contrast[`${theme} ${width}`] = contrast
+        assert.ok(contrast, `${theme} ${width}: the Edited badge`)
+        assert.ok(contrast.ratio >= 4.5, `${theme} ${width}: contrast ${contrast.ratio}`)
+      }
+    }
+    await setTheme(page, false)
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await page.waitForTimeout(300)
+
+    // Menu > Export with edits: /export, no download.
+    const before = downloads.length
+    await menuButton(page).click()
+    await page.getByRole("menu", { name: "Menu" }).getByRole("menuitem", { name: /Export$/ }).click()
+    await page.waitForURL((url) => url.pathname === "/export", { timeout: 10_000 })
+    await page.waitForTimeout(1500)
+    assert.equal(downloads.length, before, "no download")
+    await s.shot(page, "16-export-page")
+  })
+
+  // ---- 17 ------------------------------------------------------------------------------------
+  await scenario("17 header at 20 widths, light and dark, with edits (H1)", async (s) => {
+    const { page } = await menuSession(true)
+    await setTheme(page, false)
+    const light = await sweep(page, {
+      widths: WIDTHS,
+      theme: "light",
+      state: "edits",
+      prefix: "17",
+      shot: s.shot,
+    })
+    await setTheme(page, true)
+    const dark = await sweep(page, {
+      widths: DARK_WIDTHS,
+      theme: "dark",
+      state: "edits",
+      prefix: "17",
+      shot: s.shot,
+    })
+    await setTheme(page, false)
+    s.entry.data = { light: light.reports, dark: dark.reports, problems: [...light.problems, ...dark.problems] }
+    assert.deepEqual(s.entry.data.problems, [], `header problems:\n${s.entry.data.problems.join("\n")}`)
+  })
+
+  // ---- 18 ------------------------------------------------------------------------------------
+  await scenario("18 Export edited feed downloads gtfs-edited.zip with the edit merged (H7)", async (s) => {
+    const { page } = await menuSession(true)
+    s.entry.data = {}
+    await page.evaluate(() => {
+      window.__exportOverlay = []
+      window.__exportObserver = new MutationObserver(() => {
+        const text = document.body.innerText
+        for (const word of ["Exporting data...", "Preparing GTFS files for download"]) {
+          if (text.includes(word) && !window.__exportOverlay.includes(word)) window.__exportOverlay.push(word)
+        }
+      })
+      window.__exportObserver.observe(document.body, { subtree: true, childList: true, characterData: true })
+    })
+    const download = await waitDownload(page, () => exportEdited(page).click())
+    const zip = await zipOf(download, "18-gtfs-edited.zip")
+    s.entry.data.overlay = await page.evaluate(() => {
+      window.__exportObserver.disconnect()
+      return window.__exportOverlay
+    })
+    s.entry.data.zip = {
+      suggested: zip.suggested,
+      files: Object.fromEntries(Object.entries(zip.files).map(([k, v]) => [k, v.rows.length])),
+    }
+    assert.equal(zip.suggested, "gtfs-edited.zip")
+    assert.deepEqual(zip.names, BART_FILES)
+    assert.deepEqual(s.entry.data.overlay, ["Exporting data...", "Preparing GTFS files for download"])
+    const { header, rows } = zip.files["stops.txt"]
+    const row = rows.find((cells) => cells[header.indexOf("stop_id")] === "A10-2")
+    assert.ok(row, "A10-2 in stops.txt")
+    s.entry.data.stop = { lat: row[header.indexOf("stop_lat")], lon: row[header.indexOf("stop_lon")] }
+    assert.equal(s.entry.data.stop.lat, A10_1.lat, "the edited latitude")
+    assert.notEqual(s.entry.data.stop.lat, A10_2.lat, "not the old latitude")
+    assert.equal(s.entry.data.stop.lon, A10_1.lon)
+    // The overlay is gone and nothing else changed on the page.
+    await page.waitForTimeout(500)
+    assert.equal(await page.getByText("Exporting data...").count(), 0)
+  })
+
+  // ---- 19 ------------------------------------------------------------------------------------
+  await scenario("19 mobile 390x844 with edits: Edited on the button, Edits and Export edited feed in the sheet (H9)", async (s) => {
+    const { page } = await menuSession(true)
+    s.entry.data = {}
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.waitForTimeout(400)
+    const trigger = await menuTrigger(page)
+    s.entry.data.trigger = trigger
+    assert.equal(trigger.name, "Menu, edited")
+    assert.equal(trigger.popover, false)
+    assert.equal(trigger.badge?.text, "Edited")
+    assert.ok(trigger.badge.visible, "the Edited badge shows without opening the sheet")
+    await s.shot(page, "19-mobile-header", { x: 0, y: 0, width: 390, height: 80 })
+    await menuButton(page).click()
+    const sheet = page.getByRole("dialog")
+    await sheet.waitFor()
+    await page.waitForTimeout(500)
+    s.entry.data.sheet = await sheet
+      .locator("a, button")
+      .evaluateAll((els) => els.map((el) => el.getAttribute("aria-label") ?? el.textContent.trim()))
+    assert.ok(await sheet.getByRole("link", { name: "Edits", exact: true }).isVisible(), "Edits in the sheet")
+    assert.equal(
+      await sheet.getByRole("link", { name: "Edits", exact: true }).getAttribute("href"),
+      "/export",
+    )
+    assert.ok(
+      await sheet.getByRole("button", { name: "Export edited feed", exact: true }).isVisible(),
+      "Export edited feed in the sheet",
+    )
+    await s.shot(page, "19-mobile-sheet")
+    // Export edited feed downloads.
+    const download = await waitDownload(page, () =>
+      sheet.getByRole("button", { name: "Export edited feed", exact: true }).click(),
+    )
+    s.entry.data.download = download.suggestedFilename()
+    assert.equal(s.entry.data.download, "gtfs-edited.zip")
+    await sheet.waitFor({ state: "detached", timeout: 10_000 })
+    // Export (the sheet's own item) goes to /export without a download.
+    await nav(page, "/stops/map")
+    await menuButton(page).click()
+    await sheet.waitFor()
+    await page.waitForTimeout(500)
+    const before = downloads.length
+    await sheet.getByRole("link", { name: "Export", exact: true }).click()
+    await page.waitForURL((url) => url.pathname === "/export", { timeout: 10_000 })
+    await page.waitForTimeout(1000)
+    assert.equal(downloads.length, before, "no download")
+    await sheet.waitFor({ state: "detached", timeout: 10_000 })
+    await page.setViewportSize({ width: 1280, height: 900 })
+  })
+
+  // ---- 20 ------------------------------------------------------------------------------------
+  await scenario("20 reverting the edit on /export: Edits tab and badge go, Export downloads gtfs.zip (H8)", async (s) => {
+    const hs = await menuSession(true)
+    const { page } = hs
+    s.entry.data = {}
+    await nav(page, "/export")
+    await edits(page).waitFor()
+    const buttons = await page.getByRole("button", { name: "Revert" }).count()
+    assert.equal(buttons, 1, "one stop edit to revert")
+    await page.getByRole("button", { name: "Revert" }).first().click()
+    await page.getByRole("heading", { name: "No edits to review" }).waitFor({ timeout: 120_000 })
+    hs.edited = false
+    const settled = Date.now()
+    await edits(page).waitFor({ state: "detached", timeout: 2000 })
+    await page.getByRole("button", { name: "Menu", exact: true }).waitFor({ timeout: 2000 })
+    s.entry.data.goneAfterMs = Date.now() - settled
+    const trigger = await menuTrigger(page)
+    s.entry.data.trigger = trigger
+    assert.equal(trigger.name, "Menu")
+    assert.equal(trigger.badge, null)
+    assert.equal(await exportEdited(page).count(), 0)
+    await s.shot(page, "20-header-reverted", { x: 0, y: 0, width: 1280, height: 80 })
+    await menuButton(page).click()
+    const download = await waitDownload(page, () =>
+      page.getByRole("menu", { name: "Menu" }).getByRole("menuitem", { name: /Export$/ }).click(),
+    )
+    s.entry.data.download = download.suggestedFilename()
+    assert.equal(s.entry.data.download, "gtfs.zip")
+    assert.equal(new URL(page.url()).pathname, "/export", "the page stays where it was")
+  })
+
+  // ---- 21 ------------------------------------------------------------------------------------
+  await scenario("21 a failed export: a dismissible alert below the header, the overlay cleared", async (s) => {
+    const { page } = await menuSession(false)
+    s.entry.data = {}
+    await page.setViewportSize({ width: 1280, height: 900 })
+    // The export's queries fail (the app's own connection, for this one export).
+    await page.evaluate(async () => {
+      const { default: DuckDB } = await import("/context/duckdbConfig.tsx")
+      const { conn } = await DuckDB()
+      window.__restoreQuery = conn.query
+      conn.query = async () => {
+        throw new Error("disk is full")
+      }
+    })
+    const before = downloads.length
+    await menuButton(page).click()
+    await page.getByRole("menu", { name: "Menu" }).getByRole("menuitem", { name: /Export$/ }).click()
+    const alert = page.getByRole("alert").filter({ hasText: "Export failed" })
+    await alert.waitFor({ timeout: 30_000 })
+    await page.evaluate(async () => {
+      const { default: DuckDB } = await import("/context/duckdbConfig.tsx")
+      const { conn } = await DuckDB()
+      conn.query = window.__restoreQuery
+    })
+    s.entry.data.alert = (await alert.innerText()).replace(/\s+/g, " ").trim()
+    assert.match(s.entry.data.alert, /^Export failed: .*disk is full/)
+    assert.equal(downloads.length, before, "no download")
+    s.entry.data.insideHeader = await alert.evaluate((el) => Boolean(el.closest("header")))
+    assert.equal(s.entry.data.insideHeader, false, "the alert is outside the header")
+    s.entry.data.headerHeight = (await fitReport(page)).headerHeight
+    assert.ok(s.entry.data.headerHeight <= 48)
+    assert.equal(await page.getByText("Exporting data...").count(), 0, "the overlay is cleared")
+    await s.shot(page, "21-export-failed")
+    await alert.getByRole("button", { name: /Dismiss/ }).click()
+    await alert.waitFor({ state: "detached" })
+    // The export works again.
+    await menuButton(page).click()
+    const download = await waitDownload(page, () =>
+      page.getByRole("menu", { name: "Menu" }).getByRole("menuitem", { name: /Export$/ }).click(),
+    )
+    assert.equal(download.suggestedFilename(), "gtfs.zip")
+  })
 } catch (error) {
   result.failure = String(error?.stack || error)
 } finally {
