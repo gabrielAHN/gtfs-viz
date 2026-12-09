@@ -177,6 +177,12 @@ export const noticeLinkTarget = (
         (pathway.fromStopId && stationOfStop(pathway.fromStopId, lookup)) ||
         (pathway.toStopId && stationOfStop(pathway.toStopId, lookup)) ||
         null
+      // A pathway with a station for an end is not drawn by any pathways view (the flow lists no
+      // stations), so it has nothing to select: its notice's station subject keeps its link.
+      const endIsStation = [pathway.fromStopId, pathway.toStopId].some(
+        (end) => end && lookup.stops.get(end)?.locationType === STATION,
+      )
+      if (endIsStation) return null
       return station
         ? {
             // /stations/pathways alone is an empty layout; only the flow editor selects a pathway from
