@@ -492,3 +492,55 @@ test("notices only their row numbers tell apart: none is kept unless the recheck
   const again = m.applyRecheck(one, [{ kind: "trip", id: "T1" }], [window(3)])
   assert.equal(again.outcome.notices[0], one.outcome.notices[0])
 })
+
+test("a composite key's duplicate_key follows the recheck of its trip, shape or service", () => {
+  // The extension's shape (CompositeKey joined with ","): no csvRowNumber, so the import reads no
+  // row key for it; its subject comes from fieldValue1.
+  const dup = (filename, fieldName1, fieldValue1, oldRow, newRow) =>
+    notice(
+      "duplicate_key",
+      "ERROR",
+      {
+        fieldName1,
+        fieldValue1,
+        filename,
+        newCsvRowNumber: newRow,
+        oldCsvRowNumber: oldRow,
+      },
+      { filename },
+    )
+  const stopTimes = (oldRow, newRow) =>
+    dup("stop_times.txt", "trip_id,stop_sequence", "T1,3", oldRow, newRow)
+  const trip = [{ kind: "trip", id: "T1" }]
+  const before = stored([stopTimes(5, 6), unknownColumn])
+  // An edit removes one of trip T1's two stop times with stop_sequence 3: the notice goes.
+  const fixed = m.applyRecheck(before, trip, [])
+  assert.deepEqual(fixed.outcome.notices, [unknownColumn])
+  assert.equal(fixed.outcome.counts.errors, 0)
+  // Another edit of the trip: the recheck finds it again, and it stays as it was.
+  const kept = m.applyRecheck(before, trip, [stopTimes(2, 3)])
+  assert.deepEqual(kept.outcome.notices, before.outcome.notices)
+  // An edit that makes a duplicate: it is added, marked Edited, without row numbers.
+  const made = m.applyRecheck(stored([unknownColumn]), trip, [stopTimes(2, 3)])
+  const added = made.outcome.notices.filter((row) => row.code === "duplicate_key")
+  assert.equal(added.length, 1)
+  assert.equal(added[0].origin, "edit")
+  assert.deepEqual(JSON.parse(added[0].notice), {
+    fieldName1: "trip_id,stop_sequence",
+    fieldValue1: "T1,3",
+    filename: "stop_times.txt",
+  })
+  assert.equal(made.outcome.counts.errors, 1)
+  // A recheck of another trip leaves it alone.
+  const other = m.applyRecheck(before, [{ kind: "trip", id: "T2" }], [])
+  assert.deepEqual(other.outcome.notices, before.outcome.notices)
+  // Shapes and calendar dates the same way.
+  for (const [filename, fieldName1, fieldValue1, ref] of [
+    ["shapes.txt", "shape_id,shape_pt_sequence", "SH1,1", { kind: "shape", id: "SH1" }],
+    ["calendar_dates.txt", "service_id,date", "SV,20260105", { kind: "service", id: "SV" }],
+  ]) {
+    const one = stored([dup(filename, fieldName1, fieldValue1, 2, 4)])
+    assert.deepEqual(m.applyRecheck(one, [ref], []).outcome.notices, [])
+    assert.deepEqual(m.replaceAllNotices(one, []).outcome.notices, [])
+  }
+})
