@@ -278,20 +278,28 @@ export default function FileImporter() {
       answerPrompt(chosen)
       return
     }
+    // The prompt after an import ran out of memory: the files are chosen, so the feed made of them is
+    // validated again (the stored report must be about what is imported, not the whole zip) and
+    // imported. The tables were reset after the failure; nothing of the first attempt is kept.
     const availableFiles =
       importPrompt?.plan.files.filter((item) => item.available).map((item) => item.name) || []
     const normalized = normalizeGTFSImportSelection(selection, availableFiles)
+    const reason = importPrompt?.reason ?? ""
     handledErrorRef.current = null
-    // A new attempt with the same file: its report stays, without the previous failure.
-    updateValidationStatus({ importError: undefined })
     reportDialog.newImport()
-    setImportSelection(normalized)
+    setImportSelection(null)
     setImportPrompt(null)
     setErrorMessage(null)
     setLoadingState(true)
-    setUploadProgress(IMPORT_START)
-    setUploadMessage(`Importing selected files: ${selectedFileNames(normalized)}`)
-    setImportedFile(file)
+    setUploadProgress(0)
+    setUploadMessage(`Reading ${file.name}...`)
+    void checkAndImport(file, UPLOAD_BANDS, reason, normalized).catch((error) => {
+      logger.error("Validation error:", error)
+      setErrorTitle(FILE_VALIDATION_ERROR_TITLE)
+      setErrorMessage(error instanceof Error ? error.message : "Failed to prepare the import.")
+      setLoadingState(false)
+      setUploadProgress(0)
+    })
   }
 
   const {
@@ -443,7 +451,14 @@ export default function FileImporter() {
   // the user chooses the files, then the validation of the files that are imported (a database of its
   // own, one progress bar for all), then the import. A zip that cannot be read, or without stops.txt,
   // is reported here and not imported; Skip validation goes on with the import, Cancel stops everything.
-  const checkAndImport = async (file: File, bands: ProgressBands, promptReason: string) => {
+  // `preselected`: the files already chosen (the prompt after an import ran out of memory): no prompt,
+  // the validation and the stored report are those of exactly these files.
+  const checkAndImport = async (
+    file: File,
+    bands: ProgressBands,
+    promptReason: string,
+    preselected?: GTFSImportSelection,
+  ) => {
     const cancelController = new AbortController()
     const skipController = new AbortController()
     checkControllerRef.current = cancelController
@@ -467,6 +482,7 @@ export default function FileImporter() {
         createPlan: createGTFSWebImportPlan,
         signal: cancelController.signal,
         skipSignal: skipController.signal,
+        preselected,
         choose: (plan, check) =>
           new Promise((resolve) => {
             promptAnswerRef.current = resolve
@@ -525,7 +541,7 @@ export default function FileImporter() {
       }
 
       // The import: everything, or the files the user chose.
-      const limited = result.plan.shouldLimit
+      const limited = result.limited
       const selection = normalizeGTFSImportSelection(
         result.selection,
         result.plan.files.filter((item) => item.available).map((item) => item.name),

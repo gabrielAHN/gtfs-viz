@@ -172,6 +172,9 @@ export type RunBrowserImportOptions = Omit<
     plan: GTFSWebImportPlan,
     zipCheck: ValidationResult,
   ) => Promise<GTFSImportSelection | null>
+  // The files already chosen (the prompt shown after an import ran out of memory): no prompt, the
+  // validation runs on them, whether or not the estimate says the feed fits.
+  preselected?: GTFSImportSelection
   // Validates the feed made of the chosen files. Absent: the CLI dashboard, which never validates.
   validate?: ValidateBeforeImportOptions["validate"]
 }
@@ -192,6 +195,8 @@ export type RunBrowserImportResult =
       // The files to import, and the available ones that are not (not validated either).
       selection: GTFSImportSelection
       leftOut: GTFSImportFileName[]
+      // The import is limited: the feed does not fit, or the user's files were chosen.
+      limited: boolean
       stored?: StoredValidation
     }
 
@@ -209,6 +214,7 @@ export async function runBrowserImport({
   createPlan,
   choose,
   validate,
+  preselected,
   signal,
   skipSignal,
   store,
@@ -241,7 +247,10 @@ export async function runBrowserImport({
 
   const plan = createPlan(checked.zipCheck, file.size)
   let selection: GTFSImportSelection = plan.selection
-  if (plan.shouldLimit) {
+  const limited = plan.shouldLimit || Boolean(preselected)
+  if (preselected) {
+    selection = preselected
+  } else if (plan.shouldLimit) {
     const chosen = await untilAborted(choose(plan, checked.zipCheck), signal)
     if (!chosen || signal?.aborted) return { kind: "cancelled" }
     selection = chosen
@@ -249,7 +258,7 @@ export async function runBrowserImport({
   // Only what the user unticked in the limit prompt is left out. A file the import drops for a
   // missing dependency (a zip without routes.txt) is still in the zip: it is validated, as before.
   const leftOut = (
-    plan.shouldLimit
+    limited
       ? sortLeftOut(
           plan.files
             .filter((item) => plan.selection[item.name] && !selection[item.name])
@@ -258,7 +267,8 @@ export async function runBrowserImport({
       : []
   ) as GTFSImportFileName[]
 
-  if (!validate) return { kind: "import", zipCheck: checked.zipCheck, plan, selection, leftOut }
+  if (!validate)
+    return { kind: "import", zipCheck: checked.zipCheck, plan, selection, leftOut, limited }
   const result = await validateBeforeImport({ ...validateOptions, validate, leftOut })
   if (result.kind === "cancelled") return result
   if (result.kind !== "import") return { kind: "cancelled" }
@@ -268,6 +278,7 @@ export async function runBrowserImport({
     plan,
     selection,
     leftOut,
+    limited,
     stored: result.stored,
   }
 }
