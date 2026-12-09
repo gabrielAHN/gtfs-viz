@@ -168,7 +168,10 @@ export type RunBrowserImportOptions = Omit<
   createPlan: (zipCheck: ValidationResult, sizeBytes: number) => GTFSWebImportPlan
   // The "Browser import limit" prompt: resolves with the files the user chose (already normalized:
   // dependencies kept), or null for Cancel. Called only for a limited import, before any validation.
-  choose: (plan: GTFSWebImportPlan, zipCheck: ValidationResult) => Promise<GTFSImportSelection | null>
+  choose: (
+    plan: GTFSWebImportPlan,
+    zipCheck: ValidationResult,
+  ) => Promise<GTFSImportSelection | null>
   // Validates the feed made of the chosen files. Absent: the CLI dashboard, which never validates.
   validate?: ValidateBeforeImportOptions["validate"]
 }
@@ -215,12 +218,25 @@ export async function runBrowserImport({
   const checked = await checkBeforeImport({ zipCheck, signal })
   if (checked.kind === "cancelled" || checked.kind === "unreadable") return checked
 
-  const validateOptions = { file, zipCheck: checked.zipCheck, signal, skipSignal, store, onValidating, now }
+  const validateOptions = {
+    file,
+    zipCheck: checked.zipCheck,
+    signal,
+    skipSignal,
+    store,
+    onValidating,
+    now,
+  }
   if (checked.kind === "invalid") {
     if (!validate) return checked
     const result = await validateBeforeImport({ ...validateOptions, validate })
     if (result.kind === "cancelled" || result.kind === "unreadable") return result
-    return { kind: "invalid", zipCheck: result.zipCheck, message: checked.message, stored: result.stored }
+    return {
+      kind: "invalid",
+      zipCheck: result.zipCheck,
+      message: checked.message,
+      stored: result.stored,
+    }
   }
 
   const plan = createPlan(checked.zipCheck, file.size)
@@ -231,9 +247,7 @@ export async function runBrowserImport({
     selection = chosen
   }
   const leftOut = sortLeftOut(
-    plan.files
-      .filter((item) => item.available && !selection[item.name])
-      .map((item) => item.name),
+    plan.files.filter((item) => item.available && !selection[item.name]).map((item) => item.name),
   ) as GTFSImportFileName[]
 
   if (!validate) return { kind: "import", zipCheck: checked.zipCheck, plan, selection, leftOut }

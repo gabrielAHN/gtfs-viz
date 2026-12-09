@@ -62,6 +62,15 @@
 //   20 reverting the edit on /export: the Edits tab and the badge go within 2 s; Menu > Export
 //     downloads gtfs.zip again
 //   21 a failed export: "Export failed: ..." alert below the header, the overlay cleared
+//   22 a limited import (the page lowers the browser import limit to 12 MB, so bart-ok.zip reaches
+//     the "Browser import limit" prompt): the prompt comes first and nothing is validated or stored
+//     before the answer; with Recommended (stop_times.txt left out) the validation runs on the other
+//     files, its stored report records leftOut, has none of the notices that only say stop_times
+//     (stop_without_stop_time, trip_headsign_matches_intermediate_stop, missing_required_file) and
+//     the Validation page says which files were not validated; a limit that fits (no lowered limit)
+//     is unchanged (scenario 1)
+//   23 the same prompt: Cancel validates and imports nothing and stores nothing
+//   24 the same prompt, Import, then Skip validation: the chosen files are imported, stored skipped
 // Writes <out>/result.json, the screenshots and the downloaded report files.
 import assert from "node:assert/strict"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
@@ -2650,6 +2659,143 @@ try {
           .click(),
       )
       assert.equal(download.suggestedFilename(), "gtfs.zip")
+    },
+  )
+
+  // ---- 22, 23, 24 ----------------------------------------------------------------------------
+  // A page that lowers the browser import limit, so bart-ok.zip (29 MB estimated) is "too large".
+  const LIMIT_BYTES = 12_000_000
+  const openLimitedApp = async () => {
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 900 },
+      acceptDownloads: true,
+    })
+    await context.addInitScript((bytes) => {
+      window.__GTFS_VIZ_TEST_IMPORT_LIMIT_BYTES__ = bytes
+    }, LIMIT_BYTES)
+    const page = await context.newPage()
+    current = page
+    page.on("pageerror", (error) => result.errors.push(String(error)))
+    page.on("console", (message) => {
+      if (message.type() === "error") result.console.push(message.text().slice(0, 500))
+    })
+    await page.clock.setFixedTime(DAY)
+    const seen = requests.length
+    await page.goto(app)
+    await page.getByRole("button", { name: "Upload GTFS Zip File" }).waitFor({ timeout: 180_000 })
+    for (let waited = 0; !requests.slice(seen).some((url) => url.includes("gtfs.duckdb")); ) {
+      if ((waited += 250) > 180_000) throw new Error("the app never loaded the gtfs extension")
+      await page.waitForTimeout(250)
+    }
+    await page.waitForTimeout(1500)
+    return { context, page }
+  }
+  const promptHeading = (page) => page.getByRole("heading", { name: "Browser import limit" })
+  const storedFull = (page) =>
+    page.evaluate(() => {
+      const text = sessionStorage.getItem("gtfs_validation_status")
+      return text ? JSON.parse(text) : null
+    })
+
+  await scenario(
+    "22 limited import: prompt first, then the chosen files are validated, then imported",
+    async (s) => {
+      const { context, page } = await openLimitedApp()
+      await startSampler(page)
+      await upload(page, feed("bart-ok.zip"))
+      await promptHeading(page).waitFor({ timeout: 120_000 })
+      await page.waitForTimeout(1500)
+      s.entry.data = {
+        beforeAnswer: {
+          stored: await stored(page),
+          validatingText: await page.getByText(/^Validating bart-ok\.zip/).count(),
+          validationNote: await page.getByTestId("import-prompt-validation-note").textContent(),
+        },
+      }
+      assert.equal(s.entry.data.beforeAnswer.stored, null, "nothing validated before the answer")
+      assert.equal(s.entry.data.beforeAnswer.validatingText, 0)
+      assert.equal(
+        s.entry.data.beforeAnswer.validationNote,
+        "Only the files you choose are validated.",
+      )
+      await s.shot(page, "22-prompt")
+      await page.getByRole("button", { name: "Recommended" }).click()
+      await page.getByRole("button", { name: "Import", exact: true }).click()
+      await page.getByText(/^Validating bart-ok\.zip: /).waitFor({ timeout: 120_000 })
+      await s.shot(page, "22-validating")
+      await waitForApp(page)
+      const bar = await endSampler(page).catch(() => null)
+      const full = await storedFull(page)
+      s.entry.data.stored = {
+        status: full.outcome.status,
+        counts: full.outcome.counts,
+        leftOut: full.leftOut,
+        codes: [...new Set(full.outcome.notices.map((notice) => notice.code))].sort(),
+        summaryCodes: full.outcome.summary.map((row) => row.code).sort(),
+      }
+      s.entry.data.bar = bar && { monotonic: bar.monotonic, phases: bar.phases }
+      assert.equal(full.outcome.status, "complete")
+      assert.deepEqual(full.leftOut, ["stop_times.txt"])
+      const codes = s.entry.data.stored.codes
+      for (const code of [
+        "stop_without_stop_time",
+        "trip_headsign_matches_intermediate_stop",
+        "missing_required_file",
+      ]) {
+        assert.ok(!codes.includes(code), `${code} is not in the report`)
+      }
+      assert.ok(codes.includes("expired_calendar"), "notices about validated files stay")
+      assert.deepEqual(s.entry.data.stored.summaryCodes, codes, "the summary follows the notices")
+      if (bar) assert.ok(bar.monotonic, "the bar never goes backwards")
+      await validationPage(page)
+      await page.getByRole("list", { name: "Notices by severity" }).waitFor()
+      s.entry.data.note = await page.getByTestId("validation-left-out").textContent()
+      assert.match(s.entry.data.note, /Not validated \(left out of the import\): stop_times\.txt/)
+      s.entry.data.rows = await codeRows(page)
+      await s.shot(page, "22-validation-page")
+      await context.close()
+    },
+  )
+
+  await scenario(
+    "23 limited import: Cancel in the prompt validates and imports nothing",
+    async (s) => {
+      const { context, page } = await openLimitedApp()
+      await upload(page, feed("bart-ok.zip"))
+      await promptHeading(page).waitFor({ timeout: 120_000 })
+      await page.getByRole("button", { name: "Cancel" }).click()
+      await page.getByRole("button", { name: "Upload GTFS Zip File" }).waitFor({ timeout: 60_000 })
+      await page.waitForTimeout(3000)
+      s.entry.data = {
+        url: page.url(),
+        stored: await stored(page),
+        validatingText: await page.getByText(/^Validating /).count(),
+        prompts: await promptHeading(page).count(),
+      }
+      assert.equal(new URL(page.url()).pathname, "/")
+      assert.equal(s.entry.data.stored, null)
+      assert.equal(s.entry.data.validatingText, 0)
+      assert.equal(s.entry.data.prompts, 0)
+      await context.close()
+    },
+  )
+
+  await scenario(
+    "24 limited import: Skip validation after the prompt imports the chosen files",
+    async (s) => {
+      const { context, page } = await openLimitedApp()
+      await upload(page, feed("bart-ok.zip"))
+      await promptHeading(page).waitFor({ timeout: 120_000 })
+      await page.getByRole("button", { name: "Recommended" }).click()
+      await page.getByRole("button", { name: "Import", exact: true }).click()
+      await page.getByText(/^Validating bart-ok\.zip: /).waitFor({ timeout: 120_000 })
+      await page.getByRole("button", { name: "Skip validation" }).click()
+      await waitForApp(page)
+      const full = await storedFull(page)
+      s.entry.data = { skipped: full.skipped ?? false, leftOut: full.leftOut ?? null }
+      assert.equal(full.skipped, true)
+      assert.deepEqual(full.leftOut, ["stop_times.txt"])
+      await context.close()
     },
   )
 } catch (error) {

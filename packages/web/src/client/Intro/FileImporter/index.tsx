@@ -37,9 +37,8 @@ import { postCliStatus, resolveCliLaunchTarget } from "@/lib/cli"
 import { CLI_DOCS_URL } from "@/lib/links"
 import {
   FILE_VALIDATION_ERROR_TITLE,
-  checkBeforeImport,
   createReportDialogState,
-  validateBeforeImport,
+  runBrowserImport,
 } from "@/lib/gtfs-validation/importFlow"
 import {
   clearValidationRunning,
@@ -202,11 +201,14 @@ export default function FileImporter() {
     queryClient.removeQueries({ queryKey: ["createFormatedTables"] })
   }
 
+  // `keepProgress`: the prompt of an import that has not started (it comes before the validation): the
+  // bar stays where the zip check left it, and never goes backwards.
   const showImportSelectionPrompt = (
     file: File,
     plan: GTFSWebImportPlan,
     validation: ValidationResult,
     reason: string,
+    keepProgress = false,
   ) => {
     setImportedFile(null)
     importValidationRef.current = validation
@@ -214,9 +216,21 @@ export default function FileImporter() {
     setImportSelection(plan.recommendedSelection)
     setErrorMessage(null)
     setLoadingState(false)
-    setUploadProgress(0)
-    setUploadMessage("")
+    if (!keepProgress) {
+      setUploadProgress(0)
+      setUploadMessage("")
+    }
     setAbortController(null)
+  }
+
+  // The answer of the prompt that comes before the validation (checkAndImport): the chosen files,
+  // or null for Cancel. A failed import's prompt has none; Import starts the import itself.
+  const promptAnswerRef = useRef<((selection: GTFSImportSelection | null) => void) | null>(null)
+  const answerPrompt = (selection: GTFSImportSelection | null) => {
+    const answer = promptAnswerRef.current
+    promptAnswerRef.current = null
+    answer?.(selection)
+    return Boolean(answer)
   }
 
   // The report opens by itself once per failed import.
@@ -251,6 +265,19 @@ export default function FileImporter() {
   }
 
   const startImportWithSelection = (file: File, selection: GTFSImportSelection) => {
+    // The prompt that comes before the validation: the answer starts the validation of these files.
+    if (promptAnswerRef.current) {
+      const files =
+        importPrompt?.plan.files.filter((item) => item.available).map((item) => item.name) || []
+      const chosen = normalizeGTFSImportSelection(selection, files)
+      setImportSelection(chosen)
+      setImportPrompt(null)
+      setErrorMessage(null)
+      setLoadingState(true)
+      setUploadMessage(`Validating ${file.name}: Loading the validator`)
+      answerPrompt(chosen)
+      return
+    }
     const availableFiles =
       importPrompt?.plan.files.filter((item) => item.available).map((item) => item.name) || []
     const normalized = normalizeGTFSImportSelection(selection, availableFiles)
@@ -412,9 +439,10 @@ export default function FileImporter() {
     return true
   }
 
-  // Every browser import: the zip check, then the validation (a database of its own, one progress
-  // bar for both), then the import plan. A zip that cannot be read, or without stops.txt, is reported
-  // here and not imported; Skip validation goes on with the import, Cancel stops everything.
+  // Every browser import: the zip check, then (a feed too large for the browser) the prompt where
+  // the user chooses the files, then the validation of the files that are imported (a database of its
+  // own, one progress bar for all), then the import. A zip that cannot be read, or without stops.txt,
+  // is reported here and not imported; Skip validation goes on with the import, Cancel stops everything.
   const checkAndImport = async (file: File, bands: ProgressBands, promptReason: string) => {
     const cancelController = new AbortController()
     const skipController = new AbortController()
@@ -430,84 +458,93 @@ export default function FileImporter() {
         advance(inBand(bands.check, percent))
         setUploadMessage(message)
       })
+    const cli = Boolean(duckDB?.isCliLaunch)
 
     try {
-      let imported: ValidationResult
-      if (duckDB?.isCliLaunch) {
+      const result = await runBrowserImport({
+        file,
+        zipCheck,
+        createPlan: createGTFSWebImportPlan,
+        signal: cancelController.signal,
+        skipSignal: skipController.signal,
+        choose: (plan, check) =>
+          new Promise((resolve) => {
+            promptAnswerRef.current = resolve
+            advance(bands.check[1])
+            showImportSelectionPrompt(file, plan, check, promptReason, true)
+          }),
         // The CLI dashboard never validates.
-        const result = await checkBeforeImport({ zipCheck, signal: cancelController.signal })
-        if (result.kind === "cancelled" || isCancelledRef.current) return
-        if (result.kind === "unreadable" || result.kind === "invalid") {
-          failZipCheck(result.message)
-          return
-        }
-        imported = result.zipCheck
-      } else {
-        const result = await validateBeforeImport({
-          file,
-          zipCheck,
-          signal: cancelController.signal,
-          skipSignal: skipController.signal,
-          store: (value) => {
-            // The tab dying meanwhile is reported on reload (status.ts); the note ends here.
-            clearValidationRunning()
-            if (!isCancelledRef.current) setValidationStatus(value)
-          },
-          onValidating: () => {
-            markValidationRunning(file.name, localDate())
-            setValidating(true)
-            setUploadMessage(`Validating ${file.name}: Loading the validator`)
-            setValidationAnnouncement(`Validating ${file.name}.`)
-          },
-          validate: ({ zipCheck: checked, signal }) =>
-            validateInBrowser({
-              file,
-              zipCheck: checked,
-              signal,
-              resolveRowKeys: true,
-              onProgress: ({ percent, message }) => {
-                if (signal.aborted || isCancelledRef.current) return
-                advance(inBand(bands.validate, percent))
-                setUploadMessage(`Validating ${file.name}: ${message}`)
-              },
-            }),
-        })
-        clearValidationRunning()
-        setValidating(false)
-        if (result.kind === "cancelled" || isCancelledRef.current) return
+        validate: cli
+          ? undefined
+          : ({ zipCheck: checked, signal, leftOut }) =>
+              validateInBrowser({
+                file,
+                zipCheck: checked,
+                signal,
+                leftOut,
+                resolveRowKeys: true,
+                onProgress: ({ percent, message }) => {
+                  if (signal.aborted || isCancelledRef.current) return
+                  advance(inBand(bands.validate, percent))
+                  setUploadMessage(`Validating ${file.name}: ${message}`)
+                },
+              }),
+        store: (value) => {
+          // The tab dying meanwhile is reported on reload (status.ts); the note ends here.
+          clearValidationRunning()
+          if (!isCancelledRef.current) setValidationStatus(value)
+        },
+        onValidating: () => {
+          markValidationRunning(file.name, localDate())
+          setValidating(true)
+          setUploadMessage(`Validating ${file.name}: Loading the validator`)
+          setValidationAnnouncement(`Validating ${file.name}.`)
+        },
+      })
+      clearValidationRunning()
+      setValidating(false)
+      if (result.kind === "cancelled" || isCancelledRef.current) return
 
-        if (result.kind === "unreadable") {
-          // An unreadable zip cannot be validated either: nothing stored.
-          failZipCheck(result.message)
-          return
-        }
-        if (result.kind === "invalid") {
-          failZipCheck(result.message)
-          // The report opens by itself, with why the feed was not imported.
-          reportImportFailure(FILE_VALIDATION_ERROR_TITLE, result.message)
-          return
-        }
+      if (result.kind === "unreadable") {
+        // An unreadable zip cannot be validated either: nothing stored.
+        failZipCheck(result.message)
+        return
+      }
+      if (result.kind === "invalid") {
+        failZipCheck(result.message)
+        // The report opens by itself, with why the feed was not imported.
+        if (result.stored) reportImportFailure(FILE_VALIDATION_ERROR_TITLE, result.message)
+        return
+      }
+      if (result.stored) {
         setValidationAnnouncement(
           result.stored.skipped
             ? "Validation skipped."
             : validationStatusText(result.stored.outcome),
         )
-        imported = result.zipCheck
       }
 
-      const plan = createGTFSWebImportPlan(imported, file.size)
-      if (plan.shouldLimit) {
-        showImportSelectionPrompt(file, plan, imported, promptReason)
-        return
-      }
-
-      setUploadMessage("Starting import...")
+      // The import: everything, or the files the user chose.
+      const limited = result.plan.shouldLimit
+      const selection = normalizeGTFSImportSelection(
+        result.selection,
+        result.plan.files.filter((item) => item.available).map((item) => item.name),
+      )
+      handledErrorRef.current = null
+      setUploadMessage(
+        limited
+          ? `Importing selected files: ${selectedFileNames(selection)}`
+          : "Starting import...",
+      )
+      setErrorMessage(null)
+      setLoadingState(true)
       advance(IMPORT_START)
-      setImportSelection(plan.selection)
-      importValidationRef.current = imported
+      setImportSelection(limited ? selection : result.plan.selection)
+      importValidationRef.current = result.zipCheck
       setImportedFile(file)
       setAbortController(null)
     } finally {
+      promptAnswerRef.current = null
       clearValidationRunning()
       setValidating(false)
       if (checkControllerRef.current === cancelController) checkControllerRef.current = null
@@ -1125,6 +1162,12 @@ export default function FileImporter() {
                 <p className="text-xs text-yellow-700 dark:text-yellow-300">
                   Selected: {promptSelectedFileCount} files.
                 </p>
+                <p
+                  className="text-xs text-yellow-700 dark:text-yellow-300"
+                  data-testid="import-prompt-validation-note"
+                >
+                  Only the files you choose are validated.
+                </p>
                 {promptMissingRequired && (
                   <p className="text-xs font-medium text-yellow-900 dark:text-yellow-100">
                     GTFS Viz requires stops.txt in the browser importer. Removing it also removes
@@ -1167,6 +1210,7 @@ export default function FileImporter() {
                   size="sm"
                   variant="ghost"
                   onClick={async () => {
+                    answerPrompt(null)
                     setImportPrompt(null)
                     setImportSelection(null)
                     await resetBeforeNewUpload()

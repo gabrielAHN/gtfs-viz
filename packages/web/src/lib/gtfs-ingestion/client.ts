@@ -386,7 +386,17 @@ class BrowserGTFSZipSource implements GTFSZipSource {
   }
 }
 
-export const getDuckDBWasmImportLimitBytes = (): number => DUCKDB_WASM_IMPORT_LIMIT_BYTES
+// Tests only: a page can LOWER the limit (never raise it) with
+// `window.__GTFS_VIZ_TEST_IMPORT_LIMIT_BYTES__ = <bytes>` before the app starts, so a small feed
+// reaches the "Browser import limit" prompt. Without it the limit is DUCKDB_WASM_IMPORT_LIMIT_BYTES.
+const testImportLimitBytes = (): number | null => {
+  const value = (globalThis as { __GTFS_VIZ_TEST_IMPORT_LIMIT_BYTES__?: unknown })
+    .__GTFS_VIZ_TEST_IMPORT_LIMIT_BYTES__
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null
+}
+
+export const getDuckDBWasmImportLimitBytes = (): number =>
+  Math.min(DUCKDB_WASM_IMPORT_LIMIT_BYTES, testImportLimitBytes() ?? DUCKDB_WASM_IMPORT_LIMIT_BYTES)
 
 export const getWebGTFSImportBudgetBytes = getDuckDBWasmImportLimitBytes
 
