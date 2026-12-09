@@ -79,7 +79,8 @@ test("a stop with a parent station links to the station's parts, with the part s
   assert.equal(l.noticeLinkTarget(ref("stop", "NODE"), data).search.selectedStationId, "LAKE")
   assert.deepEqual(l.noticeLinkTarget(ref("stop", "BOARD"), data), {
     to: "/stations/parts/map",
-    search: { selectedStationId: "LAKE", selectedNodeId: "BOARD" },
+    search: { selectedStationId: "LAKE", selectedNodeId: "A10-1" },
+    note: "Boarding area not shown on this map: its platform is selected",
   })
 })
 
@@ -139,7 +140,8 @@ test("a pathway the flow cannot draw opens the station's pathways view and says 
 test("a boarding area is not a node of the pathways flow: its notice keeps the parts map", () => {
   assert.deepEqual(l.noticeLinkTarget(ref("stop", "BOARD"), data, "pathway_unreachable_location"), {
     to: "/stations/parts/map",
-    search: { selectedStationId: "LAKE", selectedNodeId: "BOARD" },
+    search: { selectedStationId: "LAKE", selectedNodeId: "A10-1" },
+    note: "Boarding area not shown on this map: its platform is selected",
   })
 })
 

@@ -2787,10 +2787,16 @@ try {
         // The Node Information panel (the ready pattern) names the node: React Flow's own .selected class is not what this view uses.
       })
     }
-    // A boarding area is no node of the flow view: its notice keeps the parts map, with the part selected.
-    await record("part-B1", "pathway_unreachable_location", "Open stop B1", /Stop Id:? ?B1\b/, (url) => {
+    // A boarding area is no node of the flow view and no child of the station on the parts map: its
+    // notice opens the parts map with its platform (P2) selected and the row says so.
+    await validationPage(page, "?code=pathway_unreachable_location")
+    await noticeTable(page, "pathway_unreachable_location").waitFor({ timeout: 60_000 })
+    await page.waitForTimeout(2500)
+    s.entry.data.boardingAreaNote = await noticeTable(page, "pathway_unreachable_location").getByTestId("link-note").innerText()
+    assert.match(s.entry.data.boardingAreaNote, /Boarding area not shown on this map: its platform is selected/)
+    await record("part-B1", "pathway_unreachable_location", "Open stop B1", /Stop Id:? ?P2\b/, (url) => {
       assert.equal(url.pathname, "/stations/parts/map")
-      assert.equal(url.searchParams.get("selectedNodeId"), "B1")
+      assert.equal(url.searchParams.get("selectedNodeId"), "P2")
     })
     // ... and the flow view says why: asked for B1 it selects nothing.
     await nav(page, `${flow}?selectedStationId=ST1&selectedNodeId=B1`)

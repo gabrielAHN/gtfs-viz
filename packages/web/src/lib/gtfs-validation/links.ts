@@ -127,6 +127,15 @@ const stopTarget = (id: string, lookup: LinkLookup, code?: string): LinkTarget |
           search: { selectedStationId: station, selectedNodeId: id },
         }
       }
+      // The parts map lists only a station's own children, and a boarding area's parent is a
+      // platform: it cannot be selected there, so its platform is, with a note.
+      if (stop.locationType === BOARDING_AREA && stop.parentStation !== station) {
+        return {
+          to: "/stations/parts/map",
+          search: { selectedStationId: station, selectedNodeId: stop.parentStation },
+          note: "Boarding area not shown on this map: its platform is selected",
+        }
+      }
       // /stations/station/$stationId/parts redirects to a parts/map route that does not exist
       // (it shows "Not Found"); the station parts map is /stations/parts/map.
       return {
