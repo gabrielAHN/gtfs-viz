@@ -42,6 +42,7 @@ export {
   codeTitle,
   entityKey,
   noticeFields,
+  noticeFilename,
   noticeMentions,
   noticeSubjects,
   parseEntityKey,

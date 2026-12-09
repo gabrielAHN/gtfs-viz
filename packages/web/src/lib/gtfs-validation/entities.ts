@@ -45,6 +45,19 @@ export const ROW_POSITION_COLUMNS: Readonly<Record<string, readonly string[]>> =
   "calendar_dates.txt": ["date"],
 }
 
+// The file of a row-level notice whose `filename` column the extension leaves empty because the
+// validator's notice has no filename field (it names its row by csvRowNumber alone): every one of
+// these is about one file only (the notice schema's fileReferences).
+const ROW_FILES: Readonly<Record<string, string>> = {
+  bidirectional_exit_gate: "pathways.txt",
+  forbidden_arrival_or_departure_time: "stop_times.txt",
+  forbidden_drop_off_type: "stop_times.txt",
+  forbidden_geography_id: "stop_times.txt",
+  forbidden_pickup_type: "stop_times.txt",
+  invalid_pickup_drop_off_window: "stop_times.txt",
+  missing_pickup_or_drop_off_window: "stop_times.txt",
+}
+
 // How a code's subjects are found:
 //   fields  notice fields naming the subjects, in order (the first one found is the primary);
 //   row     the notice's row (filename + csvRowNumber, resolved into rowKey) is the subject;
@@ -271,9 +284,15 @@ const compositeKeyId = (value: unknown): string | null => {
   return cut < 0 ? null : idText(value.slice(0, cut))
 }
 
+// The file a row-level notice is about: its filename column, else the code's file (ROW_FILES).
+// null for a notice that is about no file.
+export const noticeFilename = (row: NoticeRow): string | null =>
+  row.filename || ROW_FILES[row.code] || null
+
 // The notice's row entity from rowKey (the file's id column), if the client resolved the row.
 const rowSubject = (row: NoticeRow, refs: EntityRef[]) => {
-  const file = row.filename ? FILE_ENTITIES[row.filename] : undefined
+  const filename = noticeFilename(row)
+  const file = filename ? FILE_ENTITIES[filename] : undefined
   if (!file || !row.rowKey) return
   pushUnique(refs, file.kind, idText(row.rowKey[file.column]))
 }
@@ -338,7 +357,8 @@ const positionValue = (column: string, value: string | undefined): string => {
 // rows. "" when the notice's own fields name its subjects (the import reads no rowKey for those)
 // and in the files whose rows are their own entities.
 export const rowPosition = (row: NoticeRow): string => {
-  const columns = row.filename ? ROW_POSITION_COLUMNS[row.filename] : undefined
+  const filename = noticeFilename(row)
+  const columns = filename ? ROW_POSITION_COLUMNS[filename] : undefined
   const key = row.rowKey
   if (!columns || !key || noticeSubjects({ ...row, rowKey: undefined }).length > 0) return ""
   return columns.map((column) => positionValue(column, key[column])).join("\u0001")

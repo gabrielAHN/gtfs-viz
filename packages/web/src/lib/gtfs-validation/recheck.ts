@@ -22,6 +22,7 @@ import type { ValidationOutcome } from "./client"
 import {
   ROW_KEY_COLUMNS,
   entityKey,
+  noticeFilename,
   noticeSubjects,
   type EntityKind,
   type EntityRef,
@@ -976,8 +977,9 @@ export const withRowKeys = (
 ): NoticeRow[] => {
   const lookup = rowKeyIndex(files, ROW_KEY_COLUMNS)
   return rows.map((row) => {
-    if (row.rowKey || !row.filename || row.csvRowNumber === null) return row
-    const rowKey = lookup(row.filename, row.csvRowNumber)
+    const filename = noticeFilename(row)
+    if (row.rowKey || !filename || row.csvRowNumber === null) return row
+    const rowKey = lookup(filename, row.csvRowNumber)
     return rowKey ? { ...row, rowKey } : row
   })
 }

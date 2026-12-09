@@ -3,7 +3,7 @@
 // which belong to that connection) and its own registered files under a private prefix, and both are
 // removed when it ends, also on error and on cancel. UI-free, so tests drive it with a fake database.
 import { isLikelyDuckDBMemoryError } from "@/lib/gtfs-ingestion/memory"
-import { ROW_KEY_COLUMNS, noticeFields, noticeSubjects } from "./entities"
+import { ROW_KEY_COLUMNS, noticeFields, noticeFilename, noticeSubjects } from "./entities"
 import { countNotices, type Counts, type NoticeRow, type Severity, type SummaryRow } from "./report"
 
 // The largest stop_times.txt (uncompressed) validated in the browser. DuckDB-WASM cannot spill to
@@ -248,12 +248,16 @@ const idValue = (value: unknown): string | null => {
 }
 
 // Which notices need a row key: row-level ones about no entity of their own.
-const needsRowKey = (notice: NoticeRow): notice is NoticeRow & { filename: string } =>
-  notice.filename !== null &&
-  notice.csvRowNumber !== null &&
-  Number.isInteger(notice.csvRowNumber) &&
-  notice.filename in ROW_KEY_COLUMNS &&
-  noticeSubjects(notice).length === 0
+const needsRowKey = (notice: NoticeRow): boolean => {
+  const filename = noticeFilename(notice)
+  return (
+    filename !== null &&
+    notice.csvRowNumber !== null &&
+    Number.isInteger(notice.csvRowNumber) &&
+    filename in ROW_KEY_COLUMNS &&
+    noticeSubjects(notice).length === 0
+  )
+}
 
 // Phase 1 of the row keys: the validator's TEMP tables gtfs_v_<table> hold each loaded file's rows
 // with a csv_row_number column, but not the rows it dropped for an error in the core parse
@@ -411,9 +415,10 @@ export async function resolveRowKeys(
   const group = (list: NoticeRow[]) => {
     const byFile = new Map<string, NoticeRow[]>()
     for (const notice of list) {
-      const entry = byFile.get(notice.filename!)
+      const filename = noticeFilename(notice)!
+      const entry = byFile.get(filename)
       if (entry) entry.push(notice)
-      else byFile.set(notice.filename!, [notice])
+      else byFile.set(filename, [notice])
     }
     return byFile
   }
