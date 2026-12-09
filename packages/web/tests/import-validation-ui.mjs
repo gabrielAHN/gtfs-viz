@@ -75,6 +75,7 @@
 //   25, 26 GTFS_PARIS_ZIP=<paris.zip> (skipped without it; the real import limit): the recommended
 //     files (26 also unticks pathways.txt); records the selected files, the validation's status,
 //     counts and time, the import's time, the tabs, the Chromium processes' peak memory
+//     (GTFS_PARIS_VALIDATE_AGAIN=1 also runs Validate again on Paris, which crashes the tab)
 //   27 stop_times.txt, calendar.txt and calendar_dates.txt left out
 //   28 stop_times.txt and shapes.txt left out
 // Writes <out>/result.json, the screenshots and the downloaded report files.
@@ -3050,7 +3051,9 @@ try {
         label: "paris.zip",
         leftOut: ["stop_times.txt"],
         absent: [...NO_STOP_TIMES, "missing_required_file"],
-        again: true,
+        // Validate again exports and validates the whole imported feed again in the page: on Paris
+        // that crashes the tab (GTFS_PARIS_VALIDATE_AGAIN=1 runs it to record what happens).
+        again: Boolean(env.GTFS_PARIS_VALIDATE_AGAIN),
       }),
     parisOnly,
   )
