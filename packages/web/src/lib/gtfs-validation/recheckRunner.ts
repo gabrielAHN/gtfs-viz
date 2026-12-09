@@ -1,8 +1,15 @@
 // Validates an in-memory feed (a recheck's sub-feed) in a separate, terminable DuckDB-WASM database,
 // as browser.ts does for an imported zip: openValidationDuckDB, the gtfs extension, validateGTFSFeed.
+import { DuckDBDataProtocol } from "@duckdb/duckdb-wasm"
 import { openValidationDuckDB, type ValidationDuckDB } from "@/context/duckdbConfig"
 import { downloaded } from "@/lib/extensions"
 import { outOfMemoryMessage, validateGTFSFeed, type ValidationOutcome } from "./client"
+
+// A feed this large is registered as Blobs that DuckDB reads in slices, as the import's own
+// validation does with the zip's entries: its bytes are not copied into the validator's WebAssembly
+// memory, which the validation of a large feed (Paris) nearly fills. A recheck's sub-feed is small
+// and stays in memory.
+export const BLOB_FEED_BYTES = 32 * 1024 * 1024
 
 export type MemoryFeedFile = { name: string; bytes: Uint8Array }
 
@@ -68,10 +75,32 @@ export const memoryFeedRunner =
     signal?.addEventListener("abort", stop, { once: true })
     try {
       const byName = new Map(files.map((file) => [file.name, file.bytes]))
+      const total = files.reduce((sum, file) => sum + file.bytes.length, 0)
+      const useBlobs = total >= BLOB_FEED_BYTES
+      // Each file's Blob is made once; the bytes it was made from are let go (no second copy).
+      const blobs = new Map<string, Blob>()
+      const blobOf = (name: string) => {
+        let blob = blobs.get(name)
+        if (!blob) {
+          blob = new Blob([(byName.get(name) ?? new Uint8Array()) as BlobPart])
+          blobs.set(name, blob)
+          byName.delete(name)
+        }
+        return blob
+      }
       const run = validateGTFSFeed(
         {
           connect: async () => scratch.db.connect(),
           registerFileBuffer: async (name, buffer) => scratch.db.registerFileBuffer(name, buffer),
+          registerFileBlob: useBlobs
+            ? async (name, blob) =>
+                scratch.db.registerFileHandle(
+                  name,
+                  blob,
+                  DuckDBDataProtocol.BROWSER_FILEREADER,
+                  true,
+                )
+            : undefined,
           dropFile: async (name) => scratch.db.dropFile(name),
         },
         {
@@ -79,6 +108,7 @@ export const memoryFeedRunner =
           files: files.map((file) => ({ name: file.name, sizeBytes: file.bytes.length })),
           // registerFileBuffer transfers the buffer to the worker: hand it a copy.
           read: async (name) => (byName.get(name) ?? new Uint8Array()).slice(),
+          blob: useBlobs ? async (name) => blobOf(name) : undefined,
         },
         {
           date,

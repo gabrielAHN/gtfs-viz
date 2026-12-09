@@ -2975,6 +2975,13 @@ try {
           () => false,
         )
         d.againMs = Date.now() - againStarted
+        d.againStats = await page
+          .evaluate(async () => {
+            const recheck = await import("/lib/gtfs-validation/recheck.ts")
+            const stats = recheck.getLastRecheckStats()
+            return stats && { error: stats.error, ms: stats.ms }
+          })
+          .catch(() => null)
         if (!settled) {
           d.againBanner = await banner.textContent().catch(() => null)
           await s.shot(page, `${number}-validate-again-stuck`)
