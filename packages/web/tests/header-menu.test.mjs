@@ -454,6 +454,27 @@ test("with a native (CLI dashboard) connection the zip is built from executeQuer
   assert.equal(shapes.split("\n")[0], "shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence")
 })
 
+test("the feed zip leaves out the files the user left out of the import (no empty stop_times.txt)", async () => {
+  const { buildFeedZip } = await load(FEED_ZIP)
+  const conn = feedConn({ native: true })
+  const built = await buildFeedZip(conn, ["stop_times.txt", "shapes.txt"])
+  const { names } = await unzip(built.bytes ?? built)
+  assert.deepEqual(
+    names,
+    EXPECTED_FILES.filter((name) => name !== "stop_times.txt" && name !== "shapes.txt"),
+  )
+})
+
+test("the Export page's note names the files left out of the import, in the importer's order", async () => {
+  const { exportLeftOutNote } = await load("src/lib/gtfs-validation/leftOut.ts")
+  assert.equal(exportLeftOutNote(undefined), null)
+  assert.equal(exportLeftOutNote([]), null)
+  assert.equal(
+    exportLeftOutNote(["shapes.txt", "stop_times.txt"]),
+    "Left out of the import, not in this zip: stop_times.txt, shapes.txt",
+  )
+})
+
 test("a table that is missing is left out of the zip (no pathways.txt for BART)", async () => {
   const { buildFeedZip } = await load(FEED_ZIP)
   const built = await buildFeedZip(feedConn({ native: true }))
