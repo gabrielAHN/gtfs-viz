@@ -7,6 +7,8 @@
 //   GTFS_RECHECK_DATE   YYYY-MM-DD (default 2026-12-01)
 //   GTFS_RECHECK_COMPARE  "0": skip the full validations (timing only)
 //   GTFS_RECHECK_OUT    a new directory for result.json
+//   GTFS_RECHECK_EXPECT_TWIN  "1": fail unless the "bart" plan found two stop times of one trip with
+//                       the same notice and ran the twin step below (set it for rows-feed)
 //   GTFS_CHROMIUM       Chromium executable (default: Playwright's)
 //
 // The page bundles the app's real modules with esbuild and sets its database up as the app does:
@@ -1141,6 +1143,11 @@ test(
     if (plan === "bart") assert.ok(scenarios.length >= 19)
     // The twin step (rows-feed): one notice fewer with the twin's finding, none of them Edited; the
     // kept stop time's notice keeps its row number and the removed one's is gone.
+    if (env.GTFS_RECHECK_EXPECT_TWIN === "1")
+      assert.ok(
+        out.twinKept,
+        "GTFS_RECHECK_EXPECT_TWIN=1, but the run found no two stop times of one trip with the same notice",
+      )
     if (out.twinKept) {
       const { before, after, keptRow, removedRow } = out.twinKept
       const rows = after.map((row) => row.csvRowNumber)
