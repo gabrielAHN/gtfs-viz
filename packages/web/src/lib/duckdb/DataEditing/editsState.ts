@@ -17,18 +17,27 @@ export const EDIT_TABLES = [
 export const isEditTable = (table: unknown): boolean =>
   typeof table === "string" && (EDIT_TABLES as readonly string[]).includes(table)
 
+// The Edit tables the database has. The catalogue is asked, not the tables, so a table that does not
+// exist is told apart from a read that failed (on DuckDB-WASM and on the CLI dashboard's connection
+// alike, whatever the wording of their errors).
+const existingEditTables = async (conn: any): Promise<Set<string>> => {
+  const names = EDIT_TABLES.map((table) => `'${table}'`).join(", ")
+  const result = await conn.query(
+    `SELECT table_name FROM information_schema.tables WHERE table_name IN (${names})`,
+  )
+  return new Set(result.toArray().map((row: any) => String(row.table_name)))
+}
+
 // True when any Edit table has a row. One table at a time (a DuckDB-WASM connection runs one query
-// at a time), stopping at the first row; a table that does not exist (or cannot be read) counts as
-// empty.
+// at a time), stopping at the first row. A table that does not exist counts as empty; any other
+// error rejects, so the caller keeps what it last knew rather than reading "no edits".
 export const readHasEdits = async (conn: any): Promise<boolean> => {
   if (!conn) return false
+  const existing = await existingEditTables(conn)
   for (const table of EDIT_TABLES) {
-    try {
-      const result = await conn.query(`SELECT 1 FROM ${table} LIMIT 1`)
-      if (result.toArray().length > 0) return true
-    } catch {
-      // A missing table is no edits.
-    }
+    if (!existing.has(table)) continue
+    const result = await conn.query(`SELECT 1 FROM ${table} LIMIT 1`)
+    if (result.toArray().length > 0) return true
   }
   return false
 }
