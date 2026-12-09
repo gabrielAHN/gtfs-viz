@@ -246,8 +246,16 @@ export async function runBrowserImport({
     if (!chosen || signal?.aborted) return { kind: "cancelled" }
     selection = chosen
   }
-  const leftOut = sortLeftOut(
-    plan.files.filter((item) => item.available && !selection[item.name]).map((item) => item.name),
+  // Only what the user unticked in the limit prompt is left out. A file the import drops for a
+  // missing dependency (a zip without routes.txt) is still in the zip: it is validated, as before.
+  const leftOut = (
+    plan.shouldLimit
+      ? sortLeftOut(
+          plan.files
+            .filter((item) => plan.selection[item.name] && !selection[item.name])
+            .map((item) => item.name),
+        )
+      : []
   ) as GTFSImportFileName[]
 
   if (!validate) return { kind: "import", zipCheck: checked.zipCheck, plan, selection, leftOut }
