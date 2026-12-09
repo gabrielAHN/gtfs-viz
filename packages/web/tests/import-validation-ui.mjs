@@ -2961,8 +2961,17 @@ try {
         await banner.waitFor()
         const againStarted = Date.now()
         await banner.getByRole("button", { name: "Validate again" }).click()
-        await banner.waitFor({ state: "detached", timeout: 600_000 })
+        // The banner goes when the whole feed is validated; a failed run keeps it with the new reason.
+        const settled = await banner.waitFor({ state: "detached", timeout: 900_000 }).then(
+          () => true,
+          () => false,
+        )
         d.againMs = Date.now() - againStarted
+        if (!settled) {
+          d.againBanner = await banner.textContent().catch(() => null)
+          await s.shot(page, `${number}-validate-again-stuck`)
+          throw new Error(`Validate again did not finish: ${d.againBanner}`)
+        }
         await page.waitForTimeout(1000)
         const again = await storedFull(page)
         d.again = { leftOut: again.leftOut, counts: again.outcome.counts, codes: codesOf(again) }
