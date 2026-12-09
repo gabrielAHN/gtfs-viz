@@ -91,3 +91,20 @@ test("a table that is there is read as before", async () => {
   assert.deepEqual([...lookup.serviceRoutes], [["SV1", "R1"]])
   assert.deepEqual([...lookup.shapeTrips], [["SH1", "T1"]])
 })
+
+test("the empty tables of left-out files (they exist, with no rows) give no links", async () => {
+  // PRAGMA gtfs_import creates the empty tables of a file that is absent: a view that answers with
+  // no rows is not data, so no pathway, trip, service or shape link and no "pathways imported".
+  const { conn } = connection({
+    StopsView: () => [{ stop_id: "ST1", location_type_name: "Station", parent_station: null }],
+    RoutesView: () => [],
+    PathwaysView: () => [],
+    TripsView: () => [],
+  })
+  const lookup = await f.fetchValidationLinks(conn, ids)
+  assert.deepEqual([...lookup.stops.keys()], ["ST1"])
+  assert.equal(lookup.pathwaysImported, false)
+  for (const key of ["pathways", "routes", "trips", "serviceRoutes", "shapeTrips"]) {
+    assert.equal(lookup[key].size, 0, key)
+  }
+})

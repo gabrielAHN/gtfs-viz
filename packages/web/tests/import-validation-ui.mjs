@@ -3233,7 +3233,7 @@ try {
         "pathway_to_wrong_location_type",
         "Open pathway PW_WRONG",
       )
-      const landing = await landed(page, /Central Station/)
+      await landed(page, /Central Station/)
       assert.equal(url.pathname, flow)
       assert.equal(url.searchParams.get("selectedPathwayId"), null)
       s.entry.data.wrongLocationTypeLanded = url.pathname + url.search
@@ -3462,11 +3462,12 @@ try {
   )
 
   // ---- 30 ------------------------------------------------------------------------------------
-  // Tables left out of the import: the "Browser import limit" prompt (the budget is lowered through
-  // window.__GTFS_VIZ_TEST_IMPORT_LIMIT_BYTES__, lib/gtfs-ingestion/client.ts) with one file unticked. The stored validation was run on
-  // the whole feed, so its notices still name the entities of the file that is not imported.
+  // Files left out at the "Browser import limit" prompt (the budget is lowered by the test hook
+  // window.__GTFS_VIZ_TEST_IMPORT_LIMIT_BYTES__ of lib/gtfs-ingestion/client.ts). The import completes
+  // with the left-out files' tables empty, the validation covers only the files imported, and a notice
+  // link never points into a view whose table is empty: the others still land with the subject selected.
   await scenario(
-    "30 tables left out of the import: no link into a view without its data",
+    "30 files left out of the import: no link into a view without its data, the others land selected",
     async (s) => {
       s.entry.data = {}
       const files = linksFeedFiles()
@@ -3482,84 +3483,141 @@ try {
         "calendar_dates.txt": 3,
       }
       const weight = (name) => Buffer.byteLength(files[name]) * multiplier[name]
-      const zipPath = join(outDir, "links23.zip")
+      const zipPath = join(outDir, "links30.zip")
       await writeFile(zipPath, await linksFeedZip())
       const full =
         (await readFile(zipPath)).length +
         Object.keys(multiplier).reduce((sum, name) => sum + weight(name), 0)
-      // Only pathways.txt can be left out of an import that works: the extension of the pinned build
-      // refuses an import without routes, trips, stop_times, shapes and a calendar ("does not support
-      // skipping indexes", packages/duckdb-client/lib/ingestion.ts), so a prompt that unticks any of
-      // them fails the import; the lookup's handling of those tables is unit-tested (tests/validation-link-lookup.test.mjs).
-      // The recommended set drops stop_times first, so it is ticked again; the budget fits that set
-      // without pathways exactly.
-      const label = "no-pathways"
-      const limit = full - weight("pathways.txt")
-      {
-        const { page, context } = await openApp()
-        await page.evaluate((value) => {
-          window.__GTFS_VIZ_TEST_IMPORT_LIMIT_BYTES__ = value
-        }, limit)
+      const flow = "/stations/pathways"
+      const plans = [
+        {
+          label: "no-pathways",
+          leftOut: ["pathways.txt"],
+          // The budget fits everything but pathways.txt, so the prompt starts at the recommended set.
+          limit: full - weight("pathways.txt"),
+          // The views whose table is left empty: no link may land in them.
+          noLinkPath: [flow],
+          emptyViews: ["PathwaysView"],
+        },
+        {
+          label: "no-stop-times-calendar",
+          leftOut: ["stop_times.txt", "calendar.txt", "calendar_dates.txt"],
+          limit: full - weight("stop_times.txt") - weight("calendar.txt") - weight("calendar_dates.txt"),
+          noLinkPath: [],
+          emptyViews: ["StopTimesView", "CalendarView", "CalendarDatesView"],
+        },
+      ]
+      for (const plan of plans) {
+        const { label } = plan
+        const errorsBefore = result.errors.length
+        const { page, context } = await openLimitedApp(plan.limit)
         await upload(page, zipPath)
-        await page
-          .getByRole("heading", { name: "Browser import limit" })
-          .waitFor({ timeout: 180_000 })
-        const box = (name) => page.locator("label", { hasText: name }).getByRole("checkbox")
-        if (!(await box("stop_times.txt").isChecked())) await box("stop_times.txt").click()
-        if (await box("pathways.txt").isChecked()) await box("pathways.txt").click()
-        s.entry.data.ticked = await page
-          .getByRole("checkbox")
-          .evaluateAll((els) =>
-            els.map((el) => el.getAttribute("aria-checked") ?? String(el.checked)),
-          )
+        await promptHeading(page).waitFor({ timeout: 180_000 })
+        // Start from what the prompt recommends, then make the selection exactly the plan's.
+        const wanted = Object.keys(multiplier).filter((name) => !plan.leftOut.includes(name))
+        for (const name of Object.keys(multiplier)) {
+          const on = (await ticked(page)).includes(name)
+          if (on !== wanted.includes(name)) await tick(page, name)
+        }
+        s.entry.data[`${label}-ticked`] = await ticked(page)
+        assert.deepEqual([...(await ticked(page))].sort(), [...wanted].sort(), `${label}: the selection`)
         await s.shot(page, `30-${label}-prompt`)
         await page.getByRole("button", { name: "Import", exact: true }).click()
-        await waitForApp(page)
-        const tables = await page.evaluate(async () => {
+        await waitForAppOrFailure(page)
+
+        // The left-out tables exist and are empty (not missing): the others have rows.
+        const counts = await page.evaluate(async (views) => {
           const { default: DuckDB } = await import("/context/duckdbConfig.tsx")
           const { conn } = await DuckDB()
-          const r = await conn.query(
-            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main' ORDER BY 1",
-          )
-          return r.toArray().map((row) => String(row.table_name))
-        })
-        // [code, the Open links it must have (by label), the ones it must not]
-        const expectations = [
-          ["pathway_loop", [], ["Open pathway PW_LOOP"]],
-          ["bidirectional_exit_gate", [], ["Open pathway PW_GATE"]],
-          ["pathway_to_wrong_location_type", [], []],
-          // The node is still in stops.txt: the parts map shows it (the flow has no pathways).
-          ["pathway_unreachable_location", ["Open stop U1", "Open stop B1"], []],
-          ["pathway_dangling_generic_node", ["Open stop G2"], []],
-          ["same_name_and_description_for_stop", ["Open stop ST1", "Open stop S1"], []],
-          ["same_name_and_description_for_route", ["Open route R1"], []],
-          ["trip_headsign_matches_intermediate_stop", ["Open trip T_zz_headsign"], []],
-        ]
-        s.entry.data[label] = { tables, codes: {} }
-        for (const [code, present, absent] of expectations) {
+          const out = {}
+          for (const view of [...views, "StopsView", "RoutesView", "TripsView"]) {
+            try {
+              const r = await conn.query(`SELECT COUNT(*) AS n FROM ${view}`)
+              out[view] = Number(r.toArray()[0].n)
+            } catch (error) {
+              out[view] = `error: ${String(error.message).slice(0, 80)}`
+            }
+          }
+          return out
+        }, plan.emptyViews)
+        s.entry.data[`${label}-counts`] = counts
+        for (const view of plan.emptyViews) assert.equal(counts[view], 0, `${label}: ${view} is empty, not missing`)
+
+        // The report says what was not validated.
+        await validationPage(page)
+        await page.getByRole("list", { name: "Notices by severity" }).waitFor({ timeout: 120_000 })
+        const note = await page.getByTestId("validation-left-out").textContent()
+        s.entry.data[`${label}-note`] = note
+        assert.equal(note, LEFT_OUT_NOTE(plan.leftOut), `${label}: the left-out note`)
+        const rows = await codeRows(page)
+        s.entry.data[`${label}-codes`] = rows.map((cells) => cells.slice(1).join(" "))
+        await s.shot(page, `30-${label}-validation`)
+
+        // Every Open link of every code on the page: none into a view of an empty table, and each
+        // kind that is left lands with its subject selected.
+        const links = {}
+        for (const cells of rows) {
+          const code = cells[1]
           await validationPage(page, `?code=${code}`)
           await noticeTable(page, code).waitFor({ timeout: 60_000 })
-          await page.waitForTimeout(2500)
-          const links = await openLinks(page, code).evaluateAll((as) =>
+          await page.waitForTimeout(2000)
+          links[code] = await openLinks(page, code).evaluateAll((as) =>
             as.map((a) => [a.getAttribute("aria-label"), a.getAttribute("href")]),
           )
-          s.entry.data[label].codes[code] = {
-            rows: (await tableRows(noticeTable(page, code))).length,
-            links,
-          }
-          const names = links.map(([name]) => name)
-          for (const name of present)
-            assert.ok(names.includes(name), `${label}: ${code} keeps ${name}; has ${names}`)
-          for (const name of absent)
-            assert.ok(!names.includes(name), `${label}: ${code} must not link ${name}`)
         }
-        // The node link that stays opens a view that renders with the node selected.
-        const { url } = await clickOpen(page, "pathway_unreachable_location", "Open stop U1")
-        await landed(page, /Stop Id:? ?U1\b/)
-        s.entry.data[label].landedU1 = url.pathname + url.search
-        assert.equal(url.pathname, "/stations/parts/map")
-        await s.shot(page, "30-no-pathways-node-on-parts-map")
-        assert.deepEqual(result.errors, [], "no page error")
+        s.entry.data[`${label}-links`] = links
+        const all = Object.values(links).flat()
+        for (const [name, href] of all) {
+          for (const path of plan.noLinkPath) {
+            assert.ok(!href.startsWith(path), `${label}: ${name} must not open ${path}: ${href}`)
+          }
+        }
+        // A pathway link needs PathwaysView; the trip, shape and service links need TripsView, which is imported here.
+        if (label === "no-pathways") {
+          assert.ok(!all.some(([name]) => /^Open pathway /.test(name)), "no pathway link")
+        }
+        // The kinds whose tables are imported still link: a stop and a route notice at least.
+        const withLink = (re) => Object.entries(links).find(([, list]) => list.some(([name]) => re.test(name)))
+        const stopCode = withLink(/^Open stop S1$/)
+        const routeCode = withLink(/^Open route R1$/)
+        assert.ok(stopCode, `${label}: the standalone stop S1 keeps its link`)
+        assert.ok(routeCode, `${label}: route R1 keeps its link`)
+        {
+          const { url } = await clickOpen(page, stopCode[0], "Open stop S1")
+          await landed(page, /Stop ID:? ?S1\b/)
+          assert.equal(url.pathname, "/stops/map")
+          assert.equal(url.searchParams.get("selectedStopId"), "S1")
+          await s.shot(page, `30-${label}-stop-S1`)
+        }
+        {
+          const { url } = await clickOpen(page, routeCode[0], "Open route R1")
+          await landed(page, /Route ID:? ?R1\b/)
+          assert.match(url.pathname, /^\/routes\/(route\/R1|info)/)
+          await s.shot(page, `30-${label}-route-R1`)
+        }
+        if (label === "no-pathways") {
+          // A node link of the stops file still lands selected (parts map: the flow has no pathways).
+          const unreachable = Object.entries(links).find(([code]) => code === "pathway_unreachable_location")
+          s.entry.data[`${label}-unreachable-present`] = Boolean(unreachable)
+          if (unreachable) {
+            const { url } = await clickOpen(page, "pathway_unreachable_location", "Open stop U1")
+            await landed(page, /Stop Id:? ?U1\b/)
+            assert.equal(url.pathname, "/stations/parts/map")
+            await s.shot(page, `30-${label}-node-U1`)
+          }
+        } else {
+          // The trips are imported with their stop_times and calendar empty: the trip link still opens its trip.
+          const tripCode = withLink(/^Open trip /)
+          s.entry.data[`${label}-trip-present`] = Boolean(tripCode)
+          if (tripCode) {
+            const name = links[tripCode[0]].find(([n]) => /^Open trip /.test(n))[0]
+            const { url } = await clickOpen(page, tripCode[0], name)
+            await landed(page, new RegExp(name.replace("Open trip ", "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
+            assert.equal(url.pathname, "/trips/table")
+            await s.shot(page, `30-${label}-trip`)
+          }
+        }
+        assert.equal(result.errors.length, errorsBefore, `${label}: no page error`)
         await context.close()
       }
     },
