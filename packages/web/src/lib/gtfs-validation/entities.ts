@@ -297,9 +297,10 @@ export const noticeSubjects = (row: NoticeRow): EntityRef[] => {
   } else if ("key" in rule) {
     const filename = typeof fields.filename === "string" ? fields.filename : ""
     const file = FILE_ENTITIES[filename]
+    const composite = COMPOSITE_KEYS[filename]
     if (file && fields.fieldName1 === file.column) {
       pushUnique(refs, file.kind, idText(fields.fieldValue1))
-    } else if (file && fields.fieldName1 === COMPOSITE_KEYS[filename]) {
+    } else if (file && composite !== undefined && fields.fieldName1 === composite) {
       pushUnique(refs, file.kind, compositeKeyId(fields.fieldValue1))
     } else {
       rowSubject(row, refs)
