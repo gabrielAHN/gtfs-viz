@@ -2682,7 +2682,11 @@ try {
   // ---- 22 ------------------------------------------------------------------------------------
   // Every kind of Open link, on the small feed of helpers/links-feed.mjs: the view it lands on and what
   // that view shows selected (read from the DOM), then the selection's own status link back.
-  const pageText = (page) => page.locator("body").innerText().then((t) => t.replace(/\s+/g, " "))
+  const pageText = (page) =>
+    page
+      .locator("body")
+      .innerText()
+      .then((t) => t.replace(/\s+/g, " "))
 
   // Clicks the Open link `name` of `code`'s notices on the Validation page; returns the landing URL.
   const clickOpen = async (page, code, name) => {
@@ -2692,7 +2696,9 @@ try {
     await link.waitFor({ timeout: 60_000 })
     const href = await link.getAttribute("href")
     await link.click()
-    await page.waitForFunction(() => location.pathname !== "/validation", undefined, { timeout: 30_000 })
+    await page.waitForFunction(() => location.pathname !== "/validation", undefined, {
+      timeout: 30_000,
+    })
     return { href, url: new URL(page.url()) }
   }
 
@@ -2707,7 +2713,9 @@ try {
     assert.ok(!/Not Found/i.test(text), `Not Found: ${text.slice(0, 300)}`)
     return {
       text,
-      selectedFlowNodes: await page.locator(".react-flow__node.selected").evaluateAll((els) => els.map((el) => el.getAttribute("data-id"))),
+      selectedFlowNodes: await page
+        .locator(".react-flow__node.selected")
+        .evaluateAll((els) => els.map((el) => el.getAttribute("data-id"))),
       selectedFlowEdges: await page.locator(".react-flow__edge.selected").count(),
     }
   }
@@ -2747,28 +2755,46 @@ try {
       ["irrelevant_max_slope_set_for_pathway_mode", "PW_SLOPE"],
       ["pathway_to_platform_with_boarding_areas", "PW_BA"],
     ]) {
-      await record(`pathway-${id}`, code, `Open pathway ${id}`, new RegExp(`Pathway ID:? ?${id}\\b`), (url) => {
-        assert.equal(url.pathname, flow)
-        assert.equal(url.searchParams.get("selectedStationId"), "ST1")
-        assert.equal(url.searchParams.get("selectedPathwayId"), id)
-      })
+      await record(
+        `pathway-${id}`,
+        code,
+        `Open pathway ${id}`,
+        new RegExp(`Pathway ID:? ?${id}\\b`),
+        (url) => {
+          assert.equal(url.pathname, flow)
+          assert.equal(url.searchParams.get("selectedStationId"), "ST1")
+          assert.equal(url.searchParams.get("selectedPathwayId"), id)
+        },
+      )
     }
 
     // A pathway that ends at a station is drawn by no pathways view: no pathway link, the station keeps its own.
     await validationPage(page, "?code=pathway_to_wrong_location_type")
     await noticeTable(page, "pathway_to_wrong_location_type").waitFor({ timeout: 60_000 })
     await page.waitForTimeout(2500)
-    s.entry.data.wrongLocationType = await openLinks(page, "pathway_to_wrong_location_type").evaluateAll((as) => as.map((a) => [a.getAttribute("aria-label"), a.getAttribute("href")]))
-    assert.deepEqual(s.entry.data.wrongLocationType.map(([name]) => name), ["Open pathway PW_WRONG"])
+    s.entry.data.wrongLocationType = await openLinks(
+      page,
+      "pathway_to_wrong_location_type",
+    ).evaluateAll((as) => as.map((a) => [a.getAttribute("aria-label"), a.getAttribute("href")]))
+    assert.deepEqual(
+      s.entry.data.wrongLocationType.map(([name]) => name),
+      ["Open pathway PW_WRONG"],
+    )
     assert.equal(
       new URL(s.entry.data.wrongLocationType[0][1], "http://x").search,
       "?selectedStationId=ST1",
     )
-    s.entry.data.wrongLocationTypeNote = await noticeTable(page, "pathway_to_wrong_location_type").getByTestId("link-note").innerText()
+    s.entry.data.wrongLocationTypeNote = await noticeTable(page, "pathway_to_wrong_location_type")
+      .getByTestId("link-note")
+      .innerText()
     assert.match(s.entry.data.wrongLocationTypeNote, /one end is a station/)
     await s.shot(page, "22-wrong-location-type-row")
     {
-      const { url } = await clickOpen(page, "pathway_to_wrong_location_type", "Open pathway PW_WRONG")
+      const { url } = await clickOpen(
+        page,
+        "pathway_to_wrong_location_type",
+        "Open pathway PW_WRONG",
+      )
       const landing = await landed(page, /Central Station/)
       assert.equal(url.pathname, flow)
       assert.equal(url.searchParams.get("selectedPathwayId"), null)
@@ -2781,23 +2807,40 @@ try {
       ["pathway_dangling_generic_node", "G2"],
       ["pathway_unreachable_location", "U1"],
     ]) {
-      await record(`node-${id}`, code, `Open stop ${id}`, new RegExp(`Node Information .*Stop ID:? ?${id}\\b`), (url) => {
-        assert.equal(url.pathname, flow)
-        assert.equal(url.searchParams.get("selectedNodeId"), id)
-        // The Node Information panel (the ready pattern) names the node: React Flow's own .selected class is not what this view uses.
-      })
+      await record(
+        `node-${id}`,
+        code,
+        `Open stop ${id}`,
+        new RegExp(`Node Information .*Stop ID:? ?${id}\\b`),
+        (url) => {
+          assert.equal(url.pathname, flow)
+          assert.equal(url.searchParams.get("selectedNodeId"), id)
+          // The Node Information panel (the ready pattern) names the node: React Flow's own .selected class is not what this view uses.
+        },
+      )
     }
     // A boarding area is no node of the flow view and no child of the station on the parts map: its
     // notice opens the parts map with its platform (P2) selected and the row says so.
     await validationPage(page, "?code=pathway_unreachable_location")
     await noticeTable(page, "pathway_unreachable_location").waitFor({ timeout: 60_000 })
     await page.waitForTimeout(2500)
-    s.entry.data.boardingAreaNote = await noticeTable(page, "pathway_unreachable_location").getByTestId("link-note").innerText()
-    assert.match(s.entry.data.boardingAreaNote, /Boarding area not shown on this map: its platform is selected/)
-    await record("part-B1", "pathway_unreachable_location", "Open stop B1", /Stop Id:? ?P2\b/, (url) => {
-      assert.equal(url.pathname, "/stations/parts/map")
-      assert.equal(url.searchParams.get("selectedNodeId"), "P2")
-    })
+    s.entry.data.boardingAreaNote = await noticeTable(page, "pathway_unreachable_location")
+      .getByTestId("link-note")
+      .innerText()
+    assert.match(
+      s.entry.data.boardingAreaNote,
+      /Boarding area not shown on this map: its platform is selected/,
+    )
+    await record(
+      "part-B1",
+      "pathway_unreachable_location",
+      "Open stop B1",
+      /Stop Id:? ?P2\b/,
+      (url) => {
+        assert.equal(url.pathname, "/stations/parts/map")
+        assert.equal(url.searchParams.get("selectedNodeId"), "P2")
+      },
+    )
     // ... and the flow view says why: asked for B1 it selects nothing.
     await nav(page, `${flow}?selectedStationId=ST1&selectedNodeId=B1`)
     await page.waitForTimeout(4000)
@@ -2806,168 +2849,284 @@ try {
       nodeInformation: await page.getByText("Node Information").count(),
       boardingNode: await page.locator('.react-flow__node[data-id="B1"]').count(),
     }
-    assert.equal(s.entry.data.flowWithBoardingArea.boardingNode, 0, "the flow lists no boarding areas")
+    assert.equal(
+      s.entry.data.flowWithBoardingArea.boardingNode,
+      0,
+      "the flow lists no boarding areas",
+    )
 
     // A station, a standalone stop, a route, a trip, a service and a shape.
-    await record("station-ST1", "same_name_and_description_for_stop", "Open stop ST1", /Central Station/, (url) => {
-      assert.match(url.pathname, /^\/stations\/station\/ST1/)
-    })
-    await record("stop-S1", "same_name_and_description_for_stop", "Open stop S1", /Stop ID:? ?S1\b/, (url) => {
-      assert.equal(url.pathname, "/stops/map")
-      assert.equal(url.searchParams.get("selectedStopId"), "S1")
-    })
-    await record("route-R1", "same_name_and_description_for_route", "Open route R1", /Route ID:? ?R1\b/, (url) => {
-      assert.match(url.pathname, /^\/routes\/(route\/R1|info)/)
-    })
+    await record(
+      "station-ST1",
+      "same_name_and_description_for_stop",
+      "Open stop ST1",
+      /Central Station/,
+      (url) => {
+        assert.match(url.pathname, /^\/stations\/station\/ST1/)
+      },
+    )
+    await record(
+      "stop-S1",
+      "same_name_and_description_for_stop",
+      "Open stop S1",
+      /Stop ID:? ?S1\b/,
+      (url) => {
+        assert.equal(url.pathname, "/stops/map")
+        assert.equal(url.searchParams.get("selectedStopId"), "S1")
+      },
+    )
+    await record(
+      "route-R1",
+      "same_name_and_description_for_route",
+      "Open route R1",
+      /Route ID:? ?R1\b/,
+      (url) => {
+        assert.match(url.pathname, /^\/routes\/(route\/R1|info)/)
+      },
+    )
     // The trip is the 62nd of 63 sorted by id: far from a first page of the table.
-    await record("trip-T_zz_headsign", "trip_headsign_matches_intermediate_stop", "Open trip T_zz_headsign", /T_zz_headsign .*Timetable/, (url) => {
-      assert.equal(url.pathname, "/trips/table")
-      assert.equal(url.searchParams.get("selectedTripId"), "T_zz_headsign")
-    })
-    await record("service-SV_NODAY", "service_has_no_active_day_of_the_week", "Open service SV_NODAY", /SERVICE SV_NODAY/, (url) => {
-      assert.equal(url.pathname, "/routes/service")
-      assert.equal(url.searchParams.get("selectedServiceId"), "SV_NODAY")
-    })
-    await record("shape-SH_ONE", "single_shape_point", "Open shape SH_ONE", /T_zz_shape .*Timetable/, (url) => {
-      assert.equal(url.pathname, "/trips/table")
-      assert.equal(url.searchParams.get("selectedTripId"), "T_zz_shape")
-    })
+    await record(
+      "trip-T_zz_headsign",
+      "trip_headsign_matches_intermediate_stop",
+      "Open trip T_zz_headsign",
+      /T_zz_headsign .*Timetable/,
+      (url) => {
+        assert.equal(url.pathname, "/trips/table")
+        assert.equal(url.searchParams.get("selectedTripId"), "T_zz_headsign")
+      },
+    )
+    await record(
+      "service-SV_NODAY",
+      "service_has_no_active_day_of_the_week",
+      "Open service SV_NODAY",
+      /SERVICE SV_NODAY/,
+      (url) => {
+        assert.equal(url.pathname, "/routes/service")
+        assert.equal(url.searchParams.get("selectedServiceId"), "SV_NODAY")
+      },
+    )
+    await record(
+      "shape-SH_ONE",
+      "single_shape_point",
+      "Open shape SH_ONE",
+      /T_zz_shape .*Timetable/,
+      (url) => {
+        assert.equal(url.pathname, "/trips/table")
+        assert.equal(url.searchParams.get("selectedTripId"), "T_zz_shape")
+      },
+    )
     await context.close()
   })
 
-  await scenario("22b a selection's status links open the Validation page on its subject and code", async (s) => {
-    const { page, context } = await linksSession()
-    s.entry.data = {}
-    // [where the selection is, the subject, the code its status lists]
-    for (const [key, where, ready, subject, code] of [
-      ["stop-S1", "/stops/map?selectedStopId=S1", /Stop ID:? ?S1\b/, "stop S1", "same_name_and_description_for_stop"],
-      ["route-R1", "/routes/info?selectedRouteId=R1", /Route ID:? ?R1\b/, "route R1", "same_name_and_description_for_route"],
-      ["trip-T_zz_headsign", "/trips/table?selectedTripId=T_zz_headsign", /T_zz_headsign .*Timetable/, "trip T_zz_headsign", "trip_headsign_matches_intermediate_stop"],
-      ["part-U1", "/stations/parts/map?selectedStationId=ST1&selectedNodeId=U1", /Stop Id:? ?U1\b/, "stop U1", "pathway_unreachable_location"],
-    ]) {
-      await nav(page, where)
-      await landed(page, ready)
-      const line = statusLine(page)
-      await line.waitFor({ timeout: 60_000 })
-      await line.getByRole("button").click()
-      const link = line.getByRole("link", { name: codeTitleOf(code) })
-      await link.waitFor()
-      const href = await link.getAttribute("href")
-      await s.shot(page, `22b-${key}-status`)
-      await link.click()
-      await page.waitForURL((url) => url.pathname === "/validation", { timeout: 60_000 })
-      const url = new URL(page.url())
-      await page.getByTestId("subject-filter").waitFor({ timeout: 60_000 })
-      s.entry.data[key] = {
-        href,
-        url: url.pathname + url.search,
-        filter: (await page.getByTestId("subject-filter").innerText()).replace(/\s+/g, " ").trim(),
-        codes: (await codeRows(page)).map((cells) => cells.slice(1)),
-        rows: await (async () => {
-          for (let tries = 0; tries < 40; tries += 1) {
-            const n = (await tableRows(noticeTable(page, code)).catch(() => [])).length
-            if (n > 0) return n
-            await page.waitForTimeout(500)
-          }
-          return 0
-        })(),
+  await scenario(
+    "22b a selection's status links open the Validation page on its subject and code",
+    async (s) => {
+      const { page, context } = await linksSession()
+      s.entry.data = {}
+      // [where the selection is, the subject, the code its status lists]
+      for (const [key, where, ready, subject, code] of [
+        [
+          "stop-S1",
+          "/stops/map?selectedStopId=S1",
+          /Stop ID:? ?S1\b/,
+          "stop S1",
+          "same_name_and_description_for_stop",
+        ],
+        [
+          "route-R1",
+          "/routes/info?selectedRouteId=R1",
+          /Route ID:? ?R1\b/,
+          "route R1",
+          "same_name_and_description_for_route",
+        ],
+        [
+          "trip-T_zz_headsign",
+          "/trips/table?selectedTripId=T_zz_headsign",
+          /T_zz_headsign .*Timetable/,
+          "trip T_zz_headsign",
+          "trip_headsign_matches_intermediate_stop",
+        ],
+        [
+          "part-U1",
+          "/stations/parts/map?selectedStationId=ST1&selectedNodeId=U1",
+          /Stop Id:? ?U1\b/,
+          "stop U1",
+          "pathway_unreachable_location",
+        ],
+      ]) {
+        await nav(page, where)
+        await landed(page, ready)
+        const line = statusLine(page)
+        await line.waitFor({ timeout: 60_000 })
+        await line.getByRole("button").click()
+        const link = line.getByRole("link", { name: codeTitleOf(code) })
+        await link.waitFor()
+        const href = await link.getAttribute("href")
+        await s.shot(page, `22b-${key}-status`)
+        await link.click()
+        await page.waitForURL((url) => url.pathname === "/validation", { timeout: 60_000 })
+        const url = new URL(page.url())
+        await page.getByTestId("subject-filter").waitFor({ timeout: 60_000 })
+        s.entry.data[key] = {
+          href,
+          url: url.pathname + url.search,
+          filter: (await page.getByTestId("subject-filter").innerText())
+            .replace(/\s+/g, " ")
+            .trim(),
+          codes: (await codeRows(page)).map((cells) => cells.slice(1)),
+          rows: await (async () => {
+            for (let tries = 0; tries < 40; tries += 1) {
+              const n = (await tableRows(noticeTable(page, code)).catch(() => [])).length
+              if (n > 0) return n
+              await page.waitForTimeout(500)
+            }
+            return 0
+          })(),
+        }
+        assert.equal(url.searchParams.get("code"), code)
+        assert.equal(url.searchParams.get("subject"), subject.replace(" ", ":"))
+        assert.equal(s.entry.data[key].filter, `Showing notices about ${subject} Show all`)
+        assert.ok(
+          s.entry.data[key].codes.some((c) => c[0] === code),
+          `${key}: the code is listed`,
+        )
+        assert.ok(s.entry.data[key].rows >= 1)
+        await s.shot(page, `22b-${key}-validation`)
       }
-      assert.equal(url.searchParams.get("code"), code)
-      assert.equal(url.searchParams.get("subject"), subject.replace(" ", ":"))
-      assert.equal(s.entry.data[key].filter, `Showing notices about ${subject} Show all`)
-      assert.ok(s.entry.data[key].codes.some((c) => c[0] === code), `${key}: the code is listed`)
-      assert.ok(s.entry.data[key].rows >= 1)
-      await s.shot(page, `22b-${key}-validation`)
-    }
-    // A station's status lists its parts' notices; each link names the part and the code.
-    await nav(page, "/stations/station/ST1/info")
-    await landed(page, /Central Station/)
-    const stationLine = statusLine(page)
-    await stationLine.waitFor({ timeout: 60_000 })
-    await stationLine.getByRole("button").click()
-    const hrefs = await stationLine.getByRole("link").evaluateAll((as) => as.map((a) => a.getAttribute("href")))
-    s.entry.data.station = { hrefs }
-    assert.ok(hrefs.some((href) => /code=pathway_unreachable_location/.test(href) && /subject=stop%3AU1|subject=stop:U1/.test(href)), hrefs.join(" "))
-    await s.shot(page, "22b-station-status")
-    // The pathways flow view shows no status line (a gap, recorded).
-    await nav(page, "/stations/pathways/flow/column?selectedStationId=ST1&selectedPathwayId=PW_LOOP")
-    await landed(page, /Pathway ID:? ?PW_LOOP/)
-    s.entry.data.flowStatusLines = await page.locator("[data-validation-status]:visible").count()
-    await context.close()
-  })
+      // A station's status lists its parts' notices; each link names the part and the code.
+      await nav(page, "/stations/station/ST1/info")
+      await landed(page, /Central Station/)
+      const stationLine = statusLine(page)
+      await stationLine.waitFor({ timeout: 60_000 })
+      await stationLine.getByRole("button").click()
+      const hrefs = await stationLine
+        .getByRole("link")
+        .evaluateAll((as) => as.map((a) => a.getAttribute("href")))
+      s.entry.data.station = { hrefs }
+      assert.ok(
+        hrefs.some(
+          (href) =>
+            /code=pathway_unreachable_location/.test(href) &&
+            /subject=stop%3AU1|subject=stop:U1/.test(href),
+        ),
+        hrefs.join(" "),
+      )
+      await s.shot(page, "22b-station-status")
+      // The pathways flow view shows no status line (a gap, recorded).
+      await nav(
+        page,
+        "/stations/pathways/flow/column?selectedStationId=ST1&selectedPathwayId=PW_LOOP",
+      )
+      await landed(page, /Pathway ID:? ?PW_LOOP/)
+      s.entry.data.flowStatusLines = await page.locator("[data-validation-status]:visible").count()
+      await context.close()
+    },
+  )
 
   // ---- 23 ------------------------------------------------------------------------------------
   // Tables left out of the import: the "Browser import limit" prompt (the budget is lowered through
   // localStorage, see importLimitFromStorage) with one file unticked. The stored validation was run on
   // the whole feed, so its notices still name the entities of the file that is not imported.
-  await scenario("23 tables left out of the import: no link into a view without its data", async (s) => {
-    s.entry.data = {}
-    const files = linksFeedFiles()
-    // lib/gtfs-ingestion/client.ts FILE_IMPORT_MULTIPLIERS
-    const multiplier = { "stops.txt": 4, "pathways.txt": 3, "routes.txt": 3, "trips.txt": 4, "stop_times.txt": 5, "shapes.txt": 4, "calendar.txt": 3, "calendar_dates.txt": 3 }
-    const weight = (name) => Buffer.byteLength(files[name]) * multiplier[name]
-    const zipPath = join(outDir, "links23.zip")
-    await writeFile(zipPath, await linksFeedZip())
-    const full = (await readFile(zipPath)).length + Object.keys(multiplier).reduce((sum, name) => sum + weight(name), 0)
-    // Only pathways.txt can be left out of an import that works: the extension of the pinned build
-    // refuses an import without routes, trips, stop_times, shapes and a calendar ("does not support
-    // skipping indexes", packages/duckdb-client/lib/ingestion.ts), so a prompt that unticks any of
-    // them fails the import; the lookup's handling of those tables is unit-tested (tests/validation-link-lookup.test.mjs).
-    // The recommended set drops stop_times first, so it is ticked again; the budget fits that set
-    // without pathways exactly.
-    const label = "no-pathways"
-    const limit = full - weight("pathways.txt")
-    {
-      const { page, context } = await openApp()
-      await page.evaluate((value) => localStorage.setItem("gtfs_viz_test_import_limit", String(value)), limit)
-      await upload(page, zipPath)
-      await page.getByRole("heading", { name: "Browser import limit" }).waitFor({ timeout: 180_000 })
-      const box = (name) => page.locator("label", { hasText: name }).getByRole("checkbox")
-      if (!(await box("stop_times.txt").isChecked())) await box("stop_times.txt").click()
-      if (await box("pathways.txt").isChecked()) await box("pathways.txt").click()
-      s.entry.data.ticked = await page.getByRole("checkbox").evaluateAll((els) => els.map((el) => el.getAttribute("aria-checked") ?? String(el.checked)))
-      await s.shot(page, `23-${label}-prompt`)
-      await page.getByRole("button", { name: "Import", exact: true }).click()
-      await waitForApp(page)
-      const tables = await page.evaluate(async () => {
-        const { default: DuckDB } = await import("/context/duckdbConfig.tsx")
-        const { conn } = await DuckDB()
-        const r = await conn.query("SELECT table_name FROM information_schema.tables WHERE table_schema = 'main' ORDER BY 1")
-        return r.toArray().map((row) => String(row.table_name))
-      })
-      // [code, the Open links it must have (by label), the ones it must not]
-      const expectations = [
-        ["pathway_loop", [], ["Open pathway PW_LOOP"]],
-        ["bidirectional_exit_gate", [], ["Open pathway PW_GATE"]],
-        ["pathway_to_wrong_location_type", [], []],
-        // The node is still in stops.txt: the parts map shows it (the flow has no pathways).
-        ["pathway_unreachable_location", ["Open stop U1", "Open stop B1"], []],
-        ["pathway_dangling_generic_node", ["Open stop G2"], []],
-        ["same_name_and_description_for_stop", ["Open stop ST1", "Open stop S1"], []],
-        ["same_name_and_description_for_route", ["Open route R1"], []],
-        ["trip_headsign_matches_intermediate_stop", ["Open trip T_zz_headsign"], []],
-      ]
-      s.entry.data[label] = { tables, codes: {} }
-      for (const [code, present, absent] of expectations) {
-        await validationPage(page, `?code=${code}`)
-        await noticeTable(page, code).waitFor({ timeout: 60_000 })
-        await page.waitForTimeout(2500)
-        const links = await openLinks(page, code).evaluateAll((as) => as.map((a) => [a.getAttribute("aria-label"), a.getAttribute("href")]))
-        s.entry.data[label].codes[code] = { rows: (await tableRows(noticeTable(page, code))).length, links }
-        const names = links.map(([name]) => name)
-        for (const name of present) assert.ok(names.includes(name), `${label}: ${code} keeps ${name}; has ${names}`)
-        for (const name of absent) assert.ok(!names.includes(name), `${label}: ${code} must not link ${name}`)
+  await scenario(
+    "23 tables left out of the import: no link into a view without its data",
+    async (s) => {
+      s.entry.data = {}
+      const files = linksFeedFiles()
+      // lib/gtfs-ingestion/client.ts FILE_IMPORT_MULTIPLIERS
+      const multiplier = {
+        "stops.txt": 4,
+        "pathways.txt": 3,
+        "routes.txt": 3,
+        "trips.txt": 4,
+        "stop_times.txt": 5,
+        "shapes.txt": 4,
+        "calendar.txt": 3,
+        "calendar_dates.txt": 3,
       }
-      // The node link that stays opens a view that renders with the node selected.
-      const { url } = await clickOpen(page, "pathway_unreachable_location", "Open stop U1")
-      await landed(page, /Stop Id:? ?U1\b/)
-      s.entry.data[label].landedU1 = url.pathname + url.search
-      assert.equal(url.pathname, "/stations/parts/map")
-      await s.shot(page, "23-no-pathways-node-on-parts-map")
-      assert.deepEqual(result.errors, [], "no page error")
-      await context.close()
-    }
-  })
+      const weight = (name) => Buffer.byteLength(files[name]) * multiplier[name]
+      const zipPath = join(outDir, "links23.zip")
+      await writeFile(zipPath, await linksFeedZip())
+      const full =
+        (await readFile(zipPath)).length +
+        Object.keys(multiplier).reduce((sum, name) => sum + weight(name), 0)
+      // Only pathways.txt can be left out of an import that works: the extension of the pinned build
+      // refuses an import without routes, trips, stop_times, shapes and a calendar ("does not support
+      // skipping indexes", packages/duckdb-client/lib/ingestion.ts), so a prompt that unticks any of
+      // them fails the import; the lookup's handling of those tables is unit-tested (tests/validation-link-lookup.test.mjs).
+      // The recommended set drops stop_times first, so it is ticked again; the budget fits that set
+      // without pathways exactly.
+      const label = "no-pathways"
+      const limit = full - weight("pathways.txt")
+      {
+        const { page, context } = await openApp()
+        await page.evaluate(
+          (value) => localStorage.setItem("gtfs_viz_test_import_limit", String(value)),
+          limit,
+        )
+        await upload(page, zipPath)
+        await page
+          .getByRole("heading", { name: "Browser import limit" })
+          .waitFor({ timeout: 180_000 })
+        const box = (name) => page.locator("label", { hasText: name }).getByRole("checkbox")
+        if (!(await box("stop_times.txt").isChecked())) await box("stop_times.txt").click()
+        if (await box("pathways.txt").isChecked()) await box("pathways.txt").click()
+        s.entry.data.ticked = await page
+          .getByRole("checkbox")
+          .evaluateAll((els) =>
+            els.map((el) => el.getAttribute("aria-checked") ?? String(el.checked)),
+          )
+        await s.shot(page, `23-${label}-prompt`)
+        await page.getByRole("button", { name: "Import", exact: true }).click()
+        await waitForApp(page)
+        const tables = await page.evaluate(async () => {
+          const { default: DuckDB } = await import("/context/duckdbConfig.tsx")
+          const { conn } = await DuckDB()
+          const r = await conn.query(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main' ORDER BY 1",
+          )
+          return r.toArray().map((row) => String(row.table_name))
+        })
+        // [code, the Open links it must have (by label), the ones it must not]
+        const expectations = [
+          ["pathway_loop", [], ["Open pathway PW_LOOP"]],
+          ["bidirectional_exit_gate", [], ["Open pathway PW_GATE"]],
+          ["pathway_to_wrong_location_type", [], []],
+          // The node is still in stops.txt: the parts map shows it (the flow has no pathways).
+          ["pathway_unreachable_location", ["Open stop U1", "Open stop B1"], []],
+          ["pathway_dangling_generic_node", ["Open stop G2"], []],
+          ["same_name_and_description_for_stop", ["Open stop ST1", "Open stop S1"], []],
+          ["same_name_and_description_for_route", ["Open route R1"], []],
+          ["trip_headsign_matches_intermediate_stop", ["Open trip T_zz_headsign"], []],
+        ]
+        s.entry.data[label] = { tables, codes: {} }
+        for (const [code, present, absent] of expectations) {
+          await validationPage(page, `?code=${code}`)
+          await noticeTable(page, code).waitFor({ timeout: 60_000 })
+          await page.waitForTimeout(2500)
+          const links = await openLinks(page, code).evaluateAll((as) =>
+            as.map((a) => [a.getAttribute("aria-label"), a.getAttribute("href")]),
+          )
+          s.entry.data[label].codes[code] = {
+            rows: (await tableRows(noticeTable(page, code))).length,
+            links,
+          }
+          const names = links.map(([name]) => name)
+          for (const name of present)
+            assert.ok(names.includes(name), `${label}: ${code} keeps ${name}; has ${names}`)
+          for (const name of absent)
+            assert.ok(!names.includes(name), `${label}: ${code} must not link ${name}`)
+        }
+        // The node link that stays opens a view that renders with the node selected.
+        const { url } = await clickOpen(page, "pathway_unreachable_location", "Open stop U1")
+        await landed(page, /Stop Id:? ?U1\b/)
+        s.entry.data[label].landedU1 = url.pathname + url.search
+        assert.equal(url.pathname, "/stations/parts/map")
+        await s.shot(page, "23-no-pathways-node-on-parts-map")
+        assert.deepEqual(result.errors, [], "no page error")
+        await context.close()
+      }
+    },
+  )
 
   // ---- 24 ------------------------------------------------------------------------------------
   // Paris (the user's feed), cut down to the files the validator can read in the browser (see the
@@ -2986,32 +3145,53 @@ try {
       await s.shot(page, "24-validation")
       const visited = []
       const wanted = [
-        ...codes.map((c) => c[1]).filter((code) => /^pathway_|^bidirectional_exit_gate|^irrelevant_max_slope/.test(code)),
-        ...codes.map((c) => c[1]).filter((code) => /^(stops_too_close|stop_without_stop_time|same_name_and_description_for_stop|stop_too_far|unused_station|location_without|platform_without|stop_access|wrong_parent|station_with)/.test(code)),
+        ...codes
+          .map((c) => c[1])
+          .filter((code) => /^pathway_|^bidirectional_exit_gate|^irrelevant_max_slope/.test(code)),
+        ...codes
+          .map((c) => c[1])
+          .filter((code) =>
+            /^(stops_too_close|stop_without_stop_time|same_name_and_description_for_stop|stop_too_far|unused_station|location_without|platform_without|stop_access|wrong_parent|station_with)/.test(
+              code,
+            ),
+          ),
       ]
       for (const code of wanted) {
         if (visited.length >= 14) break
         await validationPage(page, `?code=${code}`)
         await noticeTable(page, code).waitFor({ timeout: 60_000 })
         await page.waitForTimeout(2500)
-        const links = await openLinks(page, code).evaluateAll((as) => as.map((a) => [a.getAttribute("aria-label"), a.getAttribute("href")]))
+        const links = await openLinks(page, code).evaluateAll((as) =>
+          as.map((a) => [a.getAttribute("aria-label"), a.getAttribute("href")]),
+        )
         s.entry.data[code] = { links: links.length }
         if (links.length === 0) continue
         // The first link, then the last of the page's rows (a different station).
-        const picks = /^pathway_|^bidirectional|^irrelevant/.test(code) ? [0, Math.floor(links.length / 2), links.length - 1] : [0, links.length - 1]
+        const picks = /^pathway_|^bidirectional|^irrelevant/.test(code)
+          ? [0, Math.floor(links.length / 2), links.length - 1]
+          : [0, links.length - 1]
         for (const index of picks.filter((v, i, all) => all.indexOf(v) === i)) {
           if (visited.length >= 14) break
           await validationPage(page, `?code=${code}`)
           await noticeTable(page, code).waitFor({ timeout: 60_000 })
           const link = openLinks(page, code).nth(index)
           await link.waitFor({ timeout: 60_000 })
-          const [label, href] = [await link.getAttribute("aria-label"), await link.getAttribute("href")]
+          const [label, href] = [
+            await link.getAttribute("aria-label"),
+            await link.getAttribute("href"),
+          ]
           await link.click()
-          await page.waitForFunction(() => location.pathname !== "/validation", undefined, { timeout: 30_000 })
+          await page.waitForFunction(() => location.pathname !== "/validation", undefined, {
+            timeout: 30_000,
+          })
           const url = new URL(page.url())
           const id = label.replace(/^Open \w+ /, "")
           // The page's text once it shows the subject's id (a big station's flow takes a while to lay out).
-          await page.waitForFunction((value) => document.body.innerText.includes(value), id, { timeout: 90_000 }).catch(() => {})
+          await page
+            .waitForFunction((value) => document.body.innerText.includes(value), id, {
+              timeout: 90_000,
+            })
+            .catch(() => {})
           await page.waitForTimeout(1500)
           const text = await pageText(page)
           const entry = {
@@ -3021,9 +3201,13 @@ try {
             landed: url.pathname + url.search,
             notFound: /Not Found/i.test(text),
             hasId: text.includes(id),
-            selectedFlowNodes: await page.locator(".react-flow__node.selected").evaluateAll((els) => els.map((el) => el.getAttribute("data-id"))),
+            selectedFlowNodes: await page
+              .locator(".react-flow__node.selected")
+              .evaluateAll((els) => els.map((el) => el.getAttribute("data-id"))),
             selectedFlowEdges: await page.locator(".react-flow__edge.selected").count(),
-            panel: (text.match(/(Pathway Connections|Node Information|Stop ID:? ?\S+|Stop Id:? ?\S+).{0,160}/) ?? [""])[0],
+            panel: (text.match(
+              /(Pathway Connections|Node Information|Stop ID:? ?\S+|Stop Id:? ?\S+).{0,160}/,
+            ) ?? [""])[0],
           }
           visited.push(entry)
           await s.shot(page, `24-${String(visited.length).padStart(2, "0")}-${code}`)
@@ -3031,8 +3215,15 @@ try {
       }
       s.entry.data.visited = visited
       await writeFile(join(outDir, "paris-visited.json"), JSON.stringify(visited, null, 2))
-      assert.ok(visited.filter((v) => v.landed.startsWith("/stations/pathways")).length >= 3, "three pathway notices clicked")
-      assert.ok(visited.filter((v) => /^\/(stops|stations\/parts|stations\/station)/.test(v.landed)).length >= 2, "two stop notices clicked")
+      assert.ok(
+        visited.filter((v) => v.landed.startsWith("/stations/pathways")).length >= 3,
+        "three pathway notices clicked",
+      )
+      assert.ok(
+        visited.filter((v) => /^\/(stops|stations\/parts|stations\/station)/.test(v.landed))
+          .length >= 2,
+        "two stop notices clicked",
+      )
       for (const v of visited) {
         assert.ok(!v.notFound, `${v.label}: Not Found`)
         assert.ok(v.hasId, `${v.label}: the page shows its id (${v.landed})`)

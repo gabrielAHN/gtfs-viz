@@ -38,7 +38,15 @@ export const linksFeedFiles = () => {
       [["A1", "Links Agency", "https://example.org", "Europe/Paris"]],
     ),
     "stops.txt": csv(
-      ["stop_id", "stop_name", "stop_desc", "stop_lat", "stop_lon", "location_type", "parent_station"],
+      [
+        "stop_id",
+        "stop_name",
+        "stop_desc",
+        "stop_lat",
+        "stop_lon",
+        "location_type",
+        "parent_station",
+      ],
       [
         ["ST1", "Central Station", "Central Station", "48.8566", "2.3522", "1", ""],
         ["P1", "Platform 1", "", "48.85665", "2.35225", "0", "ST1"],
@@ -76,16 +84,33 @@ export const linksFeedFiles = () => {
       ],
     ),
     "calendar.txt": csv(
-      ["service_id", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "start_date", "end_date"],
+      [
+        "service_id",
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+        "start_date",
+        "end_date",
+      ],
       [
         ["SV1", 1, 1, 1, 1, 1, 0, 0, "20260101", "20271231"],
         ["SV_NODAY", 0, 0, 0, 0, 0, 0, 0, "20260101", "20271231"],
       ],
     ),
     "calendar_dates.txt": csv(["service_id", "date", "exception_type"], [["SV1", "20261225", "2"]]),
-    "shapes.txt": csv(["shape_id", "shape_pt_lat", "shape_pt_lon", "shape_pt_sequence"], [["SH_ONE", "48.87", "2.36", "1"]]),
+    "shapes.txt": csv(
+      ["shape_id", "shape_pt_lat", "shape_pt_lon", "shape_pt_sequence"],
+      [["SH_ONE", "48.87", "2.36", "1"]],
+    ),
     "trips.txt": csv(["route_id", "service_id", "trip_id", "trip_headsign", "shape_id"], trips),
-    "stop_times.txt": csv(["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence"], times),
+    "stop_times.txt": csv(
+      ["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence"],
+      times,
+    ),
   }
 }
 

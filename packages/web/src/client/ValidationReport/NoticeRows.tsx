@@ -123,20 +123,20 @@ function NoticeTable({ id, code, visible, total, onShowMore, lookup }: NoticeTab
                     <td className="whitespace-nowrap px-2 py-1.5">
                       {target && subject ? (
                         <>
-                        <Link
-                          to={target.to as string}
-                          params={target.params as never}
-                          search={target.search as never}
-                          aria-label={`Open ${subjectLabel(subject)}`}
-                          className="font-medium text-foreground underline decoration-primary decoration-2 underline-offset-4 hover:decoration-foreground"
-                        >
-                          Open
-                        </Link>
-                        {target.note && (
-                          <span className="ml-2 text-muted-foreground" data-testid="link-note">
-                            {target.note}
-                          </span>
-                        )}
+                          <Link
+                            to={target.to as string}
+                            params={target.params as never}
+                            search={target.search as never}
+                            aria-label={`Open ${subjectLabel(subject)}`}
+                            className="font-medium text-foreground underline decoration-primary decoration-2 underline-offset-4 hover:decoration-foreground"
+                          >
+                            Open
+                          </Link>
+                          {target.note && (
+                            <span className="ml-2 text-muted-foreground" data-testid="link-note">
+                              {target.note}
+                            </span>
+                          )}
                         </>
                       ) : lookup === null && subject ? (
                         <span aria-hidden="true" className="text-muted-foreground">

@@ -757,9 +757,15 @@ test("resolveRowKeys reads the row of a notice whose filename column is empty fr
       ),
     ],
     columns: PATHWAYS_COLUMNS,
-    rows: () => [{ csv_row_number: 6n, pathway_id: "PW_GATE", from_stop_id: "E2", to_stop_id: "G1" }],
+    rows: () => [
+      { csv_row_number: 6n, pathway_id: "PW_GATE", from_stop_id: "E2", to_stop_id: "G1" },
+    ],
   })
-  const outcome = await v.validateGTFSFeed(db, feed(), opts({ includeNotices: true, resolveRowKeys: true }))
+  const outcome = await v.validateGTFSFeed(
+    db,
+    feed(),
+    opts({ includeNotices: true, resolveRowKeys: true }),
+  )
   assert.equal(outcome.status, "complete")
   assert.equal(asked.length, 2, asked.join("\n"))
   assert.match(asked[1], /FROM gtfs_v_pathways WHERE csv_row_number IN \(6\)/)

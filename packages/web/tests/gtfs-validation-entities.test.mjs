@@ -145,7 +145,11 @@ test("a row-level notice with no filename column takes its file from its code", 
   // The extension leaves filename empty for bidirectional_exit_gate (the validator's notice has no
   // filename field); the notice is about a pathways.txt row, and the stop_times flex rules about a
   // stop_times.txt row.
-  const gate = row("bidirectional_exit_gate", { csvRowNumber: 6, pathwayMode: 7, isBidirectional: 1 })
+  const gate = row("bidirectional_exit_gate", {
+    csvRowNumber: 6,
+    pathwayMode: 7,
+    isBidirectional: 1,
+  })
   assert.equal(gate.filename, null)
   assert.equal(e.noticeFilename(gate), "pathways.txt")
   assert.deepEqual(e.noticeSubjects(gate), [])
@@ -163,9 +167,18 @@ test("a row-level notice with no filename column takes its file from its code", 
     assert.equal(e.noticeFilename(row(code, { csvRowNumber: 2 })), "stop_times.txt", code)
   }
   // A filename the notice has wins, and a notice with no row has no file.
-  assert.equal(e.noticeFilename(row("invalid_url", { filename: "stops.txt", csvRowNumber: 2 })), "stops.txt")
   assert.equal(
-    e.noticeFilename(row("foreign_key_violation", { childFilename: "trips.txt", csvRowNumber: 2 }, { filename: "trips.txt" })),
+    e.noticeFilename(row("invalid_url", { filename: "stops.txt", csvRowNumber: 2 })),
+    "stops.txt",
+  )
+  assert.equal(
+    e.noticeFilename(
+      row(
+        "foreign_key_violation",
+        { childFilename: "trips.txt", csvRowNumber: 2 },
+        { filename: "trips.txt" },
+      ),
+    ),
     "trips.txt",
   )
   assert.equal(e.noticeFilename(row("expired_calendar", { serviceId: "S" })), null)

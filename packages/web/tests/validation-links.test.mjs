@@ -126,11 +126,14 @@ test("a pathway the flow cannot draw opens the station's pathways view and says 
       PW_OK: { fromStopId: "NODE", toStopId: "NODE" },
     },
   })
-  assert.deepEqual(l.noticeLinkTarget(ref("pathway", "PW_ST"), withStation, "pathway_to_wrong_location_type"), {
-    to: "/stations/pathways/flow/column",
-    search: { selectedStationId: "LAKE" },
-    note: "Pathway not shown: one end is a station, which the pathways view does not draw",
-  })
+  assert.deepEqual(
+    l.noticeLinkTarget(ref("pathway", "PW_ST"), withStation, "pathway_to_wrong_location_type"),
+    {
+      to: "/stations/pathways/flow/column",
+      search: { selectedStationId: "LAKE" },
+      note: "Pathway not shown: one end is a station, which the pathways view does not draw",
+    },
+  )
   assert.deepEqual(l.noticeLinkTarget(ref("pathway", "PW_OK"), withStation), {
     to: "/stations/pathways/flow/column",
     search: { selectedStationId: "LAKE", selectedPathwayId: "PW_OK" },
