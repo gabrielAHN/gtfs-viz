@@ -1844,13 +1844,12 @@ try {
           (a) => a.textContent.replace(/[^\p{L}]/gu, "") === label,
         )
         if (!link) continue
+        // The element holding the label's text (a screen-reader-only label is a 1 px box).
         let labelWidth = 0
         const walker = document.createTreeWalker(link, NodeFilter.SHOW_TEXT)
         for (let node = walker.nextNode(); node; node = walker.nextNode()) {
           if (node.textContent.trim() !== label) continue
-          const range = document.createRange()
-          range.selectNodeContents(node)
-          labelWidth = range.getBoundingClientRect().width
+          labelWidth = node.parentElement.getBoundingClientRect().width
         }
         const rect = link.getBoundingClientRect()
         tabs[label] = {
@@ -1965,7 +1964,8 @@ try {
     for (const label of ["Routes", "Trips", "Stations", "Stops"]) {
       const link = mainNav(page).getByRole("link", { name: label, exact: true })
       // A tab the feed has nothing for keeps its "No ... in the file" tooltip.
-      const expected = tabs900[label].disabled ? /^No \w+ in the file$/ : new RegExp(`^${label}$`)
+      // (Radix renders the text twice: visible, and for screen readers.)
+      const expected = tabs900[label].disabled ? /^No \w+ in the file/ : new RegExp(`^${label}`)
       const tooltip = () =>
         page
           .locator("[data-radix-popper-content-wrapper]")
@@ -1994,7 +1994,7 @@ try {
     await mainNav(page).getByRole("link", { name: "Routes", exact: true }).hover()
     await page
       .locator("[data-radix-popper-content-wrapper]")
-      .filter({ hasText: /^Routes$/ })
+      .filter({ hasText: /^Routes/ })
       .first()
       .waitFor({ state: "visible", timeout: 4000 })
     await s.shot(page, "15-tabs-icons-900", { x: 0, y: 0, width: 900, height: 120 })
@@ -2330,12 +2330,12 @@ try {
     const { page } = await menuSession(false)
     s.entry.data = {}
     await page.setViewportSize({ width: 1280, height: 900 })
-    // The export's queries fail (the app's own connection, for this one export).
+    // The export's COPY fails (the app's own connection, for this one export).
     await page.evaluate(async () => {
       const { default: DuckDB } = await import("/context/duckdbConfig.tsx")
       const { conn } = await DuckDB()
-      window.__restoreQuery = conn.query
-      conn.query = async () => {
+      window.__restoreSend = conn.send
+      conn.send = async () => {
         throw new Error("disk is full")
       }
     })
@@ -2347,7 +2347,7 @@ try {
     await page.evaluate(async () => {
       const { default: DuckDB } = await import("/context/duckdbConfig.tsx")
       const { conn } = await DuckDB()
-      conn.query = window.__restoreQuery
+      conn.send = window.__restoreSend
     })
     s.entry.data.alert = (await alert.innerText()).replace(/\s+/g, " ").trim()
     assert.match(s.entry.data.alert, /^Export failed: .*disk is full/)

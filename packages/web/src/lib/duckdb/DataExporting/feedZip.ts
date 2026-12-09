@@ -18,6 +18,19 @@ const csvOf = async (conn: any, columns: string[], query: string): Promise<strin
     ? rowsToCsv(columns, await executeQuery(conn, query))
     : copyCsv(conn, query)
 
+// Optional files: a table with no rows is left out (an empty pathways table, which every import
+// creates, is no file in the feed). The required four are always written.
+const OPTIONAL_FILES = new Set(["pathways.txt", "calendar.txt", "calendar_dates.txt", "shapes.txt"])
+
+const hasNoRows = async (conn: any, query: string): Promise<boolean> => {
+  try {
+    const rows = await executeQuery(conn, `SELECT COUNT(*) AS n FROM (${query}) AS t`)
+    return Number(rows?.[0]?.n) === 0
+  } catch {
+    return false
+  }
+}
+
 // The files of the feed, each table's rows as CSV with a header.
 export const feedFiles = async (conn: any): Promise<FeedZipFile[]> => {
   const files: FeedZipFile[] = []
@@ -25,18 +38,21 @@ export const feedFiles = async (conn: any): Promise<FeedZipFile[]> => {
   for (const file of EXPORT_FILES) {
     const source = sources[file.table]
     if (!source) continue
+    if (OPTIONAL_FILES.has(source.file) && (await hasNoRows(conn, source.query))) continue
     files.push({ name: source.file, content: await csvOf(conn, source.columns, source.query) })
   }
   if (await checkTablesExist(conn, ["shapes"])) {
     const present = await generateDynamicSelectQuery(conn, "shapes")
     const columns = SHAPE_COLUMNS.filter((column) => present.includes(column))
-    if (columns.includes("shape_id")) {
+    const query = `SELECT ${columns.join(", ")} FROM shapes`
+    if (columns.includes("shape_id") && !(await hasNoRows(conn, query))) {
       files.push({
         name: "shapes.txt",
-        content: await csvOf(conn, columns, `SELECT ${columns.join(", ")} FROM shapes`),
+        content: await csvOf(conn, columns, query),
       })
     }
   }
+  if (files.length === 0) throw new Error("There are no GTFS tables to export")
   return files
 }
 

@@ -580,7 +580,7 @@ function Header() {
         <div className="mx-4 flex h-12 items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-2 md:gap-4">
             <div className="flex shrink-0 items-center gap-2">
-              <div className="flex h-7 w-7 items-center justify-center rounded-md bg-primary/10">
+              <div className="flex h-7 w-7 items-center justify-center rounded-md bg-primary/10 max-[359px]:hidden">
                 <span className="text-base leading-none">🚉</span>
               </div>
               <h1 className="text-base font-semibold text-foreground">GTFS Viz</h1>
