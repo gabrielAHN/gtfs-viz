@@ -2705,6 +2705,11 @@ try {
   const promptHeading = (page) => page.getByRole("heading", { name: "Browser import limit" })
   const tick = (page, name) =>
     page.locator("label").filter({ hasText: name }).getByRole("checkbox").click()
+  // Everything but pathways.txt: stop_times.txt back on (the prompt starts at the recommended files).
+  const everythingButPathways = async (page) => {
+    await tick(page, "stop_times.txt")
+    await tick(page, "pathways.txt")
+  }
   const ticked = (page) =>
     page
       .locator("label")
@@ -2767,18 +2772,21 @@ try {
           stored: await stored(page),
           validatingText: await page.getByText(/^Validating bart-ok-pathways\.zip/).count(),
           note: await page.getByTestId("import-prompt-validation-note").textContent(),
-          importDisabled: await page
-            .getByRole("button", { name: "Import", exact: true })
-            .isDisabled(),
+          recommended: await ticked(page),
         },
       }
       assert.equal(s.entry.data.beforeAnswer.stored, null, "nothing validated before the answer")
       assert.equal(s.entry.data.beforeAnswer.validatingText, 0)
       assert.equal(s.entry.data.beforeAnswer.note, "Only the files you choose are validated.")
-      assert.equal(s.entry.data.beforeAnswer.importDisabled, true, "everything is over the limit")
+      assert.ok(
+        !s.entry.data.beforeAnswer.recommended.includes("stop_times.txt"),
+        "the prompt starts at the recommended files (stop_times.txt left out)",
+      )
       await s.shot(page, "22-prompt")
-      await tick(page, "pathways.txt")
+      await everythingButPathways(page)
       s.entry.data.selected = await ticked(page)
+      assert.ok(!s.entry.data.selected.includes("pathways.txt"))
+      assert.ok(s.entry.data.selected.includes("stop_times.txt"))
       await page.getByRole("button", { name: "Import", exact: true }).click()
       await page.getByText(/^Validating bart-ok-pathways\.zip: /).waitFor({ timeout: 120_000 })
       await s.shot(page, "22-validating")
@@ -2872,7 +2880,7 @@ try {
       const { context, page } = await openLimitedApp(PATHWAYS_LIMIT)
       await upload(page, pathwaysZip)
       await promptHeading(page).waitFor({ timeout: 120_000 })
-      await tick(page, "pathways.txt")
+      await everythingButPathways(page)
       await page.getByRole("button", { name: "Import", exact: true }).click()
       await page.getByText(/^Validating bart-ok-pathways\.zip: /).waitFor({ timeout: 120_000 })
       await page.getByRole("button", { name: "Skip validation" }).click()
