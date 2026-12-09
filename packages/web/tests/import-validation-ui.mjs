@@ -62,22 +62,24 @@
 //   20 reverting the edit on /export: the Edits tab and the badge go within 2 s; Menu > Export
 //     downloads gtfs.zip again
 //   21 a failed export: "Export failed: ..." alert below the header, the overlay cleared
-//   22 a limited import (GTFS_PATHWAYS_ZIP = bart-ok.zip plus a 3 MB pathways.txt, `scripts/
-//     make_pathways_zip.py`; the page lowers the browser import limit to 33 MB, a test-only hook, so
-//     the "Browser import limit" prompt comes): nothing is validated or stored before the answer;
-//     with pathways.txt unticked the chosen files are validated (bar never backwards), imported, the
-//     stored report records leftOut and has no pathways notice, the Validation page says which file
-//     was not validated; Validate again keeps the file set, the notices and the note
-//   23 the same prompt: Cancel validates and imports nothing and stores nothing
-//   24 the same prompt, pathways.txt unticked, then Skip validation: imported, stored skipped, leftOut
-//   25, 26 GTFS_PARIS_ZIP=<paris.zip> (skipped without it; the real import limit): the prompt, the
-//     recommended files (26 also unticks pathways.txt), the validation of those files only: status
-//     complete, counts, time, no notice caused by a left-out file; then what the import does
-//   27 bart-ok.zip at a 12 MB limit, Recommended (stop_times.txt left out) and shapes.txt unticked:
-//     validated without them (no stop_without_stop_time, trip_headsign_matches_intermediate_stop,
-//     unused_shape, missing_required_file, missing_recommended_file), the left-out note in the report
+//   22-28 a limited import (the page lowers the browser import limit to 12 MB, a test-only hook, so
+//     bart-ok.zip gets the "Browser import limit" prompt, which starts at the recommended files).
+//     Each run: nothing validated or stored before the answer; the chosen files validated (the bar
+//     never goes backwards), then imported; the stored report records leftOut and has no notice
+//     caused by a left-out file; the header's tabs and every list and map view open without a page
+//     error; the Validation page says which files were not validated; Validate again keeps the
+//     file set, the notices, the counts and the note
+//   22 stop_times.txt left out (Recommended)
+//   23 Cancel in the prompt: nothing validated, imported or stored
+//   24 Skip validation after the prompt: stored skipped, the chosen files imported
+//   25, 26 GTFS_PARIS_ZIP=<paris.zip> (skipped without it; the real import limit): the recommended
+//     files (26 also unticks pathways.txt); records the selected files, the validation's status,
+//     counts and time, the import's time, the tabs, the Chromium processes' peak memory
+//   27 stop_times.txt, calendar.txt and calendar_dates.txt left out
+//   28 stop_times.txt and shapes.txt left out
 // Writes <out>/result.json, the screenshots and the downloaded report files.
 import assert from "node:assert/strict"
+import { execFile } from "node:child_process"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { createServer as httpServer } from "node:http"
 import { join, resolve } from "node:path"
@@ -2667,15 +2669,10 @@ try {
     },
   )
 
-  // ---- 22 - 27: a limited import ---------------------------------------------------------------
-  // A page that LOWERS the browser import limit (a test-only hook; the production limit is 4 GiB).
-  // GTFS_PATHWAYS_ZIP is bart-ok.zip plus a 3 MB pathways.txt (about 38 MB estimated): at a 33 MB
-  // limit the prompt comes, and leaving out pathways.txt (the only file the importer can drop and
-  // still import: gtfs_import needs routes, trips, stop_times, shapes and a calendar file) fits.
-  // bart-ok.zip at 12 MB shows the recommended selection (stop_times.txt left out), which the
-  // importer cannot import yet but the validation of the chosen files can be checked.
-  const pathwaysZip = env.GTFS_PATHWAYS_ZIP
-  const PATHWAYS_LIMIT = 33_000_000
+  // ---- 22 - 28: a limited import ---------------------------------------------------------------
+  // A page that LOWERS the browser import limit (a test-only hook; the production limit is 4 GiB), so
+  // bart-ok.zip (about 29 MB estimated) gets the "Browser import limit" prompt at 12 MB, which starts
+  // at the recommended files (stop_times.txt left out). The Paris zip runs at the real limit.
   const BART_LIMIT = 12_000_000
   const openLimitedApp = async (limit) => {
     const context = await browser.newContext({
@@ -2705,11 +2702,6 @@ try {
   const promptHeading = (page) => page.getByRole("heading", { name: "Browser import limit" })
   const tick = (page, name) =>
     page.locator("label").filter({ hasText: name }).getByRole("checkbox").click()
-  // Everything but pathways.txt: stop_times.txt back on (the prompt starts at the recommended files).
-  const everythingButPathways = async (page) => {
-    await tick(page, "stop_times.txt")
-    await tick(page, "pathways.txt")
-  }
   const ticked = (page) =>
     page
       .locator("label")
@@ -2726,6 +2718,8 @@ try {
       return text ? JSON.parse(text) : null
     })
   const LEFT_OUT_NOTE = (files) => `Not validated (left out of the import): ${files.join(", ")}`
+  const codesOf = (full) => [...new Set(full.outcome.notices.map((notice) => notice.code))].sort()
+
   // The validation of the chosen files is stored before the import starts.
   const waitForStoredReport = async (page, ms = 2_400_000) => {
     for (let waited = 0; ; waited += 500) {
@@ -2734,13 +2728,13 @@ try {
       await page.waitForTimeout(500)
     }
   }
-  // The app, or a failed import (the report opens by itself): which one, and the import's error.
-  const importOutcome = async (page, ms = 900_000) => {
+  // The app, or a failed import (the report opens by itself): then the import's error is thrown.
+  const waitForAppOrFailure = async (page, ms = 1_800_000) => {
     const report = page.getByRole("dialog", { name: "Validation report" })
     const first = await Promise.race([
       page
         .waitForURL((url) => url.pathname !== "/", { timeout: ms })
-        .then(() => menuButton(page).waitFor({ timeout: 60_000 }))
+        .then(() => menuButton(page).waitFor({ timeout: 120_000 }))
         .then(
           () => "app",
           () => "timeout",
@@ -2750,274 +2744,350 @@ try {
         () => "timeout",
       ),
     ])
+    if (first === "app") return
     const importError = await page.evaluate(() => {
       const text = sessionStorage.getItem("gtfs_validation_status")
       return text ? (JSON.parse(text).importError ?? null) : null
     })
-    return { outcome: first, importError }
+    throw new Error(`the import did not finish (${first}): ${JSON.stringify(importError)}`)
   }
-  const codesOf = (full) => [...new Set(full.outcome.notices.map((notice) => notice.code))].sort()
-
-  const limitedPathways = { skip: pathwaysZip ? false : "GTFS_PATHWAYS_ZIP is not set" }
-  await scenario(
-    "22 limited import: prompt first, then the chosen files are validated, then imported; Validate again keeps them",
-    async (s) => {
-      const { context, page } = await openLimitedApp(PATHWAYS_LIMIT)
-      await startSampler(page)
-      await upload(page, pathwaysZip)
-      await promptHeading(page).waitFor({ timeout: 120_000 })
+  // The header's tabs (desktop): which are enabled, which say there is nothing for them.
+  const appTabs = (page) =>
+    page
+      .locator('nav[aria-label="Main"]')
+      .first()
+      .evaluate((nav) =>
+        [...nav.querySelectorAll("a, [role=link]")].map((el) => ({
+          label:
+            el.querySelector("span:not([aria-hidden])")?.textContent?.trim() ??
+            el.textContent.trim(),
+          disabled: el.getAttribute("aria-disabled") === "true",
+        })),
+      )
+  // Every list and map view of the app, by URL: none crashes (no page error, something on screen),
+  // whether its table is empty or not.
+  const SMOKE_URLS = [
+    "/stops/map",
+    "/stops/table",
+    "/stations/map",
+    "/stations/table",
+    "/routes/map",
+    "/routes/table",
+    "/trips/table",
+  ]
+  const smokeViews = async (page) => {
+    const views = []
+    for (const url of SMOKE_URLS) {
+      const before = result.errors.length
+      await nav(page, url)
       await page.waitForTimeout(1500)
-      s.entry.data = {
-        beforeAnswer: {
-          stored: await stored(page),
-          validatingText: await page.getByText(/^Validating bart-ok-pathways\.zip/).count(),
-          note: await page.getByTestId("import-prompt-validation-note").textContent(),
-          recommended: await ticked(page),
-        },
-      }
-      assert.equal(s.entry.data.beforeAnswer.stored, null, "nothing validated before the answer")
-      assert.equal(s.entry.data.beforeAnswer.validatingText, 0)
-      assert.equal(s.entry.data.beforeAnswer.note, "Only the files you choose are validated.")
-      assert.ok(
-        !s.entry.data.beforeAnswer.recommended.includes("stop_times.txt"),
-        "the prompt starts at the recommended files (stop_times.txt left out)",
-      )
-      await s.shot(page, "22-prompt")
-      await everythingButPathways(page)
-      s.entry.data.selected = await ticked(page)
-      assert.ok(!s.entry.data.selected.includes("pathways.txt"))
-      assert.ok(s.entry.data.selected.includes("stop_times.txt"))
-      await page.getByRole("button", { name: "Import", exact: true }).click()
-      await page.getByText(/^Validating bart-ok-pathways\.zip: /).waitFor({ timeout: 120_000 })
-      await s.shot(page, "22-validating")
-      await waitForApp(page)
-      const bar = await endSampler(page)
-      s.entry.data.bar = { monotonic: bar.monotonic, phases: bar.phases.slice(0, 6) }
-      assert.ok(bar.monotonic, "the bar never goes backwards")
-      const full = await storedFull(page)
-      s.entry.data.stored = {
-        status: full.outcome.status,
-        counts: full.outcome.counts,
-        leftOut: full.leftOut,
-        codes: codesOf(full),
-        summaryCodes: full.outcome.summary.map((row) => row.code).sort(),
-      }
-      assert.equal(full.outcome.status, "complete")
-      assert.deepEqual(full.leftOut, ["pathways.txt"])
-      const codes = s.entry.data.stored.codes
-      assert.ok(!full.outcome.notices.some((notice) => notice.filename === "pathways.txt"))
-      for (const code of ["stop_without_stop_time", "trip_headsign_matches_intermediate_stop"]) {
-        assert.ok(codes.includes(code), `${code}: the files that are imported are all validated`)
-      }
-      assert.deepEqual(s.entry.data.stored.summaryCodes, codes, "the summary follows the notices")
-      await validationPage(page)
-      await page.getByRole("list", { name: "Notices by severity" }).waitFor()
-      s.entry.data.note = await page.getByTestId("validation-left-out").textContent()
-      assert.equal(s.entry.data.note, LEFT_OUT_NOTE(["pathways.txt"]))
-      s.entry.data.rows = await codeRows(page)
-      await s.shot(page, "22-validation-page")
-
-      // Validate again: the same file set, the same note, the same notices.
-      await page.evaluate(async () => {
-        const status = await import("/lib/gtfs-validation/status.ts")
-        status.setValidationStatus({
-          ...status.getValidationStatus(),
-          outdated: { reason: "Rechecking an edit failed: test" },
-        })
+      const view = await page.evaluate(() => ({
+        path: location.pathname,
+        text: document.body.innerText.trim().length,
+      }))
+      views.push({ url, ...view, pageErrors: result.errors.length - before })
+    }
+    return views
+  }
+  // The Chromium processes' resident memory, sampled while a run goes on (the peak, in MB).
+  const watchMemory = () => {
+    let peakKb = 0
+    let stopped = false
+    const sample = () =>
+      execFile("ps", ["-axo", "rss=,command="], (error, out) => {
+        if (error || stopped) return
+        let sum = 0
+        for (const line of out.split("\n")) {
+          if (!line.includes("chrome-headless-shell")) continue
+          sum += Number(line.trim().split(/\s+/)[0]) || 0
+        }
+        peakKb = Math.max(peakKb, sum)
       })
-      const banner = page.getByTestId("validation-outdated")
-      await banner.waitFor()
-      await banner.getByRole("button", { name: "Validate again" }).click()
-      await banner.waitFor({ state: "detached", timeout: 180_000 })
+    const timer = setInterval(sample, 1500)
+    return () => {
+      stopped = true
+      clearInterval(timer)
+      return Math.round(peakKb / 1024)
+    }
+  }
+
+  // One limited import, from the prompt to the app. `limit` null: the production limit.
+  //   untick       files toggled after Recommended
+  //   leftOut      what must be recorded
+  //   absent       notice codes that must not be reported (they only say a file is absent, or need it)
+  //   present      notice codes that must still be reported (the validated files are validated fully)
+  //   skip         Skip validation during the validation (stored skipped, still imported)
+  //   again        Validate again after the import: the same set, notices, counts and note
+  //   cancel       Cancel in the prompt
+  const limitedRun = async (s, number, o) => {
+    const { context, page } = o.limit ? await openLimitedApp(o.limit) : await openApp()
+    const d = (s.entry.data = {})
+    const stopMemory = watchMemory()
+    try {
+      await startSampler(page)
+      const started = Date.now()
+      await upload(page, o.zip)
+      await promptHeading(page).waitFor({ timeout: 600_000 })
+      d.promptAfterMs = Date.now() - started
       await page.waitForTimeout(1000)
-      const again = await storedFull(page)
-      s.entry.data.again = {
-        leftOut: again.leftOut,
-        counts: again.outcome.counts,
-        codes: codesOf(again),
-      }
-      assert.deepEqual(again.leftOut, ["pathways.txt"])
-      assert.deepEqual(again.outcome.counts, full.outcome.counts)
-      assert.deepEqual(s.entry.data.again.codes, codes)
-      assert.equal(again.outdated, undefined)
-      assert.equal(
-        await page.getByTestId("validation-left-out").textContent(),
-        LEFT_OUT_NOTE(["pathways.txt"]),
-      )
-      await s.shot(page, "22-validate-again")
-      await context.close()
-    },
-    limitedPathways,
-  )
-
-  await scenario(
-    "23 limited import: Cancel in the prompt validates and imports nothing",
-    async (s) => {
-      const { context, page } = await openLimitedApp(PATHWAYS_LIMIT)
-      await upload(page, pathwaysZip)
-      await promptHeading(page).waitFor({ timeout: 120_000 })
-      await page.getByRole("button", { name: "Cancel" }).click()
-      await page.getByRole("button", { name: "Upload GTFS Zip File" }).waitFor({ timeout: 60_000 })
-      await page.waitForTimeout(3000)
-      s.entry.data = {
-        url: page.url(),
+      d.beforeAnswer = {
         stored: await stored(page),
-        validatingText: await page.getByText(/^Validating /).count(),
-        prompts: await promptHeading(page).count(),
+        validating: await page.getByText(/^Validating /).count(),
+        note: await page.getByTestId("import-prompt-validation-note").textContent(),
+        recommended: await ticked(page),
       }
-      assert.equal(new URL(page.url()).pathname, "/")
-      assert.equal(s.entry.data.stored, null)
-      assert.equal(s.entry.data.validatingText, 0)
-      assert.equal(s.entry.data.prompts, 0)
-      await context.close()
-    },
-    limitedPathways,
-  )
-
-  await scenario(
-    "24 limited import: Skip validation after the prompt imports the chosen files",
-    async (s) => {
-      const { context, page } = await openLimitedApp(PATHWAYS_LIMIT)
-      await upload(page, pathwaysZip)
-      await promptHeading(page).waitFor({ timeout: 120_000 })
-      await everythingButPathways(page)
+      assert.equal(d.beforeAnswer.stored, null, "nothing validated before the answer")
+      assert.equal(d.beforeAnswer.validating, 0)
+      assert.equal(d.beforeAnswer.note, "Only the files you choose are validated.")
+      await s.shot(page, `${number}-prompt`)
+      if (o.cancel) {
+        await page.getByRole("button", { name: "Cancel" }).click()
+        await page
+          .getByRole("button", { name: "Upload GTFS Zip File" })
+          .waitFor({ timeout: 60_000 })
+        await page.waitForTimeout(3000)
+        d.afterCancel = {
+          url: page.url(),
+          stored: await stored(page),
+          validating: await page.getByText(/^Validating /).count(),
+          prompts: await promptHeading(page).count(),
+        }
+        assert.equal(new URL(page.url()).pathname, "/")
+        assert.equal(d.afterCancel.stored, null)
+        assert.equal(d.afterCancel.validating, 0)
+        assert.equal(d.afterCancel.prompts, 0)
+        return
+      }
+      for (const name of o.untick ?? []) await tick(page, name)
+      d.selected = await ticked(page)
+      const importClicked = Date.now()
       await page.getByRole("button", { name: "Import", exact: true }).click()
-      await page.getByText(/^Validating bart-ok-pathways\.zip: /).waitFor({ timeout: 120_000 })
-      await page.getByRole("button", { name: "Skip validation" }).click()
-      await waitForApp(page)
-      const full = await storedFull(page)
-      s.entry.data = { skipped: full.skipped ?? false, leftOut: full.leftOut ?? null }
-      assert.equal(full.skipped, true)
-      assert.deepEqual(full.leftOut, ["pathways.txt"])
-      await context.close()
-    },
-    limitedPathways,
-  )
+      await page
+        .getByText(new RegExp(`^Validating ${o.label.replace(/\./g, "\\.")}: `))
+        .waitFor({ timeout: 600_000 })
+      if (o.skip) {
+        await page.getByRole("button", { name: "Skip validation" }).click()
+      } else {
+        await waitForStoredReport(page)
+        d.validationMs = Date.now() - importClicked
+      }
+      await waitForAppOrFailure(page)
+      d.importAndValidationMs = Date.now() - importClicked
+      if (!o.skip) d.importMs = d.importAndValidationMs - d.validationMs
+      const bar = await endSampler(page)
+      d.bar = { monotonic: bar.monotonic, phases: bar.phases.slice(0, 5) }
+      assert.ok(bar.monotonic, "the bar never goes backwards")
+      await page.waitForTimeout(2000)
 
-  // ---- 25, 26: the Paris feed, the real import limit ------------------------------------------
+      const full = await storedFull(page)
+      assert.deepEqual([...(full.leftOut ?? [])].sort(), [...o.leftOut].sort())
+      d.stored = {
+        status: full.outcome.status,
+        skipped: full.skipped ?? false,
+        counts: full.outcome.counts ?? null,
+        leftOut: full.leftOut,
+        codes: Object.fromEntries(
+          (full.outcome.summary ?? []).map((row) => [row.code, row.totalNotices]),
+        ),
+      }
+      if (o.skip) {
+        assert.equal(full.skipped, true)
+      } else {
+        assert.equal(full.outcome.status, "complete", `status ${full.outcome.status}`)
+        assert.ok(!full.skipped)
+        const notices = full.outcome.notices ?? []
+        const codes = codesOf(full)
+        for (const code of o.absent ?? []) assert.ok(!codes.includes(code), `${code} is reported`)
+        for (const code of o.present ?? []) assert.ok(codes.includes(code), `${code} is missing`)
+        d.causedByLeftOut = notices.filter(
+          (notice) =>
+            CAUSED_BY_LEFT_OUT.includes(notice.code) ||
+            (notice.code === "foreign_key_violation" &&
+              o.leftOut.some((file) => notice.notice.includes(`"parentFilename":"${file}"`))),
+        ).length
+        assert.equal(d.causedByLeftOut, 0)
+        for (const file of o.leftOut) {
+          assert.ok(!notices.some((n) => n.filename === file), `a notice names ${file}`)
+        }
+        assert.deepEqual(
+          full.outcome.summary.map((row) => row.code).sort(),
+          codes,
+          "the summary follows the notices",
+        )
+      }
+
+      // The app with the tables that were left out: tabs and views, none crashes.
+      d.tabs = await appTabs(page)
+      d.views = await smokeViews(page)
+      for (const view of d.views) {
+        assert.equal(view.pageErrors, 0, `${view.url} threw`)
+        assert.ok(view.text > 20, `${view.url} is blank`)
+      }
+      if (o.tabs) {
+        for (const [label, disabled] of Object.entries(o.tabs)) {
+          const tab = d.tabs.find((item) => item.label === label)
+          assert.ok(tab, `the ${label} tab`)
+          assert.equal(
+            tab.disabled,
+            disabled,
+            `the ${label} tab ${disabled ? "is" : "is not"} disabled`,
+          )
+        }
+      }
+
+      await validationPage(page)
+      await page.getByRole("list", { name: "Notices by severity" }).waitFor({ timeout: 120_000 })
+      d.note = await page.getByTestId("validation-left-out").textContent()
+      assert.equal(d.note, LEFT_OUT_NOTE(sortedLeftOut(o.leftOut)))
+      d.rows = await codeRows(page)
+      await s.shot(page, `${number}-validation-page`)
+
+      if (o.again) {
+        await page.evaluate(async () => {
+          const status = await import("/lib/gtfs-validation/status.ts")
+          status.setValidationStatus({
+            ...status.getValidationStatus(),
+            outdated: { reason: "Rechecking an edit failed: test" },
+          })
+        })
+        const banner = page.getByTestId("validation-outdated")
+        await banner.waitFor()
+        const againStarted = Date.now()
+        await banner.getByRole("button", { name: "Validate again" }).click()
+        await banner.waitFor({ state: "detached", timeout: 600_000 })
+        d.againMs = Date.now() - againStarted
+        await page.waitForTimeout(1000)
+        const again = await storedFull(page)
+        d.again = { leftOut: again.leftOut, counts: again.outcome.counts, codes: codesOf(again) }
+        assert.deepEqual(again.leftOut, full.leftOut)
+        assert.deepEqual(again.outcome.counts, full.outcome.counts)
+        assert.deepEqual(d.again.codes, codesOf(full))
+        assert.equal(again.outdated, undefined)
+        assert.equal(await page.getByTestId("validation-left-out").textContent(), d.note)
+        await s.shot(page, `${number}-validate-again`)
+      }
+    } finally {
+      d.peakChromiumMemoryMB = stopMemory()
+      await context.close()
+    }
+  }
+  // The importer's order: stop_times.txt, shapes.txt, calendar.txt, calendar_dates.txt, pathways.txt first.
+  const FILE_ORDER = [
+    "stops.txt",
+    "pathways.txt",
+    "routes.txt",
+    "trips.txt",
+    "stop_times.txt",
+    "shapes.txt",
+    "calendar.txt",
+    "calendar_dates.txt",
+  ]
+  const sortedLeftOut = (files) =>
+    [...files].sort((a, b) => FILE_ORDER.indexOf(a) - FILE_ORDER.indexOf(b))
   const CAUSED_BY_LEFT_OUT = [
     "missing_required_file",
     "missing_recommended_file",
     "missing_calendar_and_calendar_date_files",
   ]
-  // `limit`: null for the production limit (Paris), a number for the lowered one. `choose` runs in
-  // the prompt (after Recommended); `leftOut` is what must be recorded.
-  const recommendedRun = async (s, number, { zip, limit, label, choose = [], leftOut }) => {
-    const { context, page } = limit ? await openLimitedApp(limit) : await openApp()
-    s.entry.data = {}
-    const started = Date.now()
-    await upload(page, zip)
-    await promptHeading(page).waitFor({ timeout: 600_000 })
-    s.entry.data.promptAfterMs = Date.now() - started
-    assert.equal(await stored(page), null, "nothing validated before the answer")
-    await page.getByRole("button", { name: "Recommended" }).click()
-    for (const name of choose) await tick(page, name)
-    s.entry.data.selected = await ticked(page)
-    await s.shot(page, `${number}-prompt`)
-    const importClicked = Date.now()
-    await page.getByRole("button", { name: "Import", exact: true }).click()
-    await page.getByText(new RegExp(`^Validating ${label.replace(/\./g, "\\.")}: `)).waitFor({
-      timeout: 600_000,
-    })
-    s.entry.data.validatingAfterMs = Date.now() - importClicked
-    await waitForStoredReport(page)
-    s.entry.data.validationMs = Date.now() - importClicked
-    const full = await storedFull(page)
-    s.entry.data.stored = {
-      status: full.outcome.status,
-      message: full.outcome.message ?? null,
-      counts: full.outcome.counts ?? null,
-      leftOut: full.leftOut ?? null,
-      skipped: full.skipped ?? false,
-      codes: Object.fromEntries(
-        (full.outcome.summary ?? []).map((row) => [row.code, row.totalNotices]),
-      ),
-    }
-    assert.equal(full.outcome.status, "complete", `status ${full.outcome.status}`)
-    assert.ok(!full.skipped)
-    assert.deepEqual([...full.leftOut].sort(), [...leftOut].sort())
-    const notices = full.outcome.notices ?? []
-    s.entry.data.causedByLeftOut = notices.filter(
-      (notice) =>
-        CAUSED_BY_LEFT_OUT.includes(notice.code) ||
-        (notice.code === "foreign_key_violation" &&
-          leftOut.some((file) => notice.notice.includes(`"parentFilename":"${file}"`))),
-    ).length
-    assert.equal(s.entry.data.causedByLeftOut, 0)
-    for (const file of leftOut) {
-      assert.ok(
-        !notices.some((notice) => notice.filename === file),
-        `no notice names the left-out ${file}`,
-      )
-    }
-    // What the import does with the chosen files (recorded, not asserted: see the note above).
-    const imported = await importOutcome(page)
-    s.entry.data.import = { ...imported, afterMs: Date.now() - importClicked }
-    if (imported.outcome === "failed") {
-      await page.waitForTimeout(500)
-      await s.shot(page, `${number}-import-failed-report`)
-      s.entry.data.reportNote = await page
-        .getByRole("dialog", { name: "Validation report" })
-        .getByTestId("validation-left-out")
-        .textContent()
-      assert.equal(s.entry.data.reportNote, LEFT_OUT_NOTE(leftOut))
-    } else if (imported.outcome === "app") {
-      await validationPage(page)
-      await page.getByRole("list", { name: "Notices by severity" }).waitFor({ timeout: 120_000 })
-      s.entry.data.note = await page.getByTestId("validation-left-out").textContent()
-      assert.equal(s.entry.data.note, LEFT_OUT_NOTE(leftOut))
-      s.entry.data.rows = await codeRows(page)
-      await s.shot(page, `${number}-validation-page`)
-    }
-    await context.close()
-  }
+  const BART = feed("bart-ok.zip")
+  const NO_STOP_TIMES = ["stop_without_stop_time", "trip_headsign_matches_intermediate_stop"]
+
+  await scenario(
+    "22 limited import, stop_times.txt left out: prompt first, validated without it, imported, views fine, Validate again keeps it",
+    async (s) =>
+      limitedRun(s, "22", {
+        zip: BART,
+        limit: BART_LIMIT,
+        label: "bart-ok.zip",
+        leftOut: ["stop_times.txt"],
+        absent: [...NO_STOP_TIMES, "missing_required_file"],
+        present: ["expired_calendar", "unused_shape", "stops_too_close"],
+        tabs: { Routes: false, Trips: false, Stops: false },
+        again: true,
+      }),
+  )
+  await scenario(
+    "23 limited import: Cancel in the prompt validates and imports nothing",
+    async (s) =>
+      limitedRun(s, "23", { zip: BART, limit: BART_LIMIT, label: "bart-ok.zip", cancel: true }),
+  )
+  await scenario(
+    "24 limited import: Skip validation after the prompt imports the chosen files",
+    async (s) =>
+      limitedRun(s, "24", {
+        zip: BART,
+        limit: BART_LIMIT,
+        label: "bart-ok.zip",
+        leftOut: ["stop_times.txt"],
+        skip: true,
+      }),
+  )
+
   const paris = env.GTFS_PARIS_ZIP
   const parisOnly = { skip: paris ? false : "GTFS_PARIS_ZIP is not set" }
   await scenario(
-    "25 Paris: recommended files, validated without stop_times.txt, status complete",
+    "25 Paris: recommended files, validated without stop_times.txt, imported",
     async (s) =>
-      recommendedRun(s, "25", {
+      limitedRun(s, "25", {
         zip: paris,
         limit: null,
         label: "paris.zip",
         leftOut: ["stop_times.txt"],
+        absent: [...NO_STOP_TIMES, "missing_required_file"],
       }),
     parisOnly,
   )
   await scenario(
-    "26 Paris: recommended files and no pathways.txt, validated, status complete",
+    "26 Paris: recommended files and no pathways.txt, validated, imported",
     async (s) =>
-      recommendedRun(s, "26", {
+      limitedRun(s, "26", {
         zip: paris,
         limit: null,
         label: "paris.zip",
-        choose: ["pathways.txt"],
+        untick: ["pathways.txt"],
         leftOut: ["pathways.txt", "stop_times.txt"],
+        absent: [...NO_STOP_TIMES, "missing_required_file", "pathway_unreachable_location"],
       }),
     parisOnly,
   )
+
   await scenario(
-    "27 limited import (bart-ok.zip, lowered limit): the recommended files; stop_times.txt and shapes.txt left out are not validated",
-    async (s) => {
-      await recommendedRun(s, "27", {
-        zip: feed("bart-ok.zip"),
+    "27 limited import, the calendar files and stop_times.txt left out: imported, no service notices, views fine, Validate again keeps them",
+    async (s) =>
+      limitedRun(s, "27", {
+        zip: BART,
         limit: BART_LIMIT,
         label: "bart-ok.zip",
-        choose: ["shapes.txt"],
+        untick: ["calendar.txt", "calendar_dates.txt"],
+        leftOut: ["stop_times.txt", "calendar.txt", "calendar_dates.txt"],
+        absent: [
+          ...NO_STOP_TIMES,
+          "missing_required_file",
+          "missing_calendar_and_calendar_date_files",
+          "expired_calendar",
+        ],
+        present: ["unused_shape", "stops_too_close"],
+        again: true,
+      }),
+  )
+  await scenario(
+    "28 limited import, shapes.txt and stop_times.txt left out: imported, the Routes tab opens the table, Validate again keeps them",
+    async (s) =>
+      limitedRun(s, "28", {
+        zip: BART,
+        limit: BART_LIMIT,
+        label: "bart-ok.zip",
+        untick: ["shapes.txt"],
         leftOut: ["stop_times.txt", "shapes.txt"],
-      })
-      const codes = Object.keys(s.entry.data.stored.codes)
-      for (const code of [
-        "stop_without_stop_time",
-        "trip_headsign_matches_intermediate_stop",
-        "unused_shape",
-        "missing_required_file",
-        "missing_recommended_file",
-      ]) {
-        assert.ok(!codes.includes(code), `${code} is not reported`)
-      }
-      assert.ok(codes.includes("expired_calendar"))
-    },
+        absent: [
+          ...NO_STOP_TIMES,
+          "unused_shape",
+          "missing_recommended_file",
+          "missing_required_file",
+        ],
+        present: ["expired_calendar", "stops_too_close"],
+        again: true,
+      }),
   )
 } catch (error) {
   result.failure = String(error?.stack || error)
