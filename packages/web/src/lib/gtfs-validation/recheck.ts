@@ -17,8 +17,9 @@ import {
   type FeedFile,
   type SubFeedFilter,
 } from "@/lib/duckdb/DataExporting/subFeed"
+import { executeQuery } from "@/lib/duckdb/QueryHelper"
 import { logger } from "@/lib/logger"
-import type { ValidationOutcome } from "./client"
+import { gtfsToolsCommand, type ValidationOutcome } from "./client"
 import {
   ROW_KEY_COLUMNS,
   entityKey,
@@ -816,6 +817,38 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 // The whole edited feed, validated (an edit changed whether a file parses, or Validate again). Its
 // row keys are read from the validator's rows, as at import: parsing the whole feed's files again
 // in JS (withRowKeys) would hold all of them in memory at once.
+// Validating the whole imported feed again exports its tables and validates them in a second
+// database while the app's own database still holds the import: two databases in one tab. A feed
+// whose import already uses this much memory (Paris, with stop_times.txt left out: see
+// tests/import-validation-ui.mjs scenario 25) ends the tab; it is not validated here.
+export const WHOLE_FEED_MAIN_DB_LIMIT_BYTES = 1
+
+export class FeedTooLargeError extends Error {}
+
+const megabytes = (bytes: number) => `${Number((bytes / 1e6).toFixed(0))} MB`
+
+// The app's database memory in use (PRAGMA database_size), or null when it cannot be read.
+const mainDatabaseBytes = async (conn: any): Promise<number | null> => {
+  try {
+    const rows = await executeQuery(conn, "PRAGMA database_size")
+    const bytes = Number(rows?.[0]?.memory_usage)
+    return Number.isFinite(bytes) ? bytes : null
+  } catch {
+    return null
+  }
+}
+
+// Before a whole-feed validation: the browser validation's size check, for a feed whose import
+// leaves no room for a second database. The message is the existing one: validate with gtfs-tools.
+const assertWholeFeedFits = async (conn: any, label: string) => {
+  const used = await mainDatabaseBytes(conn)
+  if (used !== null && used > WHOLE_FEED_MAIN_DB_LIMIT_BYTES) {
+    throw new FeedTooLargeError(
+      `This feed is too large to validate again in the browser (the imported tables use ${megabytes(used)} of memory, over the ${megabytes(WHOLE_FEED_MAIN_DB_LIMIT_BYTES)} limit). Validate it with gtfs-tools instead: ${gtfsToolsCommand(label)}`,
+    )
+  }
+}
+
 const validateWholeFeed = async (
   conn: any,
   start: StoredValidation,
@@ -824,6 +857,7 @@ const validateWholeFeed = async (
   signal: AbortSignal,
 ): Promise<StoredValidation> => {
   stats.fallback = true
+  await assertWholeFeedFits(conn, start.label)
   const leftOut = start.leftOut ?? []
   const all = await buildFeed(conn, null, sources, leftOut)
   for (const file of all) stats.files[file.name] = file.rows
@@ -944,7 +978,9 @@ const runBatch = async (items: Queued[]) => {
     if (getValidationStatus() === start) {
       markOutdated(
         start,
-        stopped
+        failure instanceof FeedTooLargeError
+          ? failure.message
+          : stopped
           ? full
             ? "Validating the edited feed was stopped."
             : "Rechecking an edit was stopped."
