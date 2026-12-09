@@ -2,6 +2,7 @@ import JSZip from "jszip"
 import { logger } from "@/lib/logger"
 
 import { generateDynamicSelectQuery, mergedExportQuery, executeQuery } from "../QueryHelper"
+import { copyCsv } from "./subFeed"
 
 const Datafiles = [
   {
@@ -146,18 +147,8 @@ export const buildExportFiles = async ({ conn, FileTypes }) => {
       const rows = await executeQuery(conn, query)
       csvContent = rowsToCsv(columns, rows)
     } else {
-      try {
-        await conn.send(`
-          COPY (${query})
-          TO '${fileInfo.orgTable.file}'
-          (FORMAT CSV, HEADER, DELIMITER ',');
-        `)
-
-        csvContent = await conn._bindings.copyFileToBuffer(fileInfo.orgTable.file)
-      } finally {
-        // A failed COPY leaves its file behind; the next export would read it.
-        await conn._bindings.dropFile(fileInfo.orgTable.file).catch(() => {})
-      }
+      // The shared COPY (subFeed.ts): through conn.query, with its file dropped even when it fails.
+      csvContent = await copyCsv(conn, query)
     }
 
     files.push({ file: fileInfo.orgTable.file, content: csvContent })

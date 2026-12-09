@@ -128,13 +128,19 @@ const exportQuery = async (conn: any, file: (typeof EXPORT_FILES)[number]) => {
 let copies = 0
 
 // Writes a query's rows as CSV with a header, the way the export does (COPY ... FORMAT CSV).
+//
+// The COPY runs through conn.query, not conn.send: send polls a pending query about every 100 ms, and
+// any other statement on the connection that arrives in between (a refetch, a recheck's read, the
+// other export) ends it, so the COPY fails. query runs the statement in one worker message and the
+// other statements wait their turn.
 export const copyCsv = async (conn: any, query: string): Promise<Uint8Array> => {
   const name = `gtfs-recheck-${Date.now()}-${copies++}.csv`
-  await conn.send(`COPY (${query}) TO '${name}' (FORMAT CSV, HEADER, DELIMITER ',')`)
   try {
+    await conn.query(`COPY (${query}) TO '${name}' (FORMAT CSV, HEADER, DELIMITER ',')`)
     return await conn._bindings.copyFileToBuffer(name)
   } finally {
-    await conn._bindings.dropFile(name)
+    // A failed COPY can leave its file behind; dropping it must not hide the COPY's own error.
+    await conn._bindings.dropFile(name).catch(() => {})
   }
 }
 
