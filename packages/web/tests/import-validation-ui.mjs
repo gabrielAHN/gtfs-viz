@@ -2751,7 +2751,8 @@ try {
     })
     throw new Error(`the import did not finish (${first}): ${JSON.stringify(importError)}`)
   }
-  // The header's tabs (desktop): which are enabled, which say there is nothing for them.
+  // The header's tabs (desktop): which are enabled. The Stops tab is disabled ("No stops in the file")
+  // without stop_times.txt: the app lists the stops that have a stop time.
   const appTabs = (page) =>
     page
       .locator('nav[aria-label="Main"]')
@@ -2935,6 +2936,7 @@ try {
         }
       }
 
+      if (o.skip) return
       await validationPage(page)
       await page.getByRole("list", { name: "Notices by severity" }).waitFor({ timeout: 120_000 })
       d.note = await page.getByTestId("validation-left-out").textContent()
@@ -3002,7 +3004,7 @@ try {
         leftOut: ["stop_times.txt"],
         absent: [...NO_STOP_TIMES, "missing_required_file"],
         present: ["expired_calendar", "unused_shape", "stops_too_close"],
-        tabs: { Routes: false, Trips: false, Stops: false },
+        tabs: { Routes: false, Trips: false, Stations: false, Stops: true },
         again: true,
       }),
   )
