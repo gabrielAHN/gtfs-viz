@@ -6,9 +6,11 @@ import { DOCS_URL } from "@/lib/links"
 export const GithubButton: React.FC = () => (
   <Button
     variant={"icon"}
+    aria-label="GitHub"
+    title="GitHub"
     onClick={() => window.open("https://github.com/gabrielAHN/gtfs-viz.git", "_blank")}
   >
-    <BiLogoGithub />
+    <BiLogoGithub aria-hidden="true" />
   </Button>
 )
 
