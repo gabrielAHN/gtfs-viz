@@ -74,43 +74,135 @@ test("the hook's query key lives under editsOverview, so every existing invalida
   assert.match(hook, /2000|2_000/)
 })
 
-test("readHasEdits asks one table at a time, stops at the first row, and a missing table is empty", async () => {
-  const { EDIT_TABLES, readHasEdits } = await load(EDIT_STATE)
+// A connection with some Edit tables (`exists`), each with its rows (`rows`); the others are missing,
+// as in a database the import has not set up. `broken` tables exist but their read throws (a
+// transient failure); `catalogFails` makes the catalogue read throw.
+const editConn = ({
+  exists = [],
+  rows = {},
+  broken = [],
+  catalogFails = false,
+  native = false,
+}) => {
   const asked = []
   let running = 0
   let overlapped = false
-  const conn = (rowsByTable, missing = []) => ({
+  const conn = {
+    asked,
+    get overlapped() {
+      return overlapped
+    },
     query: async (sql) => {
       if (++running > 1) overlapped = true
       await new Promise((resolve) => setTimeout(resolve, 1))
       running--
+      const catalog = /information_schema\.tables/i.test(sql)
+      if (catalog) {
+        asked.push("catalog")
+        if (catalogFails) throw new Error("Connection Error: the database is busy")
+        return rowsOf(exists.map((table_name) => ({ table_name })))
+      }
       const table = /FROM (\w+) LIMIT 1/.exec(sql)?.[1]
       assert.ok(table, `a SELECT 1 FROM <table> LIMIT 1: ${sql}`)
       assert.match(sql, /^\s*SELECT 1 FROM \w+ LIMIT 1\s*$/)
       asked.push(table)
-      if (missing.includes(table))
+      if (!exists.includes(table)) {
         throw new Error(`Catalog Error: Table with name ${table} does not exist`)
-      return rowsOf(rowsByTable[table] ?? [])
+      }
+      if (broken.includes(table)) throw new Error("IO Error: the read failed")
+      return rowsOf(rows[table] ?? [])
     },
-  })
+  }
+  if (native) conn.__gtfsVizCliNative = true
+  return conn
+}
 
-  assert.equal(await readHasEdits(conn({})), false)
-  assert.deepEqual(asked.splice(0), [...EDIT_TABLES])
+test("readHasEdits: no Edit tables is false, without reading any table", async () => {
+  const { readHasEdits } = await load(EDIT_STATE)
+  const conn = editConn({})
+  assert.equal(await readHasEdits(conn), false)
+  assert.deepEqual(conn.asked, ["catalog"], "only the catalogue is read")
+  assert.equal(await readHasEdits(null), false)
+})
 
-  // Every one of the seven alone makes it true.
+test("readHasEdits: empty tables are false; a row in any one of the seven is true", async () => {
+  const { EDIT_TABLES, readHasEdits } = await load(EDIT_STATE)
+  const empty = editConn({ exists: [...EDIT_TABLES] })
+  assert.equal(await readHasEdits(empty), false)
+  assert.deepEqual(empty.asked, ["catalog", ...EDIT_TABLES], "one table at a time, in order")
+  assert.equal(empty.overlapped, false)
   for (const table of EDIT_TABLES) {
-    assert.equal(await readHasEdits(conn({ [table]: [{ "?column?": 1 }] })), true, table)
-    asked.length = 0
+    const conn = editConn({ exists: [...EDIT_TABLES], rows: { [table]: [{ x: 1 }] } })
+    assert.equal(await readHasEdits(conn), true, table)
+    assert.equal(conn.overlapped, false)
   }
   // It stops at the first table with a row.
-  assert.equal(await readHasEdits(conn({ [EDIT_TABLES[1]]: [{ x: 1 }] })), true)
-  assert.deepEqual(asked.splice(0), EDIT_TABLES.slice(0, 2))
-  // A missing table counts as none, the others are still read.
-  assert.equal(await readHasEdits(conn({}, [EDIT_TABLES[0], EDIT_TABLES[3]])), false)
-  assert.deepEqual(asked.splice(0), [...EDIT_TABLES])
-  assert.equal(await readHasEdits(conn({ [EDIT_TABLES[6]]: [{ x: 1 }] }, [EDIT_TABLES[0]])), true)
-  assert.equal(overlapped, false)
-  assert.equal(await readHasEdits(null), false)
+  const early = editConn({ exists: [...EDIT_TABLES], rows: { [EDIT_TABLES[1]]: [{ x: 1 }] } })
+  assert.equal(await readHasEdits(early), true)
+  assert.deepEqual(early.asked, ["catalog", ...EDIT_TABLES.slice(0, 2)])
+})
+
+test("readHasEdits: a missing Edit table counts as empty, the others are still read", async () => {
+  const { EDIT_TABLES, readHasEdits } = await load(EDIT_STATE)
+  const some = EDIT_TABLES.filter((_, i) => i !== 0 && i !== 3)
+  const none = editConn({ exists: some })
+  assert.equal(await readHasEdits(none), false)
+  assert.deepEqual(none.asked, ["catalog", ...some], "the missing ones are never read")
+  const last = editConn({ exists: some, rows: { [EDIT_TABLES[6]]: [{ x: 1 }] } })
+  assert.equal(await readHasEdits(last), true)
+})
+
+test("readHasEdits: an existing table whose read throws rejects (it is not 'no edits')", async () => {
+  const { EDIT_TABLES, readHasEdits } = await load(EDIT_STATE)
+  await assert.rejects(
+    readHasEdits(editConn({ exists: [...EDIT_TABLES], broken: [EDIT_TABLES[4]] })),
+    /the read failed/,
+  )
+  // Even when an earlier table is fine, and also on the CLI dashboard's connection (which throws
+  // new Error(body.error): whatever the text, a table that exists is not swallowed).
+  await assert.rejects(
+    readHasEdits(editConn({ exists: [...EDIT_TABLES], broken: [EDIT_TABLES[0]], native: true })),
+    /the read failed/,
+  )
+  // A failing catalogue read rejects too.
+  await assert.rejects(readHasEdits(editConn({ catalogFails: true })), /the database is busy/)
+})
+
+test("useHasEdits keeps showing edits when a later read fails (React Query keeps the last data)", async () => {
+  const { EDIT_TABLES, readHasEdits } = await load(EDIT_STATE)
+  const { QueryClient, QueryObserver } = await import("@tanstack/query-core")
+  // The hook's query function is `() => readHasEdits(conn)`, read as the hook returns it:
+  // `data === true`. Here the first read finds a row, the second fails, the third finds none.
+  const hook = await read("src/client/Export/hooks/useHasEdits.ts")
+  assert.match(hook, /queryFn:\s*\(\)\s*=>\s*readHasEdits\(conn\)/)
+  assert.match(hook, /data === true/)
+  assert.doesNotMatch(hook, /isError|placeholderData|initialData/)
+  const state = { rows: { [EDIT_TABLES[4]]: [{ x: 1 }] }, broken: [] }
+  const conn = {
+    query: (sql) =>
+      editConn({ exists: [...EDIT_TABLES], rows: state.rows, broken: state.broken }).query(sql),
+  }
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const observer = new QueryObserver(client, {
+    queryKey: ["editsOverview", "hasEdits"],
+    staleTime: 0,
+    queryFn: () => readHasEdits(conn),
+  })
+  const shown = () => observer.getCurrentResult().data === true
+  const unsubscribe = observer.subscribe(() => {})
+  await observer.refetch()
+  assert.equal(shown(), true)
+  state.broken = [EDIT_TABLES[4]]
+  await observer.refetch()
+  const failed = observer.getCurrentResult()
+  assert.equal(failed.status, "error")
+  assert.equal(shown(), true, "the failed read leaves the Edits tab and badge showing")
+  state.broken = []
+  state.rows = {}
+  await observer.refetch()
+  assert.equal(shown(), false, "a later good read with no rows hides them")
+  unsubscribe()
+  client.clear()
 })
 
 test("a writer's notification reaches a subscriber once its statement has run", async () => {
@@ -221,16 +313,29 @@ const PRESENT = [
 ]
 
 // A connection with BART's tables (no pathways); `native` answers like the CLI dashboard's.
-const feedConn = ({ native }) => {
+const feedConn = ({ native, failCopy = false }) => {
+  const order = []
   const statements = []
   const copies = new Map()
   const dropped = []
   const conn = {
+    order,
     statements,
     copies,
     dropped,
     query: async (sql) => {
       statements.push(sql)
+      // A COPY ... TO file (the only statement that writes a file).
+      const copy =
+        /^\s*COPY \(([\s\S]*)\)\s+TO '([^']+)'\s+\(FORMAT CSV, HEADER, DELIMITER ','\);?\s*$/.exec(
+          sql,
+        )
+      if (copy) {
+        if (failCopy) throw new Error("COPY failed: disk is full")
+        copies.set(copy[2], copy[1])
+        order.push(`copy:${copy[2]}`)
+        return rowsOf([])
+      }
       const exists = /information_schema\.tables[\s\S]*table_name IN \(([^)]*)\)/i.exec(sql)
       if (exists) {
         const wanted = [...exists[1].matchAll(/'([^']+)'/g)].map((match) => match[1])
@@ -262,15 +367,14 @@ const feedConn = ({ native }) => {
       },
     })
   } else {
-    conn.send = async (sql) => {
-      const match =
-        /^\s*COPY \(([\s\S]*)\) TO '([^']+)' \(FORMAT CSV, HEADER, DELIMITER ','\)\s*$/.exec(sql)
-      assert.ok(match, `a COPY ... TO file: ${sql}`)
-      copies.set(match[2], match[1])
-    }
+    // No conn.send here: a COPY must go through conn.query (a send is cancelled by any query
+    // that reaches the connection while it runs).
     conn._bindings = {
       copyFileToBuffer: async (name) => new TextEncoder().encode(`header-of:${name}\nrow\n`),
-      dropFile: async (name) => dropped.push(name),
+      dropFile: async (name) => {
+        dropped.push(name)
+        order.push(`drop:${name}`)
+      },
     }
   }
   return conn
@@ -353,6 +457,74 @@ test("a table that is missing is left out of the zip (no pathways.txt for BART)"
   const built = await buildFeedZip(feedConn({ native: true }))
   const { names } = await unzip(built.bytes ?? built)
   assert.ok(!names.includes("pathways.txt"))
+})
+
+// ---------------------------------------------------------------------------------------------
+// A COPY goes through conn.query (conn.send is cancelled by any query that reaches the connection
+// while it runs: see copy-csv-wasm.test.mjs)
+
+const SUB_FEED = "src/lib/duckdb/DataExporting/subFeed.ts"
+const EXPORTING = "src/lib/duckdb/DataExporting/exportingData.tsx"
+
+test("the header's feed zip never calls conn.send: each COPY goes through conn.query", async () => {
+  const { buildFeedZip } = await load(FEED_ZIP)
+  const conn = feedConn({ native: false })
+  assert.equal(conn.send, undefined)
+  const built = await buildFeedZip(conn)
+  const { names } = await unzip(built.bytes ?? built)
+  assert.deepEqual(names, EXPECTED_FILES)
+  assert.equal(conn.copies.size, 7)
+  assert.equal(conn.dropped.length, 7)
+})
+
+test("buildExportFiles (the Export page's export) completes on a connection with no send, through query", async () => {
+  const { buildExportFiles } = await load(EXPORTING)
+  const conn = feedConn({ native: false })
+  assert.equal(conn.send, undefined)
+  const FileTypes = Object.fromEntries(
+    ["stops", "routes", "trips", "stop_times", "calendar", "calendar_dates"].map((name) => [
+      name,
+      true,
+    ]),
+  )
+  const files = await buildExportFiles({ conn, FileTypes })
+  assert.deepEqual(files.map((file) => file.file).sort(), [
+    "calendar.csv",
+    "calendar_dates.csv",
+    "routes.csv",
+    "stop_times.csv",
+    "stops.csv",
+    "trips.csv",
+  ])
+  assert.equal(conn.copies.size, 6, "one COPY per file, each a query")
+  for (const file of files) {
+    assert.match(new TextDecoder().decode(file.content), /^header-of:.*\nrow\n$/)
+  }
+  assert.equal(conn.dropped.length, 6, "each COPY's file is dropped")
+})
+
+test("the Export page's COPY keeps its options: FORMAT CSV, HEADER, DELIMITER ','", async () => {
+  const sub = await read(SUB_FEED)
+  const page = await read(EXPORTING)
+  assert.match(sub, /\(FORMAT CSV, HEADER, DELIMITER ','\)/)
+  assert.doesNotMatch(sub, /\.send\(/)
+  assert.doesNotMatch(page, /\.send\(/)
+  assert.match(page, /copyCsv/, "buildExportFiles uses the shared copyCsv")
+  assert.match(sub, /conn\.query\(`COPY/)
+  // One plain comment says why query and not send.
+  const at = sub.indexOf("export const copyCsv")
+  assert.match(sub.slice(Math.max(0, at - 700), at), /send/)
+})
+
+test("a failed COPY drops its file (the COPY is inside the try) and rejects", async () => {
+  const { copyCsv } = await load(SUB_FEED)
+  const conn = feedConn({ native: false, failCopy: true })
+  await assert.rejects(copyCsv(conn, "SELECT 1"), /disk is full/)
+  assert.equal(conn.dropped.length, 1, "the file of the failed COPY is dropped")
+  const ok = feedConn({ native: false })
+  const bytes = await copyCsv(ok, "SELECT 1")
+  assert.match(new TextDecoder().decode(bytes), /^header-of:gtfs-recheck-/)
+  assert.equal(ok.dropped.length, 1)
 })
 
 // ---------------------------------------------------------------------------------------------

@@ -1795,6 +1795,47 @@ try {
       }
     })
 
+  // The visible buttons and links inside `rootSelector` that have no accessible name (aria-label,
+  // aria-labelledby, visible text, an image's alt, or a title, as the accessible name computation
+  // takes them), described by their tag and classes.
+  const unnamedControls = (page, rootSelector) =>
+    page.evaluate((selector) => {
+      const textOf = (el) => {
+        if (el.getAttribute("aria-hidden") === "true") return ""
+        if (el.tagName === "IMG") return el.getAttribute("alt") ?? ""
+        let text = ""
+        for (const node of el.childNodes) {
+          if (node.nodeType === Node.TEXT_NODE) text += node.textContent
+          else if (node.nodeType === Node.ELEMENT_NODE) text += textOf(node)
+        }
+        return text
+      }
+      const nameOf = (el) => {
+        const label = el.getAttribute("aria-label")?.trim()
+        if (label) return label
+        const by = el.getAttribute("aria-labelledby")
+        if (by) {
+          const text = by
+            .split(/\s+/)
+            .map((id) => document.getElementById(id)?.textContent ?? "")
+            .join(" ")
+            .trim()
+          if (text) return text
+        }
+        return textOf(el).trim() || el.getAttribute("title")?.trim() || ""
+      }
+      const found = []
+      for (const root of document.querySelectorAll(selector)) {
+        for (const el of root.querySelectorAll('a, button, [role="button"], [role="link"]')) {
+          const rect = el.getBoundingClientRect()
+          if (rect.width === 0 || rect.height === 0) continue
+          if (!nameOf(el))
+            found.push(`${el.tagName.toLowerCase()}.${String(el.className).slice(0, 60)}`)
+        }
+      }
+      return found
+    }, rootSelector)
+
   // The Edited badge's text against its background, from the computed colours (the canvas turns any
   // CSS colour into sRGB; translucent backgrounds are composited down the ancestors).
   const badgeContrast = (page) =>
@@ -2203,6 +2244,8 @@ try {
       const editsTab = order.find((tab) => tab.text === "Edits")
       assert.ok(editsTab.left >= stops.right - 0.5, "Edits sits right of Stops")
       assert.ok(await exportEdited(page).isVisible(), "the Export edited feed button")
+      s.entry.data.unnamedDesktop = await unnamedControls(page, "header")
+      assert.deepEqual(s.entry.data.unnamedDesktop, [], "unnamed controls in the desktop header")
       // Its icon is a real 16 px glyph in a button of at least 28 px.
       s.entry.data.exportIcon = await exportEdited(page).evaluate((el) => ({
         button: el.getBoundingClientRect().width,
@@ -2373,6 +2416,14 @@ try {
       const sheet = page.getByRole("dialog")
       await sheet.waitFor()
       await page.waitForTimeout(500)
+      // Every button and link in the header and in the open sheet has an accessible name (the
+      // GitHub button had none).
+      s.entry.data.unnamed = {
+        header: await unnamedControls(page, "header"),
+        sheet: await unnamedControls(page, '[role="dialog"]'),
+      }
+      assert.deepEqual(s.entry.data.unnamed.header, [], "unnamed controls in the header")
+      assert.deepEqual(s.entry.data.unnamed.sheet, [], "unnamed controls in the sheet")
       s.entry.data.sheet = await sheet
         .locator("a, button")
         .evaluateAll((els) =>
