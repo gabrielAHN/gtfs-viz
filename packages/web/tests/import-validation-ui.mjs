@@ -1328,6 +1328,10 @@ try {
       const openMenu = page.getByRole("menu", { name: "Menu" })
       await openMenu.waitFor()
       const item = await openMenu.getByRole("menuitem").last().getAttribute("aria-label")
+      // (Escape closes the menu once the first item has focus.)
+      await page.waitForFunction(() =>
+        document.querySelector('[role="menu"]')?.contains(document.activeElement),
+      )
       await page.keyboard.press("Escape")
       await openMenu.waitFor({ state: "detached" })
       assert.match(item, /^Validation: 81,020 errors, [\d,]+ warnings?$/)
