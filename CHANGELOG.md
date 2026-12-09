@@ -4,6 +4,23 @@ Notable changes to GTFS Viz: the web app, the docs site, `@gtfs-viz/duckdb-clien
 
 [GTFS Tools](https://github.com/gabrielAHN/gtfs-tools) has its own changelog.
 
+## 2026-12-09
+
+### Changed
+
+- When a feed is too large for the browser, such as the Paris example, the **Browser import limit** prompt now comes before validation, and only the files you leave ticked are validated and then imported. Files you untick are treated as absent: notices that only say they are missing are left out, and the report and the Validation page list them as "Not validated (left out of the import)". **Validate again** and the recheck on save use the same files. The Paris example, with the recommended files (all but `stop_times.txt`), now validates in about 30 seconds and imports.
+- A notice about a pathway location (`pathway_unreachable_location`, `pathway_dangling_generic_node`) opens the station's pathways view with that location selected, rather than the parts map. Without `pathways.txt` it still opens the parts map.
+- **Export** leaves out the files that were left out of the import, and Edits & Export lists them.
+
+### Fixed
+
+- An import with files left out (any file but `stops.txt`) no longer fails: the left-out files' tables are created empty. Views whose data was left out are disabled or empty; without `stop_times.txt` the **Stops** tab is disabled, as it lists stops with stop times.
+- When an import runs out of memory and you choose fewer files, those files are validated again and the report matches what was imported.
+- `bidirectional_exit_gate` notices have an **Open** link to the pathway.
+- A boarding area's notice selects its platform on the parts map, and the row says so. A pathway that ends at a station, which the pathways view does not draw, opens the station's pathways view, and the row says why the pathway is not selected.
+- **Open** links no longer break or reset the app when a file was left out of the import; there is no link into a view whose data was not imported.
+- **Validate again** passes a large feed to the validator as Blobs instead of copying it into DuckDB-WASM's memory. On the Paris example it can still run out of browser memory.
+
 ## 2026-12-08
 
 ### Added
@@ -14,7 +31,7 @@ Notable changes to GTFS Viz: the web app, the docs site, `@gtfs-viz/duckdb-clien
 - Saving an edit rechecks the parts of the feed the edit can change, such as a moved stop's neighbours, its parent station and the trips that serve it, and updates the report; the save shows **Checking…** meanwhile. The recheck validates a small feed built from the edited data and gives the same notices as validating the whole edited feed. New or changed notices it finds are marked **Edited**; the ones it finds again unchanged stay as they were. Notices about a trip's stop times, a shape's points or a service's dates are matched by the row's stop sequence and stop, point sequence or date. The exception is notices that name their trip, shape or service in their own fields and differ only in their row numbers, such as two stop times of one trip with the same pickup and drop-off window: when an edit changes how many there are, all of them are marked **Edited**, and when an edit moves one of them, or a single such notice, to another row, that notice stays as it was, with its old row number. A recheck that cannot run never fails the save. The report then says it may be out of date, and **Validate again** on the Validation page validates the whole edited feed.
 - When a zip fails to import (the import or table creation fails, the browser runs out of memory, it has no `stops.txt`, or it has no stations, stops or routes), the report of the validation that ran before the import opens by itself with the reason; **View validation report** opens it again.
 - If the browser tab stops while validating (it ran out of memory), the page that opens next shows that in the validation report, with the `gtfs-tools validate` command.
-- Feeds whose `stop_times.txt` is over 500 MB, such as the Paris example's, are imported without validation; the report says so and names `gtfs-tools validate` instead, as it does when the browser runs out of memory. Validation needs GTFS DuckDB 1.1.0 or later. The gtfs-tools dashboard does not validate.
+- A feed whose `stop_times.txt` is over 500 MB is imported without validation when that file is imported; the report says so and names `gtfs-tools validate` instead, as it does when the browser runs out of memory. Validation needs GTFS DuckDB 1.1.0 or later. The gtfs-tools dashboard does not validate.
 - Once the feed has edits, an **Edits** tab appears next to **Stops**. It opens Edits & Export, and its download button saves the whole edited feed as one zip, `gtfs-edited.zip`.
 - **Menu** → **Export** saves the loaded feed as one zip, `gtfs.zip`, when it has no edits, and opens Edits & Export when it has. Both zips are rebuilt from the app's tables and hold the files it imports: `stops.txt`, `routes.txt`, `trips.txt` and `stop_times.txt`, plus `pathways.txt`, `calendar.txt`, `calendar_dates.txt` and `shapes.txt` when they have rows. The feed's other files, such as `agency.txt`, are not in them.
 - The docs' Web app page explains validation (the Validation page, each selection's result and the recheck on save), the **Edits** tab and the two zips.
