@@ -2,6 +2,10 @@
 // entities they are about exist in the app's current data (the *View tables merge the edits, as
 // the export does), a stop's location type and parents, which trip uses a service or a shape, and
 // a pathway's two ends. One query per kind for the ids on screen.
+//
+// A table left out of the import (the "Browser import limit" prompt lets the user untick files)
+// has no entities: its query finds nothing, so no link points into a view whose data is not there,
+// and the other links stay.
 import { escapeSql, executeQuery } from "../QueryHelper"
 import {
   emptyLinkLookup,
@@ -53,8 +57,20 @@ const fetchStops = async (conn: any, ids: readonly string[]): Promise<Map<string
   return stops
 }
 
+// The rows of a query on a table that may not have been imported: none when DuckDB says it is not
+// there. (executeQuery is not used: for a missing pathways table it resets the app to its start.)
+const optionalRows = async (conn: any, query: string): Promise<any[]> => {
+  try {
+    return (await conn.query(query)).toArray().map((row: any) => row.toJSON())
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    if (/Catalog Error|does not exist/i.test(message)) return []
+    throw error
+  }
+}
+
 const idsOf = async (conn: any, query: string, column: string): Promise<Set<string>> =>
-  new Set((await executeQuery(conn, query)).map((row) => String(row[column])))
+  new Set((await optionalRows(conn, query)).map((row) => String(row[column])))
 
 // A map from each id to one trip's value (the smallest, so the link never changes between visits).
 const firstBy = async (
@@ -65,7 +81,7 @@ const firstBy = async (
 ): Promise<Map<string, string>> => {
   const map = new Map<string, string>()
   if (ids.length === 0) return map
-  const rows = await executeQuery(
+  const rows = await optionalRows(
     conn,
     `SELECT ${keyColumn} AS k, MIN(${valueColumn}) AS v FROM TripsView
      WHERE ${keyColumn} IN (${list(ids)}) GROUP BY ${keyColumn}`,
@@ -78,7 +94,7 @@ export const fetchValidationLinks = async (conn: any, ids: LinkIds): Promise<Lin
   const lookup = emptyLinkLookup()
   const pathways = new Map<string, { fromStopId: string | null; toStopId: string | null }>()
   if (ids.pathways.length > 0) {
-    const rows = await executeQuery(
+    const rows = await optionalRows(
       conn,
       `SELECT pathway_id, from_stop_id, to_stop_id FROM PathwaysView
        WHERE pathway_id IN (${list(ids.pathways)})`,
@@ -90,6 +106,8 @@ export const fetchValidationLinks = async (conn: any, ids: LinkIds): Promise<Lin
       })
     }
   }
+  const pathwaysImported =
+    (await optionalRows(conn, "SELECT pathway_id FROM PathwaysView LIMIT 1")).length > 0
   const stopIds = new Set(ids.stops)
   for (const { fromStopId, toStopId } of pathways.values()) {
     if (fromStopId) stopIds.add(fromStopId)
@@ -117,5 +135,5 @@ export const fetchValidationLinks = async (conn: any, ids: LinkIds): Promise<Lin
       : new Set<string>(),
     firstBy(conn, "service_id", "route_id", ids.services),
   ])
-  return { ...lookup, stops, pathways, routes, trips, serviceRoutes, shapeTrips }
+  return { ...lookup, stops, pathways, pathwaysImported, routes, trips, serviceRoutes, shapeTrips }
 }

@@ -12,6 +12,9 @@ export type LinkTarget = {
   to: string
   params?: Record<string, string>
   search?: Record<string, string>
+  // Set when the target is the closest place, not the subject itself: why the subject is not
+  // selected there (the Validation row says it beside the link).
+  note?: string
 }
 
 // What the dataset says about a stop, from stops.txt as edited.
@@ -26,6 +29,8 @@ export type LinkLookup = {
   stops: ReadonlyMap<string, StopLookup>
   // Pathways that exist, with their two ends.
   pathways: ReadonlyMap<string, { fromStopId: string | null; toStopId: string | null }>
+  // Whether the dataset has any pathways (pathways.txt may have been left out of the import).
+  pathwaysImported: boolean
   routes: ReadonlySet<string>
   trips: ReadonlySet<string>
   // A route one of whose trips uses the service; absent when no trip uses it.
@@ -37,6 +42,7 @@ export type LinkLookup = {
 export const emptyLinkLookup = (): LinkLookup => ({
   stops: new Map(),
   pathways: new Map(),
+  pathwaysImported: false,
   routes: new Set(),
   trips: new Set(),
   serviceRoutes: new Map(),
@@ -90,7 +96,16 @@ export const stationOfStop = (id: string, lookup: LinkLookup): string | null => 
   return null
 }
 
-const stopTarget = (id: string, lookup: LinkLookup): LinkTarget | null => {
+// The pathway-graph notices whose subject is a location, not a pathway. The pathways flow view
+// shows such a location selected (a platform, entrance or generic node, also one no pathway
+// reaches), which the parts map cannot: it draws no pathways.
+const PATHWAY_LOCATION_CODES: ReadonlySet<string> = new Set([
+  "pathway_unreachable_location",
+  "pathway_dangling_generic_node",
+])
+const BOARDING_AREA = 4
+
+const stopTarget = (id: string, lookup: LinkLookup, code?: string): LinkTarget | null => {
   const stop = lookup.stops.get(id)
   if (!stop) return null
   if (stop.locationType === STATION) {
@@ -99,6 +114,28 @@ const stopTarget = (id: string, lookup: LinkLookup): LinkTarget | null => {
   if (stop.parentStation) {
     const station = stationOfStop(stop.parentStation, lookup)
     if (station) {
+      // A boarding area is not a node of the flow view (it lists no boarding areas), and without
+      // pathways in the import the flow has nothing to show: the parts map.
+      if (
+        code &&
+        PATHWAY_LOCATION_CODES.has(code) &&
+        lookup.pathwaysImported &&
+        stop.locationType !== BOARDING_AREA
+      ) {
+        return {
+          to: "/stations/pathways/flow/column",
+          search: { selectedStationId: station, selectedNodeId: id },
+        }
+      }
+      // The parts map lists only a station's own children, and a boarding area's parent is a
+      // platform: it cannot be selected there, so its platform is, with a note.
+      if (stop.locationType === BOARDING_AREA && stop.parentStation !== station) {
+        return {
+          to: "/stations/parts/map",
+          search: { selectedStationId: station, selectedNodeId: stop.parentStation },
+          note: "Boarding area not shown on this map: its platform is selected",
+        }
+      }
       // /stations/station/$stationId/parts redirects to a parts/map route that does not exist
       // (it shows "Not Found"); the station parts map is /stations/parts/map.
       return {
@@ -116,10 +153,16 @@ const tripTarget = (id: string, lookup: LinkLookup): LinkTarget | null =>
 // The view that best shows the entity, or null when there is none: the entity no longer exists
 // (deleted, or a foreign key's missing parent), nothing in the dataset uses it (an unused shape,
 // a service without trips) or it has no view of its own.
-export const noticeLinkTarget = (ref: EntityRef, lookup: LinkLookup): LinkTarget | null => {
+//
+// `code` is the notice's code: some codes about a stop are best shown in another view.
+export const noticeLinkTarget = (
+  ref: EntityRef,
+  lookup: LinkLookup,
+  code?: string,
+): LinkTarget | null => {
   switch (ref.kind) {
     case "stop":
-      return stopTarget(ref.id, lookup)
+      return stopTarget(ref.id, lookup, code)
     case "trip":
       return tripTarget(ref.id, lookup)
     case "route":
@@ -146,6 +189,18 @@ export const noticeLinkTarget = (ref: EntityRef, lookup: LinkLookup): LinkTarget
         (pathway.fromStopId && stationOfStop(pathway.fromStopId, lookup)) ||
         (pathway.toStopId && stationOfStop(pathway.toStopId, lookup)) ||
         null
+      // The flow lists no stations, so a pathway with a station for an end has no edge there and
+      // nothing could be selected: the notice opens the station's pathways view and says so.
+      const stationEnd = [pathway.fromStopId, pathway.toStopId].some(
+        (end) => end && lookup.stops.get(end)?.locationType === STATION,
+      )
+      if (station && stationEnd) {
+        return {
+          to: "/stations/pathways/flow/column",
+          search: { selectedStationId: station },
+          note: "Pathway not shown: one end is a station, which the pathways view does not draw",
+        }
+      }
       return station
         ? {
             // /stations/pathways alone is an empty layout; only the flow editor selects a pathway from

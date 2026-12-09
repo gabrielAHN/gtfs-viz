@@ -24,6 +24,7 @@ const l = await load("lib/gtfs-validation/links.ts")
 const lookup = (parts = {}) => ({
   stops: new Map(Object.entries(parts.stops ?? {})),
   pathways: new Map(Object.entries(parts.pathways ?? {})),
+  pathwaysImported: parts.pathwaysImported ?? true,
   routes: new Set(parts.routes ?? []),
   trips: new Set(parts.trips ?? []),
   serviceRoutes: new Map(Object.entries(parts.serviceRoutes ?? {})),
@@ -78,7 +79,8 @@ test("a stop with a parent station links to the station's parts, with the part s
   assert.equal(l.noticeLinkTarget(ref("stop", "NODE"), data).search.selectedStationId, "LAKE")
   assert.deepEqual(l.noticeLinkTarget(ref("stop", "BOARD"), data), {
     to: "/stations/parts/map",
-    search: { selectedStationId: "LAKE", selectedNodeId: "BOARD" },
+    search: { selectedStationId: "LAKE", selectedNodeId: "A10-1" },
+    note: "Boarding area not shown on this map: its platform is selected",
   })
 })
 
@@ -89,6 +91,80 @@ test("any other stop links to the stops map with the stop selected", () => {
       search: { selectedStopId: id },
     })
   }
+})
+
+test("a pathway-graph notice about a location opens the pathways flow with that node selected", () => {
+  // The flow view selects a platform, entrance or generic node from selectedNodeId (also one no
+  // pathway reaches); the parts map does not show pathways at all.
+  for (const code of ["pathway_unreachable_location", "pathway_dangling_generic_node"]) {
+    for (const [id, station] of [
+      ["A10-1", "LAKE"],
+      ["12TH_1", "12TH"],
+      ["NODE", "LAKE"],
+    ]) {
+      assert.deepEqual(l.noticeLinkTarget(ref("stop", id), data, code), {
+        to: "/stations/pathways/flow/column",
+        search: { selectedStationId: station, selectedNodeId: id },
+      })
+    }
+  }
+})
+
+test("without pathways in the import, a location notice keeps the parts map", () => {
+  const none = lookup({ stops: { NODE: stop(3, "LAKE"), LAKE: stop(1) }, pathwaysImported: false })
+  assert.deepEqual(l.noticeLinkTarget(ref("stop", "NODE"), none, "pathway_dangling_generic_node"), {
+    to: "/stations/parts/map",
+    search: { selectedStationId: "LAKE", selectedNodeId: "NODE" },
+  })
+})
+
+test("a pathway the flow cannot draw opens the station's pathways view and says why", () => {
+  const withStation = lookup({
+    stops: { LAKE: stop(1), NODE: stop(3, "LAKE"), AWAY: stop(0) },
+    pathways: {
+      PW_ST: { fromStopId: "NODE", toStopId: "LAKE" },
+      PW_OK: { fromStopId: "NODE", toStopId: "NODE" },
+    },
+  })
+  assert.deepEqual(
+    l.noticeLinkTarget(ref("pathway", "PW_ST"), withStation, "pathway_to_wrong_location_type"),
+    {
+      to: "/stations/pathways/flow/column",
+      search: { selectedStationId: "LAKE" },
+      note: "Pathway not shown: one end is a station, which the pathways view does not draw",
+    },
+  )
+  assert.deepEqual(l.noticeLinkTarget(ref("pathway", "PW_OK"), withStation), {
+    to: "/stations/pathways/flow/column",
+    search: { selectedStationId: "LAKE", selectedPathwayId: "PW_OK" },
+  })
+})
+
+test("a boarding area is not a node of the pathways flow: its notice keeps the parts map", () => {
+  assert.deepEqual(l.noticeLinkTarget(ref("stop", "BOARD"), data, "pathway_unreachable_location"), {
+    to: "/stations/parts/map",
+    search: { selectedStationId: "LAKE", selectedNodeId: "A10-1" },
+    note: "Boarding area not shown on this map: its platform is selected",
+  })
+})
+
+test("the code only matters for the pathway-graph codes about a location", () => {
+  for (const code of ["stops_too_close", "stop_without_stop_time", undefined]) {
+    assert.deepEqual(l.noticeLinkTarget(ref("stop", "A10-1"), data, code), {
+      to: "/stations/parts/map",
+      search: { selectedStationId: "LAKE", selectedNodeId: "A10-1" },
+    })
+  }
+  // A station, a standalone stop and a missing stop keep their links whatever the code.
+  assert.deepEqual(l.noticeLinkTarget(ref("stop", "LAKE"), data, "pathway_unreachable_location"), {
+    to: "/stations/station/$stationId",
+    params: { stationId: "LAKE" },
+  })
+  assert.deepEqual(l.noticeLinkTarget(ref("stop", "ALONE"), data, "pathway_unreachable_location"), {
+    to: "/stops/map",
+    search: { selectedStopId: "ALONE" },
+  })
+  assert.equal(l.noticeLinkTarget(ref("stop", "GONE"), data, "pathway_unreachable_location"), null)
 })
 
 test("a trip links to the trips table with the trip selected", () => {

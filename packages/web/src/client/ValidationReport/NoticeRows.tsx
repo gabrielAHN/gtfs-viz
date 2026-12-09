@@ -94,7 +94,7 @@ function NoticeTable({ id, code, visible, total, onShowMore, lookup }: NoticeTab
             {visible.map((row, index) => {
               const subject = noticeSubjects(row)[0]
               const fields = noticeFields(row)
-              const target = subject && lookup ? noticeLinkTarget(subject, lookup) : null
+              const target = subject && lookup ? noticeLinkTarget(subject, lookup, row.code) : null
               return (
                 <tr key={index} className="border-b last:border-0 align-top">
                   <td className="whitespace-nowrap px-2 py-1.5">
@@ -122,15 +122,22 @@ function NoticeTable({ id, code, visible, total, onShowMore, lookup }: NoticeTab
                   {showLinks && (
                     <td className="whitespace-nowrap px-2 py-1.5">
                       {target && subject ? (
-                        <Link
-                          to={target.to as string}
-                          params={target.params as never}
-                          search={target.search as never}
-                          aria-label={`Open ${subjectLabel(subject)}`}
-                          className="font-medium text-foreground underline decoration-primary decoration-2 underline-offset-4 hover:decoration-foreground"
-                        >
-                          Open
-                        </Link>
+                        <>
+                          <Link
+                            to={target.to as string}
+                            params={target.params as never}
+                            search={target.search as never}
+                            aria-label={`Open ${subjectLabel(subject)}`}
+                            className="font-medium text-foreground underline decoration-primary decoration-2 underline-offset-4 hover:decoration-foreground"
+                          >
+                            Open
+                          </Link>
+                          {target.note && (
+                            <span className="ml-2 text-muted-foreground" data-testid="link-note">
+                              {target.note}
+                            </span>
+                          )}
+                        </>
                       ) : lookup === null && subject ? (
                         <span aria-hidden="true" className="text-muted-foreground">
                           …

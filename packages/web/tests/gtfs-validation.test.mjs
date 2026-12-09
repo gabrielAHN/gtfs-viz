@@ -739,6 +739,43 @@ test("resolveRowKeys reads the ids of a row-level notice's row from the validato
   assertCleanedUp(db)
 })
 
+test("resolveRowKeys reads the row of a notice whose filename column is empty from its code's file", async () => {
+  // bidirectional_exit_gate names no file (the extension stores filename NULL): its row is in pathways.txt.
+  const PATHWAYS_COLUMNS = columnRows("gtfs_v_pathways", [
+    "csv_row_number",
+    "pathway_id",
+    "from_stop_id",
+    "to_stop_id",
+  ])
+  const { db, asked } = rowKeyDb({
+    notices: [
+      rowNotice(
+        "bidirectional_exit_gate",
+        null,
+        6,
+        '{"csvRowNumber":6,"pathwayMode":7,"isBidirectional":1}',
+      ),
+    ],
+    columns: PATHWAYS_COLUMNS,
+    rows: () => [
+      { csv_row_number: 6n, pathway_id: "PW_GATE", from_stop_id: "E2", to_stop_id: "G1" },
+    ],
+  })
+  const outcome = await v.validateGTFSFeed(
+    db,
+    feed(),
+    opts({ includeNotices: true, resolveRowKeys: true }),
+  )
+  assert.equal(outcome.status, "complete")
+  assert.equal(asked.length, 2, asked.join("\n"))
+  assert.match(asked[1], /FROM gtfs_v_pathways WHERE csv_row_number IN \(6\)/)
+  const gate = outcome.notices.find((n) => n.code === "bidirectional_exit_gate")
+  assert.deepEqual(gate.rowKey, { pathway_id: "PW_GATE", from_stop_id: "E2", to_stop_id: "G1" })
+  // The notice itself is stored as the validator reported it.
+  assert.equal(gate.filename, null)
+  assertCleanedUp(db)
+})
+
 test("resolveRowKeys asks only when requested", async () => {
   const { db, asked } = rowKeyDb({
     notices: [rowNotice("invalid_url", "trips.txt", 2)],
