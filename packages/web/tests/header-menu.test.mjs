@@ -214,12 +214,14 @@ const feedConn = ({ native }) => {
       }
       const columns = /INFORMATION_SCHEMA\.COLUMNS[\s\S]*table_name = '(\w+)'/i.exec(sql)
       if (columns) return rowsOf((COLUMNS[columns[1]] ?? []).map((column_name) => ({ column_name })))
-      // A data query of the export: two rows, one with a comma and a quote to check the quoting.
+      // A data query of the export: two rows (one with a comma and a quote, to check the quoting).
       return rowsOf(
         Array.from({ length: 2 }, (_, i) => ({
-          a: `v${i}`,
-          b: i === 0 ? 'say "hi", ok' : 7,
-          c: null,
+          stop_id: `s${i}`,
+          stop_name: i === 0 ? 'say "hi", ok' : "plain",
+          stop_lat: null,
+          stop_lon: 7,
+          shape_id: `sh${i}`,
         })),
       )
     },
@@ -300,7 +302,7 @@ test("with a native (CLI dashboard) connection the zip is built from executeQuer
   // The same CSV quoting as the export's rowsToCsv: a header, quoted comma and quote, empty null.
   const stops = await text("stops.txt")
   assert.equal(stops.split("\n")[0], "stop_id,stop_name,stop_lat,stop_lon")
-  assert.equal(stops.split("\n")[1], 'v0,"say ""hi"", ok",,')
+  assert.equal(stops.split("\n")[1], 's0,"say ""hi"", ok",,7')
   assert.equal(stops.split("\n").length, 3)
   const shapes = await text("shapes.txt")
   assert.equal(shapes.split("\n")[0], "shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence")

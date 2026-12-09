@@ -1646,11 +1646,9 @@ try {
       }
       const nameOf = (el) =>
         el.getAttribute("aria-label") || el.textContent.trim().slice(0, 30) || el.tagName
-      const controls = [...header.querySelectorAll("a, button, h1")].filter(shown).map((el) => ({
-        el,
-        name: nameOf(el),
-        rect: el.getBoundingClientRect(),
-      }))
+      const controls = [...header.querySelectorAll('a, button, h1, [role="link"]')]
+        .filter(shown)
+        .map((el) => ({ el, name: nameOf(el), rect: el.getBoundingClientRect() }))
       const overlaps = []
       const outside = []
       for (const [i, a] of controls.entries()) {
@@ -1699,6 +1697,10 @@ try {
   const sweep = async (page, { widths, theme, state, prefix, shot }) => {
     const problems = []
     const reports = {}
+    // The same page in every state (a page of its own can be wider than a narrow screen).
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await nav(page, "/stations/map")
+    await page.getByRole("button", { name: /^Menu/ }).first().waitFor()
     for (const width of widths) {
       await page.setViewportSize({ width, height: 800 })
       await page.waitForTimeout(250)
@@ -1838,7 +1840,7 @@ try {
         !!nav && getComputedStyle(nav).display !== "none" && nav.getBoundingClientRect().width > 0
       const tabs = {}
       for (const label of ["Routes", "Trips", "Stations", "Stops", "Edits"]) {
-        const link = [...(nav?.querySelectorAll("a") ?? [])].find(
+        const link = [...(nav?.querySelectorAll('a, [role="link"]') ?? [])].find(
           (a) => a.textContent.replace(/[^\p{L}]/gu, "") === label,
         )
         if (!link) continue
@@ -1851,7 +1853,12 @@ try {
           labelWidth = range.getBoundingClientRect().width
         }
         const rect = link.getBoundingClientRect()
-        tabs[label] = { shown: rect.width > 0, labelWidth, linkWidth: rect.width }
+        tabs[label] = {
+          shown: rect.width > 0,
+          labelWidth,
+          linkWidth: rect.width,
+          disabled: link.getAttribute("aria-disabled") === "true",
+        }
       }
       return { navShown, tabs }
     })
@@ -1874,6 +1881,8 @@ try {
 
   const waitDownload = async (page, action) => {
     const download = page.waitForEvent("download", { timeout: 60_000 })
+    // (A rejection while the action is still running must not be an unhandled one.)
+    download.catch(() => {})
     await action()
     return download
   }
@@ -1951,36 +1960,43 @@ try {
     // Hover and focus show a tab's name in a tooltip at 900 px.
     await page.setViewportSize({ width: 900, height: 800 })
     await page.waitForTimeout(300)
-    const tooltip = (label) =>
-      page
-        .locator("[data-radix-popper-content-wrapper]")
-        .filter({ hasText: label })
-        .first()
-        .waitFor({ state: "visible", timeout: 4000 })
-        .then(
-          () => true,
-          () => false,
-        )
     s.entry.data.tooltips = {}
+    const tabs900 = (await tabReport(page)).tabs
     for (const label of ["Routes", "Trips", "Stations", "Stops"]) {
       const link = mainNav(page).getByRole("link", { name: label, exact: true })
+      // A tab the feed has nothing for keeps its "No ... in the file" tooltip.
+      const expected = tabs900[label].disabled ? /^No \w+ in the file$/ : new RegExp(`^${label}$`)
+      const tooltip = () =>
+        page
+          .locator("[data-radix-popper-content-wrapper]")
+          .filter({ hasText: expected })
+          .first()
+          .waitFor({ state: "visible", timeout: 4000 })
+          .then(
+            () => true,
+            () => false,
+          )
       await link.hover()
-      const byHover = await tooltip(label)
+      const byHover = await tooltip()
       await page.mouse.move(600, 500)
       await page
         .locator("[data-radix-popper-content-wrapper]")
         .waitFor({ state: "detached", timeout: 4000 })
         .catch(() => {})
       await link.focus()
-      const byFocus = await tooltip(label)
+      const byFocus = await tooltip()
       await link.blur()
       await page.waitForTimeout(300)
-      s.entry.data.tooltips[label] = { hover: byHover, focus: byFocus }
-      assert.ok(byHover, `hovering ${label} shows its name`)
-      assert.ok(byFocus, `focusing ${label} shows its name`)
+      s.entry.data.tooltips[label] = { hover: byHover, focus: byFocus, disabled: tabs900[label].disabled }
+      assert.ok(byHover, `hovering ${label} shows its tooltip`)
+      assert.ok(byFocus, `focusing ${label} shows its tooltip`)
     }
-    await mainNav(page).getByRole("link", { name: "Stops", exact: true }).hover()
-    await tooltip("Stops")
+    await mainNav(page).getByRole("link", { name: "Routes", exact: true }).hover()
+    await page
+      .locator("[data-radix-popper-content-wrapper]")
+      .filter({ hasText: /^Routes$/ })
+      .first()
+      .waitFor({ state: "visible", timeout: 4000 })
     await s.shot(page, "15-tabs-icons-900", { x: 0, y: 0, width: 900, height: 120 })
     await page.mouse.move(600, 500)
     await page.setViewportSize({ width: 1280, height: 900 })
@@ -2099,7 +2115,7 @@ try {
     await page.getByRole("button", { name: "Menu, edited", exact: true }).waitFor({ timeout: 2000 })
     s.entry.data.editsAfterMs = Date.now() - saved
     const order = await page.evaluate(() => {
-      const links = [...document.querySelectorAll('nav[aria-label="Main"] > * a, nav[aria-label="Main"] a')]
+      const links = [...document.querySelectorAll('nav[aria-label="Main"] a, nav[aria-label="Main"] [role="link"]')]
         .filter((a) => a.getBoundingClientRect().width > 0 && getComputedStyle(a).visibility !== "hidden")
         .map((a) => ({
           text: a.textContent.replace(/[^\p{L}]/gu, ""),
