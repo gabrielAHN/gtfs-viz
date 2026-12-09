@@ -3502,7 +3502,8 @@ try {
         {
           label: "no-stop-times-calendar",
           leftOut: ["stop_times.txt", "calendar.txt", "calendar_dates.txt"],
-          limit: full - weight("stop_times.txt") - weight("calendar.txt") - weight("calendar_dates.txt"),
+          limit:
+            full - weight("stop_times.txt") - weight("calendar.txt") - weight("calendar_dates.txt"),
           noLinkPath: [],
           emptyViews: ["StopTimesView", "CalendarView", "CalendarDatesView"],
         },
@@ -3520,7 +3521,11 @@ try {
           if (on !== wanted.includes(name)) await tick(page, name)
         }
         s.entry.data[`${label}-ticked`] = await ticked(page)
-        assert.deepEqual([...(await ticked(page))].sort(), [...wanted].sort(), `${label}: the selection`)
+        assert.deepEqual(
+          [...(await ticked(page))].sort(),
+          [...wanted].sort(),
+          `${label}: the selection`,
+        )
         await s.shot(page, `30-${label}-prompt`)
         await page.getByRole("button", { name: "Import", exact: true }).click()
         await waitForAppOrFailure(page)
@@ -3541,7 +3546,8 @@ try {
           return out
         }, plan.emptyViews)
         s.entry.data[`${label}-counts`] = counts
-        for (const view of plan.emptyViews) assert.equal(counts[view], 0, `${label}: ${view} is empty, not missing`)
+        for (const view of plan.emptyViews)
+          assert.equal(counts[view], 0, `${label}: ${view} is empty, not missing`)
 
         // The report says what was not validated.
         await validationPage(page)
@@ -3574,10 +3580,11 @@ try {
         }
         // A pathway link needs PathwaysView; the trip, shape and service links need TripsView, which is imported here.
         if (label === "no-pathways") {
-          assert.ok(!all.some(([name]) => /^Open pathway /.test(name)), "no pathway link")
+          assert.ok(!all.some(([name]) => name.startsWith("Open pathway ")), "no pathway link")
         }
         // The kinds whose tables are imported still link: a stop and a route notice at least.
-        const withLink = (re) => Object.entries(links).find(([, list]) => list.some(([name]) => re.test(name)))
+        const withLink = (re) =>
+          Object.entries(links).find(([, list]) => list.some(([name]) => re.test(name)))
         const stopCode = withLink(/^Open stop S1$/)
         const routeCode = withLink(/^Open route R1$/)
         assert.ok(stopCode, `${label}: the standalone stop S1 keeps its link`)
@@ -3598,7 +3605,11 @@ try {
         if (label === "no-pathways") {
           // The calendar and trips are imported: the service and the shape's trip land selected.
           {
-            const { url } = await clickOpen(page, "service_has_no_active_day_of_the_week", "Open service SV_NODAY")
+            const { url } = await clickOpen(
+              page,
+              "service_has_no_active_day_of_the_week",
+              "Open service SV_NODAY",
+            )
             await landed(page, /SERVICE SV_NODAY/)
             assert.equal(url.pathname, "/routes/service")
             assert.equal(url.searchParams.get("selectedServiceId"), "SV_NODAY")
@@ -3632,7 +3643,7 @@ try {
             await s.shot(page, `30-${label}-node-G2`)
           }
           assert.ok(
-            !all.some(([name]) => /^Open service /.test(name)),
+            !all.some(([name]) => name.startsWith("Open service ")),
             "no service link without a calendar",
           )
         }
