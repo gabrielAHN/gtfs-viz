@@ -267,6 +267,10 @@ export const parts: Part[] = [
             title: "Pages",
             blocks: [
               {
+                type: "text",
+                text: "The header's tabs open the pages. From 768 to 1023 px wide the tabs show only their icons, each named in a tooltip; below 768 px the ☰ button opens a side sheet with the same pages and the **Menu** items.",
+              },
+              {
                 type: "table",
                 head: ["Page", "Views", "What you can do"],
                 rows: [
@@ -291,9 +295,9 @@ export const parts: Part[] = [
                     "Standalone stops with the routes that serve them; edit stops",
                   ],
                   [
-                    "Export",
+                    "Edits",
                     "By category",
-                    "**Edits & Export**: review every pending change and download the edited GTFS files",
+                    "**Edits & Export**: review every pending change and download the edited GTFS files. The tab shows once the feed has edits",
                   ],
                   [
                     "Validation",
@@ -313,8 +317,10 @@ export const parts: Part[] = [
                 items: [
                   "Edits are validated as you type and marked as new, edited or deleted.",
                   "Saving an edit rechecks the parts of the feed it can change against the GTFS rules and updates the validation report.",
+                  "Once the feed has edits, an **Edits** tab appears next to **Stops** and the **Menu** button shows **Edited**. The tab opens **Edits & Export**, and its download button saves the whole edited feed as one zip, `gtfs-edited.zip`.",
+                  "**Menu** → **Export** saves the loaded feed as one zip, `gtfs.zip`, when it has no edits, and opens **Edits & Export** when it has. Both zips are rebuilt from the app's tables and hold the files it imports: `stops.txt`, `routes.txt`, `trips.txt` and `stop_times.txt`, plus `pathways.txt`, `calendar.txt`, `calendar_dates.txt` and `shapes.txt` when they have rows. The feed's other files, such as `agency.txt`, are not in them.",
                   "**Edits & Export** groups changes by file, compares original and edited trips, and shows reroutes on a map.",
-                  "**Export** writes the merged GTFS files; untouched files are kept as they were.",
+                  "On **Edits & Export**, **Export Edit Files** writes the merged GTFS files; untouched files are kept as they were.",
                 ],
               },
             ],

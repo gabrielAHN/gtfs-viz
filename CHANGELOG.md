@@ -15,18 +15,21 @@ Notable changes to GTFS Viz: the web app, the docs site, `@gtfs-viz/duckdb-clien
 - When a zip fails to import (the import or table creation fails, the browser runs out of memory, it has no `stops.txt`, or it has no stations, stops or routes), the report of the validation that ran before the import opens by itself with the reason; **View validation report** opens it again.
 - If the browser tab stops while validating (it ran out of memory), the page that opens next shows that in the validation report, with the `gtfs-tools validate` command.
 - Feeds whose `stop_times.txt` is over 500 MB, such as the Paris example's, are imported without validation; the report says so and names `gtfs-tools validate` instead, as it does when the browser runs out of memory. Validation needs GTFS DuckDB 1.1.0 or later. The gtfs-tools dashboard does not validate.
-- The docs' Web app page explains validation: the Validation page, each selection's result and the recheck on save.
+- Once the feed has edits, an **Edits** tab appears next to **Stops**. It opens Edits & Export, and its download button saves the whole edited feed as one zip, `gtfs-edited.zip`.
+- **Menu** → **Export** saves the loaded feed as one zip, `gtfs.zip`, when it has no edits, and opens Edits & Export when it has. Both zips are rebuilt from the app's tables and hold the files it imports: `stops.txt`, `routes.txt`, `trips.txt` and `stop_times.txt`, plus `pathways.txt`, `calendar.txt`, `calendar_dates.txt` and `shapes.txt` when they have rows. The feed's other files, such as `agency.txt`, are not in them.
+- The docs' Web app page explains validation (the Validation page, each selection's result and the recheck on save), the **Edits** tab and the two zips.
 - The docs cover GTFS DuckDB's validation functions (`gtfs_validate`, `gtfs_validate_sql` and `gtfs_validation_rules`, a new Validation group) and gtfs-tools' `validate` command, and list GTFS DuckDB 1.1.0 and gtfs-tools 1.6.0 as in review.
 
 ### Changed
 
-- The header is one slim row: the Routes, Trips, Stations and Stops tabs, the GitHub and Docs links, the theme switcher and a **Menu** with Import, Export and Validation. The Validation item and the Menu button show the validation badge. On phones the side sheet lists the same items.
+- The header is one slim row: the Routes, Trips, Stations and Stops tabs, the GitHub and Docs links, the theme switcher and a **Menu** with Import, Export and Validation. Only the Validation item shows the validation count; the Menu button shows **Edited** when the feed has edits. From 768 to 1023 px wide the tabs show only their icons, each named in a tooltip, and below 768 px the side sheet lists the same items.
 
 ### Fixed
 
 - The MBTA, Chicago CTA and Budapest example datasets import instead of running out of memory. The importer hands each file to DuckDB as a Blob that DuckDB reads in slices, rather than copying the whole file into DuckDB-WASM's memory first, and the app's DuckDB memory limit is 3000 MB instead of 1600 MB.
 - The route service view selects the service named in its link.
 - Exporting after editing a trip or a calendar no longer fails.
+- An export no longer fails when the app runs another query while it writes a file: each file is now written in one step that other queries wait for.
 - Edited trips keep their short name, block and accessibility columns. Edited stops keep `location_type`, `wheelchair_boarding` and their other columns in the export.
 - Route colours are saved the GTFS way: six hex digits, without `#`.
 - Deleting a trip, service, route, stop or station takes the rows that name it with it: a trip's stop times, a route's or service's trips with their stop times, a service's calendar and calendar dates, a stop's pathways, and a station's platforms and entrances with their pathways. Stop times that name a deleted stop or platform stay, as before, and validation reports them as `foreign_key_violation` errors.
