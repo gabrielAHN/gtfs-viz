@@ -48,7 +48,8 @@ export const ROW_POSITION_COLUMNS: Readonly<Record<string, readonly string[]>> =
 // How a code's subjects are found:
 //   fields  notice fields naming the subjects, in order (the first one found is the primary);
 //   row     the notice's row (filename + csvRowNumber, resolved into rowKey) is the subject;
-//   key     duplicate_key: fieldValue1 when fieldName1 is the file's id column, else the row;
+//   key     duplicate_key: fieldValue1 when fieldName1 is the file's id column, the id in it when
+//           fieldName1 is the file's composite key (COMPOSITE_KEYS), else the row;
 //   entity  entityId names an entity of the notice's file, else the row;
 //   list    routeIds: route ids joined with ", ";
 //   none    about a file or the whole feed.
@@ -253,6 +254,23 @@ const pushUnique = (refs: EntityRef[], kind: EntityKind, id: string | null) => {
   if (!refs.some((ref) => ref.kind === kind && ref.id === id)) refs.push({ kind, id })
 }
 
+// The composite keys duplicate_key names in fieldName1 (the extension's CompositeKey: the key's
+// names joined with ","; fieldValue1 joins its values the same way, as "T1,3"). duplicate_key has
+// no csvRowNumber, so the client reads no row key for it.
+const COMPOSITE_KEYS: Readonly<Record<string, string>> = {
+  "stop_times.txt": "trip_id,stop_sequence",
+  "shapes.txt": "shape_id,shape_pt_sequence",
+  "calendar_dates.txt": "service_id,date",
+}
+
+// The id in a composite key's fieldValue1: the text before the last "," (the key's second value,
+// a sequence number or a date, holds none; the id may).
+const compositeKeyId = (value: unknown): string | null => {
+  if (typeof value !== "string") return null
+  const cut = value.lastIndexOf(",")
+  return cut < 0 ? null : idText(value.slice(0, cut))
+}
+
 // The notice's row entity from rowKey (the file's id column), if the client resolved the row.
 const rowSubject = (row: NoticeRow, refs: EntityRef[]) => {
   const file = row.filename ? FILE_ENTITIES[row.filename] : undefined
@@ -277,9 +295,12 @@ export const noticeSubjects = (row: NoticeRow): EntityRef[] => {
   } else if ("row" in rule) {
     rowSubject(row, refs)
   } else if ("key" in rule) {
-    const file = typeof fields.filename === "string" ? FILE_ENTITIES[fields.filename] : undefined
+    const filename = typeof fields.filename === "string" ? fields.filename : ""
+    const file = FILE_ENTITIES[filename]
     if (file && fields.fieldName1 === file.column) {
       pushUnique(refs, file.kind, idText(fields.fieldValue1))
+    } else if (file && fields.fieldName1 === COMPOSITE_KEYS[filename]) {
+      pushUnique(refs, file.kind, compositeKeyId(fields.fieldValue1))
     } else {
       rowSubject(row, refs)
     }

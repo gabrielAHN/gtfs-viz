@@ -208,6 +208,44 @@ test("duplicate_key, entityId and id lists", () => {
   )
 })
 
+test("duplicate_key of a composite key names the key's trip, shape or service", () => {
+  // The extension joins a composite key's names and values with "," (CompositeKey), as in its
+  // generated-duplicate-key fixture, and gives duplicate_key no csvRowNumber, so no row key is read.
+  const dup = (filename, fieldName1, fieldValue1) =>
+    row("duplicate_key", {
+      fieldName1,
+      fieldValue1,
+      filename,
+      newCsvRowNumber: 4,
+      oldCsvRowNumber: 2,
+    })
+  assert.deepEqual(e.noticeSubjects(dup("stop_times.txt", "trip_id,stop_sequence", "T1,1")), [
+    { kind: "trip", id: "T1" },
+  ])
+  assert.deepEqual(e.noticeSubjects(dup("shapes.txt", "shape_id,shape_pt_sequence", "SH1,1")), [
+    { kind: "shape", id: "SH1" },
+  ])
+  assert.deepEqual(e.noticeSubjects(dup("calendar_dates.txt", "service_id,date", "SV,20260105")), [
+    { kind: "service", id: "SV" },
+  ])
+  // An id may hold a comma; the key's second value (a sequence number or a date) never does.
+  assert.deepEqual(e.noticeSubjects(dup("stop_times.txt", "trip_id,stop_sequence", "T,1,7")), [
+    { kind: "trip", id: "T,1" },
+  ])
+  // Other key names, or a value without the second part: no subject.
+  assert.deepEqual(e.noticeSubjects(dup("stop_times.txt", "stop_sequence", 7)), [])
+  assert.deepEqual(e.noticeSubjects(dup("stop_times.txt", "stop_id,stop_sequence", "A,1")), [])
+  assert.deepEqual(e.noticeSubjects(dup("shapes.txt", "trip_id,stop_sequence", "T1,1")), [])
+  assert.deepEqual(e.noticeSubjects(dup("stop_times.txt", "trip_id,stop_sequence", "T1")), [])
+  assert.deepEqual(e.noticeSubjects(dup("stop_times.txt", "trip_id,stop_sequence", ",1")), [])
+  // Its fields name its subject, so its row's place among the trip's rows is not part of it.
+  const keyed = {
+    ...dup("stop_times.txt", "trip_id,stop_sequence", "T1,1"),
+    rowKey: { trip_id: "T1", stop_id: "A", stop_sequence: "1" },
+  }
+  assert.equal(e.rowPosition(keyed), "")
+})
+
 test("file-level notices, unknown codes and malformed JSON", () => {
   assert.deepEqual(
     e.noticeSubjects(row("unknown_column", { filename: "stops.txt", fieldName: "x" })),
