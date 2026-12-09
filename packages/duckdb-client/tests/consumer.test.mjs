@@ -4,9 +4,29 @@ import { importGtfs } from '../dist/index.js';
 
 const allFiles = { stopsPath: 'stops.txt', pathwaysPath: 'pathways.txt', routesPath: 'routes.txt', tripsPath: 'trips.txt', stopTimesPath: 'stop_times.txt', shapesPath: 'shapes.txt', calendarPath: 'calendar.txt', calendarDatesPath: 'calendar_dates.txt' };
 
-test('partial downloaded imports reject unsupported index skipping before any query', async () => {
+const importQueries = (directory) => ['INSTALL gtfs FROM \'https://example.test/ext\'', 'LOAD gtfs', `PRAGMA gtfs_import('${directory}')`];
+
+// PRAGMA gtfs_import runs the empty-table section of every file that is absent from the directory and
+// throws only without stops.txt (gtfs-duckdb ImportDataset), so a feed with files left out is imported.
+test('a downloaded import with only stops.txt issues the import', async () => {
   const queries = [];
-  await assert.rejects(importGtfs(async sql => queries.push(sql), { stopsPath: 'stops.txt', extensionRepository: 'https://example.test/ext' }), /does not support skipping indexes/);
+  await importGtfs(async sql => queries.push(sql), { stopsPath: 'stops.txt', extensionRepository: 'https://example.test/ext' });
+  assert.deepEqual(queries, importQueries(''));
+});
+
+for (const absent of ['pathwaysPath', 'routesPath', 'tripsPath', 'stopTimesPath', 'shapesPath', 'calendarPath', 'calendarDatesPath']) {
+  test(`a downloaded import without ${absent} issues the import`, async () => {
+    const queries = [];
+    const { [absent]: _left, ...files } = allFiles;
+    await importGtfs(async sql => queries.push(sql), { ...files, extensionRepository: 'https://example.test/ext' });
+    assert.deepEqual(queries, importQueries(''));
+  });
+}
+
+test('an import without stops.txt is rejected before any query', async () => {
+  const queries = [];
+  const { stopsPath: _stops, ...files } = allFiles;
+  await assert.rejects(importGtfs(async sql => queries.push(sql), { ...files, extensionRepository: 'https://example.test/ext' }), /stops\.txt is required/);
   assert.deepEqual(queries, []);
 });
 
