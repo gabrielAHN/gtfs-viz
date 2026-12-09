@@ -164,3 +164,61 @@ test("a limited import: unticking routes.txt also leaves out what depends on it"
   )
   assert.deepEqual(seen.leftOut, ["routes.txt", "trips.txt", "stop_times.txt", "calendar.txt"])
 })
+
+// Finding 2: the reduced-import prompt after an import ran out of memory has the user's answer
+// already: the validation of the chosen files runs again (the stored report must match what is
+// imported), with no second prompt, also for a feed whose estimate fitted.
+const runPreselected = async (sizes, answer) => {
+  const zipCheck = zipCheckOf(sizes)
+  const seen = { prompted: false, leftOut: undefined }
+  const stored = []
+  const result = await m.runBrowserImport({
+    file: { name: "feed.zip", size: 1000 },
+    zipCheck,
+    createPlan: m.createGTFSWebImportPlan,
+    preselected: answer,
+    choose: async () => {
+      seen.prompted = true
+      return null
+    },
+    validate: async ({ leftOut }) => {
+      seen.leftOut = [...leftOut]
+      return {
+        label: "feed.zip",
+        date: "2026-12-09",
+        status: "complete",
+        mode: "x",
+        summary: [],
+        counts: { errors: 0, warnings: 0, infos: 0 },
+        notices: [],
+      }
+    },
+    store: (value) => stored.push(value),
+    now: () => "2026-12-09",
+  })
+  return { result, seen, stored }
+}
+
+test("a preselected answer (the prompt after an out-of-memory import) validates the chosen files, with no prompt", async () => {
+  const sizes = {
+    "stops.txt": SMALL,
+    "routes.txt": SMALL,
+    "trips.txt": SMALL,
+    "stop_times.txt": SMALL,
+    "calendar.txt": SMALL,
+  }
+  assert.equal(m.createGTFSWebImportPlan(zipCheckOf(sizes), 1000).shouldLimit, false)
+  const answer = m.normalizeGTFSImportSelection({ "stop_times.txt": false })
+  const { result, seen, stored } = await runPreselected(sizes, answer)
+  assert.equal(seen.prompted, false)
+  assert.deepEqual(seen.leftOut, ["stop_times.txt"])
+  assert.deepEqual(result.leftOut, ["stop_times.txt"])
+  assert.deepEqual(stored[0].leftOut, ["stop_times.txt"])
+  assert.equal(result.selection["stop_times.txt"], false)
+  assert.equal(result.limited, true)
+})
+
+test("without a preselected answer a fitting import is not limited", async () => {
+  const { result } = await run({ "stops.txt": SMALL, "routes.txt": SMALL })
+  assert.equal(result.limited, false)
+})
