@@ -30,16 +30,22 @@ const hasNoRows = async (conn: any, query: string): Promise<boolean> => {
 }
 
 // The files of the feed, each table's rows as CSV with a header.
-export const feedFiles = async (conn: any): Promise<FeedZipFile[]> => {
+//
+// `leftOut`: the files the user left out of a limited import. Their tables exist but are empty
+// (gtfs_import creates them), and they were never in the feed: no file is written for them.
+export const feedFiles = async (
+  conn: any,
+  leftOut: readonly string[] = [],
+): Promise<FeedZipFile[]> => {
   const files: FeedZipFile[] = []
-  const sources = await exportSources(conn)
+  const sources = await exportSources(conn, leftOut)
   for (const file of EXPORT_FILES) {
     const source = sources[file.table]
     if (!source) continue
     if (OPTIONAL_FILES.has(source.file) && (await hasNoRows(conn, source.query))) continue
     files.push({ name: source.file, content: await csvOf(conn, source.columns, source.query) })
   }
-  if (await checkTablesExist(conn, ["shapes"])) {
+  if (!leftOut.includes("shapes.txt") && (await checkTablesExist(conn, ["shapes"]))) {
     const present = await generateDynamicSelectQuery(conn, "shapes")
     const columns = SHAPE_COLUMNS.filter((column) => present.includes(column))
     const query = `SELECT ${columns.join(", ")} FROM shapes`
@@ -54,17 +60,24 @@ export const feedFiles = async (conn: any): Promise<FeedZipFile[]> => {
   return files
 }
 
-export const buildFeedZip = async (conn: any): Promise<Uint8Array> => {
+export const buildFeedZip = async (
+  conn: any,
+  leftOut: readonly string[] = [],
+): Promise<Uint8Array> => {
   const zip = new JSZip()
-  for (const { name, content } of await feedFiles(conn)) zip.file(name, content)
+  for (const { name, content } of await feedFiles(conn, leftOut)) zip.file(name, content)
   return zip.generateAsync({ type: "uint8array", compression: "DEFLATE" })
 }
 
 export const feedZipName = (edited: boolean): string => (edited ? "gtfs-edited.zip" : "gtfs.zip")
 
 // Builds the zip and has the browser save it as gtfs.zip (gtfs-edited.zip with edits).
-export const downloadFeedZip = async (conn: any, edited: boolean): Promise<void> => {
-  const bytes = await buildFeedZip(conn)
+export const downloadFeedZip = async (
+  conn: any,
+  edited: boolean,
+  leftOut: readonly string[] = [],
+): Promise<void> => {
+  const bytes = await buildFeedZip(conn, leftOut)
   const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/zip" }))
   const link = document.createElement("a")
   link.href = url

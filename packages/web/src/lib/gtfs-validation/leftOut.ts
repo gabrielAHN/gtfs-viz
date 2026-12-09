@@ -34,6 +34,12 @@ export const leftOutNote = (leftOut: readonly string[] | undefined): string | nu
     ? `Not validated (left out of the import): ${sortLeftOut(leftOut).join(", ")}`
     : null
 
+// The Export page's note: the zip does not hold the files that were left out of the import.
+export const exportLeftOutNote = (leftOut: readonly string[] | undefined): string | null =>
+  leftOut && leftOut.length > 0
+    ? `Left out of the import, not in this zip: ${sortLeftOut(leftOut).join(", ")}`
+    : null
+
 const fields = (notice: NoticeRow): Record<string, unknown> => {
   try {
     const value: unknown = JSON.parse(notice.notice)

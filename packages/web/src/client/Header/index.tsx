@@ -300,7 +300,7 @@ function Header() {
     try {
       // Let the overlay paint before the queries start.
       await new Promise((resolve) => setTimeout(resolve, 0))
-      await downloadFeedZip(duckDB.conn, hasEdits)
+      await downloadFeedZip(duckDB.conn, hasEdits, validation?.leftOut)
     } catch (error) {
       logger.error("Error exporting the feed:", error)
       setExportError(error instanceof Error ? error.message : String(error))
@@ -310,7 +310,7 @@ function Header() {
       duckDB.setLoadingMessage("")
       duckDB.setLoadingSubMessage("")
     }
-  }, [duckDB, hasEdits])
+  }, [duckDB, hasEdits, validation?.leftOut])
 
   const handleNavigate = () => {
     setMobileMenuOpen(false)

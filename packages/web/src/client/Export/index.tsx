@@ -5,6 +5,8 @@ import { useDuckDB } from "@/context/duckdb.client"
 import { BiDownload } from "react-icons/bi"
 import { Button } from "@/components/ui/button"
 
+import { useValidationStatus } from "@/lib/gtfs-validation/status"
+import { exportLeftOutNote } from "@/lib/gtfs-validation/leftOut"
 import { exportingData } from "@/lib/duckdb/DataExporting/exportingData"
 
 import StopsTable from "./components/StopsTable"
@@ -34,6 +36,7 @@ function Export({
   const [FileTypes, setFileTypes] = useState({})
   const duckDB = useDuckDB()
   const { conn } = duckDB || {}
+  const leftOutNote = exportLeftOutNote(useValidationStatus()?.leftOut)
   const { data: editsOverview, isLoading: editsOverviewLoading } = useEditsOverview()
 
   const { isLoading: exportLoading, refetch } = useQuery({
@@ -98,6 +101,12 @@ function Export({
       <p className="text-inherit mb-4">
         Review pending edits by category or by file, then export the merged GTFS.
       </p>
+
+      {leftOutNote && (
+        <p role="note" className="mb-4 text-sm text-muted-foreground" data-testid="export-left-out">
+          {leftOutNote}
+        </p>
+      )}
 
       {editsOverviewLoading || hasPendingEdits ? <ChangeSummary /> : null}
 
