@@ -117,12 +117,19 @@ test("without pathways in the import, a location notice keeps the parts map", ()
   })
 })
 
-test("a pathway with a station for an end has no link: no pathways view draws it", () => {
+test("a pathway the flow cannot draw opens the station's pathways view and says why", () => {
   const withStation = lookup({
-    stops: { LAKE: stop(1), NODE: stop(3, "LAKE") },
-    pathways: { PW_ST: { fromStopId: "NODE", toStopId: "LAKE" }, PW_OK: { fromStopId: "NODE", toStopId: "NODE" } },
+    stops: { LAKE: stop(1), NODE: stop(3, "LAKE"), AWAY: stop(0) },
+    pathways: {
+      PW_ST: { fromStopId: "NODE", toStopId: "LAKE" },
+      PW_OK: { fromStopId: "NODE", toStopId: "NODE" },
+    },
   })
-  assert.equal(l.noticeLinkTarget(ref("pathway", "PW_ST"), withStation, "pathway_to_wrong_location_type"), null)
+  assert.deepEqual(l.noticeLinkTarget(ref("pathway", "PW_ST"), withStation, "pathway_to_wrong_location_type"), {
+    to: "/stations/pathways/flow/column",
+    search: { selectedStationId: "LAKE" },
+    note: "Pathway not shown: one end is a station, which the pathways view does not draw",
+  })
   assert.deepEqual(l.noticeLinkTarget(ref("pathway", "PW_OK"), withStation), {
     to: "/stations/pathways/flow/column",
     search: { selectedStationId: "LAKE", selectedPathwayId: "PW_OK" },

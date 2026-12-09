@@ -12,6 +12,9 @@ export type LinkTarget = {
   to: string
   params?: Record<string, string>
   search?: Record<string, string>
+  // Set when the target is the closest place, not the subject itself: why the subject is not
+  // selected there (the Validation row says it beside the link).
+  note?: string
 }
 
 // What the dataset says about a stop, from stops.txt as edited.
@@ -177,12 +180,18 @@ export const noticeLinkTarget = (
         (pathway.fromStopId && stationOfStop(pathway.fromStopId, lookup)) ||
         (pathway.toStopId && stationOfStop(pathway.toStopId, lookup)) ||
         null
-      // A pathway with a station for an end is not drawn by any pathways view (the flow lists no
-      // stations), so it has nothing to select: its notice's station subject keeps its link.
-      const endIsStation = [pathway.fromStopId, pathway.toStopId].some(
+      // The flow lists no stations, so a pathway with a station for an end has no edge there and
+      // nothing could be selected: the notice opens the station's pathways view and says so.
+      const stationEnd = [pathway.fromStopId, pathway.toStopId].some(
         (end) => end && lookup.stops.get(end)?.locationType === STATION,
       )
-      if (endIsStation) return null
+      if (station && stationEnd) {
+        return {
+          to: "/stations/pathways/flow/column",
+          search: { selectedStationId: station },
+          note: "Pathway not shown: one end is a station, which the pathways view does not draw",
+        }
+      }
       return station
         ? {
             // /stations/pathways alone is an empty layout; only the flow editor selects a pathway from

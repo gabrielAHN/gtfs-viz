@@ -122,6 +122,7 @@ function NoticeTable({ id, code, visible, total, onShowMore, lookup }: NoticeTab
                   {showLinks && (
                     <td className="whitespace-nowrap px-2 py-1.5">
                       {target && subject ? (
+                        <>
                         <Link
                           to={target.to as string}
                           params={target.params as never}
@@ -131,6 +132,12 @@ function NoticeTable({ id, code, visible, total, onShowMore, lookup }: NoticeTab
                         >
                           Open
                         </Link>
+                        {target.note && (
+                          <span className="ml-2 text-muted-foreground" data-testid="link-note">
+                            {target.note}
+                          </span>
+                        )}
+                        </>
                       ) : lookup === null && subject ? (
                         <span aria-hidden="true" className="text-muted-foreground">
                           …
