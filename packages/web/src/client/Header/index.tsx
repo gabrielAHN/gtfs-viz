@@ -726,7 +726,7 @@ function Header() {
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
-            <div className={cn("hidden md:flex", COMPACT_ICONS)}>
+            <div className={cn(COMPACT_ICONS, "hidden md:flex")}>
               <GithubButton />
               <DocsButton />
             </div>
