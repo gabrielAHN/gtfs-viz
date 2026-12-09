@@ -168,7 +168,9 @@ test("readHasEdits: an existing table whose read throws rejects (it is not 'no e
   await assert.rejects(readHasEdits(editConn({ catalogFails: true })), /the database is busy/)
 })
 
-test("useHasEdits keeps showing edits when a later read fails (React Query keeps the last data)", async () => {
+test("query-core keeps the last data when a refetch fails, and useHasEdits is that query", async () => {
+  // (This builds its own observer, with retry: false so it need not wait; the app keeps React
+  // Query's default of 3 retries. It does not render the hook.)
   const { EDIT_TABLES, readHasEdits } = await load(EDIT_STATE)
   const { QueryClient, QueryObserver } = await import("@tanstack/query-core")
   // The hook's query function is `() => readHasEdits(conn)`, read as the hook returns it:
@@ -523,7 +525,7 @@ test("a failed COPY drops its file (the COPY is inside the try) and rejects", as
   assert.equal(conn.dropped.length, 1, "the file of the failed COPY is dropped")
   const ok = feedConn({ native: false })
   const bytes = await copyCsv(ok, "SELECT 1")
-  assert.match(new TextDecoder().decode(bytes), /^header-of:gtfs-recheck-/)
+  assert.match(new TextDecoder().decode(bytes), /^header-of:gtfs-copy-/)
   assert.equal(ok.dropped.length, 1)
 })
 

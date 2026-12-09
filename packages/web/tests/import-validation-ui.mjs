@@ -573,6 +573,16 @@ const bartSession = async () => {
   return shared
 }
 
+// Whether the session has edits right now, read from the app's own database through its own
+// reader (the one the header uses), not from what the scenarios ran before.
+const sessionHasEdits = (page) =>
+  page.evaluate(async () => {
+    const { default: DuckDB } = await import("/context/duckdbConfig.tsx")
+    const { readHasEdits } = await import("/lib/duckdb/DataEditing/editsState.ts")
+    const { conn } = await DuckDB()
+    return readHasEdits(conn)
+  })
+
 // A failed import: the importer's error, the report opening by itself with the import alert, Close,
 // then View validation report.
 const failedImport = async ({ entry, shot }, prefix, zip, { errorTitle, code, count }) => {
@@ -1466,20 +1476,40 @@ try {
       const sheet = page.getByRole("dialog")
       await sheet.waitFor()
       await page.waitForTimeout(500)
-      s.entry.data.sheet = await sheet
-        .getByRole("link")
-        .evaluateAll((els) =>
-          els.map((el) => el.getAttribute("aria-label") ?? el.textContent.trim()),
-        )
+      // The sheet's Export is a download button with no edits and the /export link with edits:
+      // decided from the session's real edit state, not from which scenarios ran before.
+      const edited = await sessionHasEdits(page)
+      s.entry.data.edited = edited
+      s.entry.data.sheet = await sheet.locator("a, button").evaluateAll((els) =>
+        els.map((el) => ({
+          tag: el.tagName.toLowerCase(),
+          name: el.getAttribute("aria-label") ?? el.textContent.trim(),
+          href: el.getAttribute("href"),
+        })),
+      )
       s.entry.data.import = await sheet.getByRole("button", { name: "Import" }).count()
-      for (const name of ["Routes", "Trips", "Stations", "Export"]) {
+      for (const name of ["Routes", "Trips", "Stations"]) {
         assert.ok(
-          s.entry.data.sheet.some((text) => text.includes(name)),
+          s.entry.data.sheet.some((item) => item.tag === "a" && item.name.includes(name)),
           `${name} in the sheet`,
         )
       }
+      const exportItems = s.entry.data.sheet.filter(
+        (item) => item.name.replace(/\W+/gu, "") === "Export",
+      )
+      assert.equal(
+        exportItems.length,
+        1,
+        `one Export item in the sheet: ${JSON.stringify(exportItems)}`,
+      )
+      if (edited) {
+        assert.equal(exportItems[0].tag, "a", "with edits Export is a link")
+        assert.equal(exportItems[0].href, "/export")
+      } else {
+        assert.equal(exportItems[0].tag, "button", "with no edits Export is a download button")
+      }
       assert.ok(
-        s.entry.data.sheet.includes(BART_WARNINGS_LABEL),
+        s.entry.data.sheet.some((item) => item.name === BART_WARNINGS_LABEL),
         "the Validation item in the sheet",
       )
       assert.equal(s.entry.data.import, 1, "Import in the sheet")
@@ -1505,7 +1535,7 @@ try {
       s.entry.data.dark = await desktopHeaders(page, s.shot, "12", "dark", {
         label: BART_WARNINGS_LABEL,
         badge: "146",
-        edited: shared.edited === true,
+        edited: await sessionHasEdits(page),
       })
       await context.close()
     },
@@ -2183,6 +2213,28 @@ try {
       await banner.waitFor({ state: "detached", timeout: 180_000 })
       await page.getByRole("list", { name: "Notices by severity" }).waitFor()
       assert.deepEqual(await severityCounts(page), { Errors: "0", Warnings: "146", Infos: "45" })
+
+      // The mobile sheet with no edits: Export downloads gtfs.zip and the page stays where it was
+      // (the user's "Menu > Export downloads the existing dataset").
+      assert.equal(await sessionHasEdits(page), false, "this session has no edits")
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.waitForTimeout(400)
+      const pathBefore = new URL(page.url()).pathname
+      await menuButton(page).click()
+      const sheet = page.getByRole("dialog")
+      await sheet.waitFor()
+      await page.waitForTimeout(500)
+      const mobileExport = sheet.getByRole("button", { name: "Export", exact: true })
+      assert.equal(await mobileExport.count(), 1, "Export is a button in the no-edits sheet")
+      assert.equal(await sheet.getByRole("link", { name: /Export/ }).count(), 0, "not a link")
+      const mobileDownload = await waitDownload(page, () => mobileExport.click())
+      s.entry.data.mobileDownload = mobileDownload.suggestedFilename()
+      assert.equal(s.entry.data.mobileDownload, "gtfs.zip")
+      await sheet.waitFor({ state: "detached", timeout: 10_000 })
+      await page.waitForTimeout(500)
+      assert.equal(new URL(page.url()).pathname, pathBefore, "the page stays where it was")
+      assert.equal(await page.getByText("Exporting data...").count(), 0, "the overlay is cleared")
+      await page.setViewportSize({ width: 1280, height: 900 })
     },
   )
 
