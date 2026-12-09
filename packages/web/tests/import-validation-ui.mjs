@@ -2031,7 +2031,7 @@ try {
       // at its centre).
       s.entry.data.tooltipOnTop = await page.evaluate(() => {
         const tip = [...document.querySelectorAll("[data-radix-popper-content-wrapper]")].find(
-          (el) => /^Routes/.test(el.textContent),
+          (el) => el.textContent.startsWith("Routes"),
         )
         const box = tip.getBoundingClientRect()
         const at = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
