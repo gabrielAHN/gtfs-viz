@@ -3596,26 +3596,45 @@ try {
           await s.shot(page, `30-${label}-route-R1`)
         }
         if (label === "no-pathways") {
-          // A node link of the stops file still lands selected (parts map: the flow has no pathways).
-          const unreachable = Object.entries(links).find(([code]) => code === "pathway_unreachable_location")
-          s.entry.data[`${label}-unreachable-present`] = Boolean(unreachable)
-          if (unreachable) {
-            const { url } = await clickOpen(page, "pathway_unreachable_location", "Open stop U1")
-            await landed(page, /Stop Id:? ?U1\b/)
-            assert.equal(url.pathname, "/stations/parts/map")
-            await s.shot(page, `30-${label}-node-U1`)
+          // The calendar and trips are imported: the service and the shape's trip land selected.
+          {
+            const { url } = await clickOpen(page, "service_has_no_active_day_of_the_week", "Open service SV_NODAY")
+            await landed(page, /SERVICE SV_NODAY/)
+            assert.equal(url.pathname, "/routes/service")
+            assert.equal(url.searchParams.get("selectedServiceId"), "SV_NODAY")
+            await s.shot(page, `30-${label}-service`)
           }
-        } else {
-          // The trips are imported with their stop_times and calendar empty: the trip link still opens its trip.
-          const tripCode = withLink(/^Open trip /)
-          s.entry.data[`${label}-trip-present`] = Boolean(tripCode)
-          if (tripCode) {
-            const name = links[tripCode[0]].find(([n]) => /^Open trip /.test(n))[0]
-            const { url } = await clickOpen(page, tripCode[0], name)
-            await landed(page, new RegExp(name.replace("Open trip ", "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
+          {
+            const { url } = await clickOpen(page, "single_shape_point", "Open shape SH_ONE")
+            await landed(page, /T_zz_shape .*Timetable/)
             assert.equal(url.pathname, "/trips/table")
-            await s.shot(page, `30-${label}-trip`)
+            await s.shot(page, `30-${label}-shape-trip`)
           }
+          // No pathways in the report at all: the validation covered only the files imported.
+          assert.ok(
+            !rows.some((cells) => /^pathway_|^bidirectional_exit_gate/.test(cells[1])),
+            "no pathway notice when pathways.txt is left out",
+          )
+        } else {
+          // Pathways are imported: a pathway and a node land selected in the flow. No service or trip
+          // notice exists without stop_times and the calendar, and no such link is offered.
+          {
+            const { url } = await clickOpen(page, "bidirectional_exit_gate", "Open pathway PW_GATE")
+            await landed(page, /Pathway ID:? ?PW_GATE\b/)
+            assert.equal(url.pathname, "/stations/pathways/flow/column")
+            assert.equal(url.searchParams.get("selectedPathwayId"), "PW_GATE")
+            await s.shot(page, `30-${label}-pathway`)
+          }
+          {
+            const { url } = await clickOpen(page, "pathway_dangling_generic_node", "Open stop G2")
+            await landed(page, /Node Information .*Stop ID:? ?G2\b/)
+            assert.equal(url.searchParams.get("selectedNodeId"), "G2")
+            await s.shot(page, `30-${label}-node-G2`)
+          }
+          assert.ok(
+            !all.some(([name]) => /^Open service /.test(name)),
+            "no service link without a calendar",
+          )
         }
         assert.equal(result.errors.length, errorsBefore, `${label}: no page error`)
         await context.close()
