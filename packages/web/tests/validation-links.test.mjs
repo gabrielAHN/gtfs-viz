@@ -91,6 +91,49 @@ test("any other stop links to the stops map with the stop selected", () => {
   }
 })
 
+test("a pathway-graph notice about a location opens the pathways flow with that node selected", () => {
+  // The flow view selects a platform, entrance or generic node from selectedNodeId (also one no
+  // pathway reaches); the parts map does not show pathways at all.
+  for (const code of ["pathway_unreachable_location", "pathway_dangling_generic_node"]) {
+    for (const [id, station] of [
+      ["A10-1", "LAKE"],
+      ["12TH_1", "12TH"],
+      ["NODE", "LAKE"],
+    ]) {
+      assert.deepEqual(l.noticeLinkTarget(ref("stop", id), data, code), {
+        to: "/stations/pathways/flow/column",
+        search: { selectedStationId: station, selectedNodeId: id },
+      })
+    }
+  }
+})
+
+test("a boarding area is not a node of the pathways flow: its notice keeps the parts map", () => {
+  assert.deepEqual(l.noticeLinkTarget(ref("stop", "BOARD"), data, "pathway_unreachable_location"), {
+    to: "/stations/parts/map",
+    search: { selectedStationId: "LAKE", selectedNodeId: "BOARD" },
+  })
+})
+
+test("the code only matters for the pathway-graph codes about a location", () => {
+  for (const code of ["stops_too_close", "stop_without_stop_time", undefined]) {
+    assert.deepEqual(l.noticeLinkTarget(ref("stop", "A10-1"), data, code), {
+      to: "/stations/parts/map",
+      search: { selectedStationId: "LAKE", selectedNodeId: "A10-1" },
+    })
+  }
+  // A station, a standalone stop and a missing stop keep their links whatever the code.
+  assert.deepEqual(l.noticeLinkTarget(ref("stop", "LAKE"), data, "pathway_unreachable_location"), {
+    to: "/stations/station/$stationId",
+    params: { stationId: "LAKE" },
+  })
+  assert.deepEqual(l.noticeLinkTarget(ref("stop", "ALONE"), data, "pathway_unreachable_location"), {
+    to: "/stops/map",
+    search: { selectedStopId: "ALONE" },
+  })
+  assert.equal(l.noticeLinkTarget(ref("stop", "GONE"), data, "pathway_unreachable_location"), null)
+})
+
 test("a trip links to the trips table with the trip selected", () => {
   assert.deepEqual(l.noticeLinkTarget(ref("trip", "T1"), data), {
     to: "/trips/table",
