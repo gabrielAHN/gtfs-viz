@@ -2508,15 +2508,35 @@ try {
       const { page } = await menuSession(false)
       s.entry.data = {}
       await page.setViewportSize({ width: 1280, height: 900 })
-      // The export's COPY fails (the app's own connection, for this one export).
+      // The export's COPY fails (the app's own connection, for this one export). Both query and send
+      // refuse a COPY, whichever of them the export runs it on; every other statement (refetches,
+      // the header's reads) goes to the original method unchanged. Refusals are counted.
       await page.evaluate(async () => {
         const { default: DuckDB } = await import("/context/duckdbConfig.tsx")
         const { conn } = await DuckDB()
-        window.__restoreSend = conn.send
-        conn.send = async () => {
-          throw new Error("disk is full")
+        window.__copyRefused = 0
+        window.__restoreCopy = { query: conn.query, send: conn.send }
+        for (const method of ["query", "send"]) {
+          const original = conn[method]
+          if (typeof original !== "function") continue
+          conn[method] = function (...args) {
+            if (typeof args[0] === "string" && /^\s*COPY\b/i.test(args[0])) {
+              window.__copyRefused++
+              return Promise.reject(new Error("disk is full"))
+            }
+            return original.apply(this, args)
+          }
         }
       })
+      const restoreCopy = () =>
+        page.evaluate(async () => {
+          const { default: DuckDB } = await import("/context/duckdbConfig.tsx")
+          const { conn } = await DuckDB()
+          for (const method of ["query", "send"]) {
+            if (window.__restoreCopy?.[method]) conn[method] = window.__restoreCopy[method]
+          }
+          return window.__copyRefused
+        })
       const before = downloads.length
       await menuButton(page).click()
       await page
@@ -2524,12 +2544,15 @@ try {
         .getByRole("menuitem", { name: /Export$/ })
         .click()
       const alert = page.getByRole("alert").filter({ hasText: "Export failed" })
-      await alert.waitFor({ timeout: 30_000 })
-      await page.evaluate(async () => {
-        const { default: DuckDB } = await import("/context/duckdbConfig.tsx")
-        const { conn } = await DuckDB()
-        conn.send = window.__restoreSend
-      })
+      try {
+        await alert.waitFor({ timeout: 30_000 })
+      } finally {
+        s.entry.data.copyRefused = await restoreCopy()
+      }
+      assert.ok(
+        s.entry.data.copyRefused >= 1,
+        `COPY statements refused: ${s.entry.data.copyRefused}`,
+      )
       s.entry.data.alert = (await alert.innerText()).replace(/\s+/g, " ").trim()
       assert.match(s.entry.data.alert, /^Export failed: .*disk is full/)
       assert.equal(downloads.length, before, "no download")
