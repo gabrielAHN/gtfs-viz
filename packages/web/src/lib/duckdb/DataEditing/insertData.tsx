@@ -1,6 +1,7 @@
 import { formFormat, executeQuery, buildUpdateClause, formatSqlValue } from "../QueryHelper"
 import { logger } from "@/lib/logger"
 import { downloaded } from "@/lib/extensions"
+import { isEditTable, notifyEditsChanged } from "@/lib/duckdb/DataEditing/editsState"
 
 export const editTableRow = async (props) => {
   const { conn, table, formData } = props
@@ -15,6 +16,7 @@ export const editTableRow = async (props) => {
 
   try {
     const result = await executeQuery(conn, query)
+    if (isEditTable(table)) notifyEditsChanged()
     return result
   } catch (error) {
     logger.error("Error inserting or updating row:", error)
@@ -35,6 +37,7 @@ export const editNewTableRow = async (props) => {
 
   try {
     const result = await executeQuery(conn, query)
+    if (isEditTable(table)) notifyEditsChanged()
     return result
   } catch (error) {
     logger.error("Error updating row:", error)
@@ -56,6 +59,7 @@ export const insertTableRow = async (props) => {
 
   try {
     const result = await executeQuery(conn, query)
+    if (isEditTable(table)) notifyEditsChanged()
     return result
   } catch (error) {
     logger.error("Error inserting row:", error)
@@ -79,6 +83,7 @@ export const deleteEditRow = async (props) => {
 
   try {
     const result = await executeQuery(conn, query)
+    if (isEditTable(table)) notifyEditsChanged()
     return result
   } catch (error) {
     logger.error("Error deleting row:", error)
@@ -92,6 +97,7 @@ export const truncateTable = async (props) => {
 
   try {
     const result = await executeQuery(conn, query)
+    if (isEditTable(table)) notifyEditsChanged()
     return result
   } catch (error) {
     logger.error("Error deleting row:", error)

@@ -108,7 +108,7 @@ const Datafiles = [
 
 const isCliNativeConn = (conn: any): boolean => Boolean(conn?.__gtfsVizCliNative)
 
-function rowsToCsv(columns: string[], rows: Record<string, unknown>[]): string {
+export function rowsToCsv(columns: string[], rows: Record<string, unknown>[]): string {
   const escapeField = (val: unknown) => {
     if (val === null || val === undefined) return ""
     const str = String(val)

@@ -1,5 +1,6 @@
 import { executeQuery, formatSqlValue } from "@/lib/duckdb/QueryHelper"
 import { createEditRouteTable } from "@/lib/extensions"
+import { notifyEditsChanged } from "./editsState"
 import { withRecheck } from "@/lib/gtfs-validation/recheck"
 import { toGtfsColor } from "./gtfsColor"
 import { deleteRouteTripsCascade, routeDeleteSeeds } from "./deleteCascade"
@@ -53,10 +54,12 @@ const insertEditRow = async (conn: any, row: Record<string, unknown>) => {
   const columns = Object.keys(row)
   const values = columns.map((column) => formatSqlValue(row[column])).join(", ")
   await executeQuery(conn, `INSERT INTO EditRouteTable (${columns.join(", ")}) VALUES (${values})`)
+  notifyEditsChanged()
 }
 
 const deleteEditRowsForRoute = async (conn: any, routeId: string) => {
   await executeQuery(conn, `DELETE FROM EditRouteTable WHERE route_id = ${formatSqlValue(routeId)}`)
+  notifyEditsChanged()
 }
 
 const mutationAddRouteFnWrites = async ({ conn, formData }: any) => {

@@ -82,7 +82,7 @@ export const EXPORT_FILES = [
 
 // The export has no shapes.txt; validation needs it for the shape rules (unused_shape, the stop and
 // trip distance rules), and shapes are not edited, so it comes from the imported table.
-const SHAPE_COLUMNS = [
+export const SHAPE_COLUMNS = [
   "shape_id",
   "shape_pt_lat",
   "shape_pt_lon",
@@ -128,7 +128,7 @@ const exportQuery = async (conn: any, file: (typeof EXPORT_FILES)[number]) => {
 let copies = 0
 
 // Writes a query's rows as CSV with a header, the way the export does (COPY ... FORMAT CSV).
-const copyCsv = async (conn: any, query: string): Promise<Uint8Array> => {
+export const copyCsv = async (conn: any, query: string): Promise<Uint8Array> => {
   const name = `gtfs-recheck-${Date.now()}-${copies++}.csv`
   await conn.send(`COPY (${query}) TO '${name}' (FORMAT CSV, HEADER, DELIMITER ',')`)
   try {

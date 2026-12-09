@@ -70,7 +70,8 @@ test("the hook's table list is the seven Edit tables the Export page counts", as
 
 test("the hook's query key lives under editsOverview, so every existing invalidation refreshes it", async () => {
   const hook = await read("src/client/Export/hooks/useHasEdits.ts")
-  assert.match(hook, /queryKey:\s*\[\s*"editsOverview"\s*,/)
+  assert.match(hook, /HAS_EDITS_KEY\s*=\s*\[\s*"editsOverview"\s*,/)
+  assert.match(hook, /queryKey:\s*HAS_EDITS_KEY/)
   assert.match(hook, /EDIT_TABLES|readHasEdits/)
   assert.match(hook, /refetchInterval/, "a CLI launch refetches on a timer")
   assert.match(hook, /2000|2_000/)
@@ -108,7 +109,7 @@ test("readHasEdits asks one table at a time, stops at the first row, and a missi
   assert.deepEqual(asked.splice(0), EDIT_TABLES.slice(0, 2))
   // A missing table counts as none, the others are still read.
   assert.equal(await readHasEdits(conn({}, [EDIT_TABLES[0], EDIT_TABLES[3]])), false)
-  assert.deepEqual(asked.splice(0), EDIT_TABLES.filter((_, i) => i !== 0 && i !== 3))
+  assert.deepEqual(asked.splice(0), [...EDIT_TABLES])
   assert.equal(
     await readHasEdits(conn({ [EDIT_TABLES[6]]: [{ x: 1 }] }, [EDIT_TABLES[0]])),
     true,

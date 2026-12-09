@@ -1,0 +1,62 @@
+// The whole loaded feed as one GTFS zip, for the header's Export items. One .txt per table present,
+// at the zip's root: the tables of the export (EXPORT_FILES in subFeed.ts, read through
+// exportSources, so the rows are exactly what validation reads, edits merged) and shapes.txt from
+// the shapes table (shapes are not edited). gtfs-viz keeps no copy of the uploaded zip: this rebuilds
+// the feed from the tables, with or without edits.
+import JSZip from "jszip"
+import { checkTablesExist, executeQuery, generateDynamicSelectQuery } from "../QueryHelper"
+import { EXPORT_FILES, SHAPE_COLUMNS, copyCsv, exportSources } from "./subFeed"
+import { rowsToCsv } from "./exportingData"
+
+export type FeedZipFile = { name: string; content: string | Uint8Array }
+
+// The CLI dashboard's connection answers queries over HTTP: no COPY and no file system.
+const isCliNativeConn = (conn: any): boolean => Boolean(conn?.__gtfsVizCliNative)
+
+const csvOf = async (conn: any, columns: string[], query: string): Promise<string | Uint8Array> =>
+  isCliNativeConn(conn)
+    ? rowsToCsv(columns, await executeQuery(conn, query))
+    : copyCsv(conn, query)
+
+// The files of the feed, each table's rows as CSV with a header.
+export const feedFiles = async (conn: any): Promise<FeedZipFile[]> => {
+  const files: FeedZipFile[] = []
+  const sources = await exportSources(conn)
+  for (const file of EXPORT_FILES) {
+    const source = sources[file.table]
+    if (!source) continue
+    files.push({ name: source.file, content: await csvOf(conn, source.columns, source.query) })
+  }
+  if (await checkTablesExist(conn, ["shapes"])) {
+    const present = await generateDynamicSelectQuery(conn, "shapes")
+    const columns = SHAPE_COLUMNS.filter((column) => present.includes(column))
+    if (columns.includes("shape_id")) {
+      files.push({
+        name: "shapes.txt",
+        content: await csvOf(conn, columns, `SELECT ${columns.join(", ")} FROM shapes`),
+      })
+    }
+  }
+  return files
+}
+
+export const buildFeedZip = async (conn: any): Promise<Uint8Array> => {
+  const zip = new JSZip()
+  for (const { name, content } of await feedFiles(conn)) zip.file(name, content)
+  return zip.generateAsync({ type: "uint8array", compression: "DEFLATE" })
+}
+
+export const feedZipName = (edited: boolean): string => (edited ? "gtfs-edited.zip" : "gtfs.zip")
+
+// Builds the zip and has the browser save it as gtfs.zip (gtfs-edited.zip with edits).
+export const downloadFeedZip = async (conn: any, edited: boolean): Promise<void> => {
+  const bytes = await buildFeedZip(conn)
+  const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/zip" }))
+  const link = document.createElement("a")
+  link.href = url
+  link.download = feedZipName(edited)
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  URL.revokeObjectURL(url)
+}

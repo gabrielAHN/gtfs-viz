@@ -6,6 +6,7 @@
 import { executeQuery, formatSqlValue } from "@/lib/duckdb/QueryHelper"
 import { refreshMaterializedTable } from "@/lib/duckdb/DataEditing/insertData"
 import { logger } from "@/lib/logger"
+import { notifyEditsChanged } from "./editsState"
 import type { RecheckSeeds } from "@/lib/gtfs-validation/recheck"
 
 const ids = (values: readonly (string | null | undefined)[]) => [
@@ -45,6 +46,7 @@ const runIfTable = async (conn: any, sql: string, what: string) => {
   } catch (error) {
     logger.warn(`Delete cascade: skipped ${what}:`, error)
   }
+  notifyEditsChanged()
 }
 
 export const markStopTimesDeleted = async (conn: any, tripIds: readonly string[]) => {
@@ -89,6 +91,7 @@ export const deleteRouteTripsCascade = async (conn: any, routeId: string) => {
     WHERE trip_id IN (${sqlList(tripIds)})
   `)
   await refreshMaterializedTable(conn, "TripsTable")
+  notifyEditsChanged()
 }
 
 // ------------------------------------------------------------ recheck seeds
@@ -139,6 +142,7 @@ export const deleteStopPartsCascade = async (conn: any, stopIds: readonly string
   const sql = stopPartsDeletedSql(parts)
   await conn.query(sql.mark)
   await conn.query(sql.clear)
+  notifyEditsChanged()
 }
 
 // The stops below a stop (children, grandchildren, ...), not the stop itself.

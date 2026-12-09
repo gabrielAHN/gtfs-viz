@@ -10,18 +10,28 @@ import {
   markStopTimesDeleted,
 } from "@/lib/duckdb/DataEditing/deleteCascade"
 import { logger } from "@/lib/logger"
+import { notifyEditsChanged } from "@/lib/duckdb/DataEditing/editsState"
 import type { RecheckSeeds } from "@/lib/gtfs-validation/recheck"
 import { markPersistedStopTimeEdits } from "@/lib/tripUtils"
 import { queryWithSpatial } from "@/lib/cli/nativeDuckDb"
 import { getPathfindingFunctions } from "./pathways/hybridPathfinding"
 
 // The recheck loads on the first save: the route queries here are also used (and tested) without
-// the validation modules.
+// the validation modules. Every save here writes Edit tables (calendar, trips, stop_times and the
+// delete cascades), so the header reads its has-edits state again as soon as the writes are done,
+// before the recheck.
 const withRecheck = async <T,>(
   conn: any,
   seeds: RecheckSeeds,
   write: () => Promise<T>,
-): Promise<T> => (await import("@/lib/gtfs-validation/recheck")).withRecheck(conn, seeds, write)
+): Promise<T> =>
+  (await import("@/lib/gtfs-validation/recheck")).withRecheck(conn, seeds, async () => {
+    try {
+      return await write()
+    } finally {
+      notifyEditsChanged()
+    }
+  })
 
 export const fetchRouteData = async (props) => {
   const { conn, StationView } = props
