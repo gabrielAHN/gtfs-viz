@@ -134,7 +134,7 @@ let copies = 0
 // other export) ends it, so the COPY fails. query runs the statement in one worker message and the
 // other statements wait their turn.
 export const copyCsv = async (conn: any, query: string): Promise<Uint8Array> => {
-  const name = `gtfs-recheck-${Date.now()}-${copies++}.csv`
+  const name = `gtfs-copy-${Date.now()}-${copies++}.csv`
   try {
     await conn.query(`COPY (${query}) TO '${name}' (FORMAT CSV, HEADER, DELIMITER ',')`)
     return await conn._bindings.copyFileToBuffer(name)
