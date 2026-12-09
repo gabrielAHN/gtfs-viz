@@ -2718,7 +2718,9 @@ try {
       return text ? JSON.parse(text) : null
     })
   const LEFT_OUT_NOTE = (files) => `Not validated (left out of the import): ${files.join(", ")}`
-  const codesOf = (full) => [...new Set(full.outcome.notices.map((notice) => notice.code))].sort()
+  // The stored report keeps every notice of a small feed; a large one (Paris) keeps the summary only.
+  const codesOf = (full) =>
+    [...new Set((full.outcome.notices ?? full.outcome.summary).map((notice) => notice.code))].sort()
 
   // The validation of the chosen files is stored before the import starts.
   const waitForStoredReport = async (page, ms = 2_400_000) => {
@@ -2900,6 +2902,7 @@ try {
         const codes = codesOf(full)
         for (const code of o.absent ?? []) assert.ok(!codes.includes(code), `${code} is reported`)
         for (const code of o.present ?? []) assert.ok(codes.includes(code), `${code} is missing`)
+        d.noticesStored = notices.length
         d.causedByLeftOut = notices.filter(
           (notice) =>
             CAUSED_BY_LEFT_OUT.includes(notice.code) ||
@@ -2907,6 +2910,8 @@ try {
               o.leftOut.some((file) => notice.notice.includes(`"parentFilename":"${file}"`))),
         ).length
         assert.equal(d.causedByLeftOut, 0)
+        for (const code of CAUSED_BY_LEFT_OUT)
+          assert.ok(!codes.includes(code), `${code} is reported`)
         for (const file of o.leftOut) {
           assert.ok(!notices.some((n) => n.filename === file), `a notice names ${file}`)
         }
@@ -3036,6 +3041,7 @@ try {
         label: "paris.zip",
         leftOut: ["stop_times.txt"],
         absent: [...NO_STOP_TIMES, "missing_required_file"],
+        again: true,
       }),
     parisOnly,
   )
