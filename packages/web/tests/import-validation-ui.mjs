@@ -2822,7 +2822,7 @@ try {
     // The trip is the 62nd of 63 sorted by id: far from a first page of the table.
     await record("trip-T_zz_headsign", "trip_headsign_matches_intermediate_stop", "Open trip T_zz_headsign", /T_zz_headsign .*Timetable/, (url) => {
       assert.equal(url.pathname, "/trips/table")
-      assert.equal(JSON.parse(url.searchParams.get("selectedTripId")), "T_zz_headsign")
+      assert.equal(url.searchParams.get("selectedTripId"), "T_zz_headsign")
     })
     await record("service-SV_NODAY", "service_has_no_active_day_of_the_week", "Open service SV_NODAY", /SERVICE SV_NODAY/, (url) => {
       assert.equal(url.pathname, "/routes/service")
@@ -2830,7 +2830,7 @@ try {
     })
     await record("shape-SH_ONE", "single_shape_point", "Open shape SH_ONE", /T_zz_shape .*Timetable/, (url) => {
       assert.equal(url.pathname, "/trips/table")
-      assert.equal(JSON.parse(url.searchParams.get("selectedTripId")), "T_zz_shape")
+      assert.equal(url.searchParams.get("selectedTripId"), "T_zz_shape")
     })
     await context.close()
   })
@@ -2842,7 +2842,7 @@ try {
     for (const [key, where, ready, subject, code] of [
       ["stop-S1", "/stops/map?selectedStopId=S1", /Stop ID:? ?S1\b/, "stop S1", "same_name_and_description_for_stop"],
       ["route-R1", "/routes/info?selectedRouteId=R1", /Route ID:? ?R1\b/, "route R1", "same_name_and_description_for_route"],
-      ["trip-T_zz_headsign", "/trips/table?selectedTripId=%22T_zz_headsign%22", /T_zz_headsign .*Timetable/, "trip T_zz_headsign", "trip_headsign_matches_intermediate_stop"],
+      ["trip-T_zz_headsign", "/trips/table?selectedTripId=T_zz_headsign", /T_zz_headsign .*Timetable/, "trip T_zz_headsign", "trip_headsign_matches_intermediate_stop"],
       ["part-U1", "/stations/parts/map?selectedStationId=ST1&selectedNodeId=U1", /Stop Id:? ?U1\b/, "stop U1", "pathway_unreachable_location"],
     ]) {
       await nav(page, where)
