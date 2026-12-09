@@ -238,6 +238,9 @@ test("duplicate_key of a composite key names the key's trip, shape or service", 
   assert.deepEqual(e.noticeSubjects(dup("shapes.txt", "trip_id,stop_sequence", "T1,1")), [])
   assert.deepEqual(e.noticeSubjects(dup("stop_times.txt", "trip_id,stop_sequence", "T1")), [])
   assert.deepEqual(e.noticeSubjects(dup("stop_times.txt", "trip_id,stop_sequence", ",1")), [])
+  // Without fieldName1, a file whose key is one column is not read as a composite key: the row.
+  const nameless = { ...dup("stops.txt", undefined, "A,B"), rowKey: { stop_id: "RS" } }
+  assert.deepEqual(e.noticeSubjects(nameless), [{ kind: "stop", id: "RS" }])
   // Its fields name its subject, so its row's place among the trip's rows is not part of it.
   const keyed = {
     ...dup("stop_times.txt", "trip_id,stop_sequence", "T1,1"),
