@@ -83,7 +83,8 @@ const TAB =
   "inline-flex h-8 items-center justify-center whitespace-nowrap rounded-md px-2 text-sm font-medium transition-colors lg:px-3"
 const TAB_LABEL = "sr-only lg:not-sr-only"
 const TAB_ACTIVE = "bg-primary font-semibold text-primary-foreground hover:bg-primary/90"
-const TAB_IDLE = "bg-muted/50 text-muted-foreground hover:bg-primary/80 hover:text-primary-foreground"
+const TAB_IDLE =
+  "bg-muted/50 text-muted-foreground hover:bg-primary/80 hover:text-primary-foreground"
 
 type HeaderMenuProps = {
   badge: StatusBadge
@@ -610,7 +611,10 @@ function Header() {
                               role="link"
                               aria-disabled="true"
                               tabIndex={0}
-                              className={cn(TAB, "cursor-not-allowed bg-muted/50 text-muted-foreground opacity-50")}
+                              className={cn(
+                                TAB,
+                                "cursor-not-allowed bg-muted/50 text-muted-foreground opacity-50",
+                              )}
                             >
                               <span aria-hidden="true" className="lg:mr-1.5">
                                 {group.icon}

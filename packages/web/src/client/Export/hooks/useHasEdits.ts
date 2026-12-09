@@ -1,10 +1,7 @@
 import { useEffect } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useDuckDB } from "@/context/duckdb.client"
-import {
-  readHasEdits,
-  subscribeEditsChanged,
-} from "@/lib/duckdb/DataEditing/editsState"
+import { readHasEdits, subscribeEditsChanged } from "@/lib/duckdb/DataEditing/editsState"
 
 // Under "editsOverview", so every invalidateQueries({ queryKey: ["editsOverview"] }) of a save or a
 // revert refreshes it too.

@@ -38,7 +38,7 @@ const listeners = new Set<() => void>()
 // The Edit tables changed: every writer calls this after its statements (a save, a revert, a delete's
 // cascade), and the header reads the state again.
 export const notifyEditsChanged = (): void => {
-  for (const listener of [...listeners]) listener()
+  for (const listener of listeners) listener()
 }
 
 export const subscribeEditsChanged = (listener: () => void): (() => void) => {

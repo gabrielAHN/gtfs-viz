@@ -61,10 +61,7 @@ test("the hook's table list is the seven Edit tables the Export page counts", as
     assert.ok(fromOverview[field], `${field} is a known overview field`)
     assert.match(overview, new RegExp(`FROM ${fromOverview[field]}\\b`), `${field} reads its table`)
   }
-  assert.deepEqual(
-    [...EDIT_TABLES].sort(),
-    counted.map((field) => fromOverview[field]).sort(),
-  )
+  assert.deepEqual([...EDIT_TABLES].sort(), counted.map((field) => fromOverview[field]).sort())
   assert.equal(new Set(EDIT_TABLES).size, 7)
 })
 
@@ -91,7 +88,8 @@ test("readHasEdits asks one table at a time, stops at the first row, and a missi
       assert.ok(table, `a SELECT 1 FROM <table> LIMIT 1: ${sql}`)
       assert.match(sql, /^\s*SELECT 1 FROM \w+ LIMIT 1\s*$/)
       asked.push(table)
-      if (missing.includes(table)) throw new Error(`Catalog Error: Table with name ${table} does not exist`)
+      if (missing.includes(table))
+        throw new Error(`Catalog Error: Table with name ${table} does not exist`)
       return rowsOf(rowsByTable[table] ?? [])
     },
   })
@@ -110,10 +108,7 @@ test("readHasEdits asks one table at a time, stops at the first row, and a missi
   // A missing table counts as none, the others are still read.
   assert.equal(await readHasEdits(conn({}, [EDIT_TABLES[0], EDIT_TABLES[3]])), false)
   assert.deepEqual(asked.splice(0), [...EDIT_TABLES])
-  assert.equal(
-    await readHasEdits(conn({ [EDIT_TABLES[6]]: [{ x: 1 }] }, [EDIT_TABLES[0]])),
-    true,
-  )
+  assert.equal(await readHasEdits(conn({ [EDIT_TABLES[6]]: [{ x: 1 }] }, [EDIT_TABLES[0]])), true)
   assert.equal(overlapped, false)
   assert.equal(await readHasEdits(null), false)
 })
@@ -134,7 +129,10 @@ test("a writer's notification reaches a subscriber once its statement has run", 
     platform: "node",
     write: false,
     alias: { "@": `${webRoot}src` },
-    define: { "import.meta.env.DEV": "false", "import.meta.env.VITE_GTFS_EXTENSION_REPOSITORY": "undefined" },
+    define: {
+      "import.meta.env.DEV": "false",
+      "import.meta.env.VITE_GTFS_EXTENSION_REPOSITORY": "undefined",
+    },
     logLevel: "error",
   })
   const code = Buffer.from(result.outputFiles[0].contents).toString("base64")
@@ -148,16 +146,32 @@ test("a writer's notification reaches a subscriber once its statement has run", 
   }
   const stop = m.subscribeEditsChanged(() => log.push("changed"))
   await m.editTableRow({ conn, table: "EditStopTable", formData: { stop_id: "a" } })
-  await m.editNewTableRow({ conn, table: "EditStopTable", column: "row_id", old_stop: "1", formData: { stop_id: "a" } })
+  await m.editNewTableRow({
+    conn,
+    table: "EditStopTable",
+    column: "row_id",
+    old_stop: "1",
+    formData: { stop_id: "a" },
+  })
   await m.insertTableRow({ conn, table: "EditTripsTable", formData: { trip_id: "t" } })
-  await m.deleteEditRow({ conn, table: "EditTripsTable", column: "trip_id", formData: { trip_id: "t" } })
+  await m.deleteEditRow({
+    conn,
+    table: "EditTripsTable",
+    column: "trip_id",
+    formData: { trip_id: "t" },
+  })
   await m.truncateTable({ conn, table: "EditCalendarTable" })
   assert.deepEqual(log, [
-    "sql:INSERT", "changed",
-    "sql:UPDATE", "changed",
-    "sql:INSERT", "changed",
-    "sql:DELETE", "changed",
-    "sql:TRUNCATE", "changed",
+    "sql:INSERT",
+    "changed",
+    "sql:UPDATE",
+    "changed",
+    "sql:INSERT",
+    "changed",
+    "sql:DELETE",
+    "changed",
+    "sql:TRUNCATE",
+    "changed",
   ])
   stop()
   await m.insertTableRow({ conn, table: "EditTripsTable", formData: { trip_id: "t" } })
@@ -193,8 +207,17 @@ const COLUMNS = {
   EditCalendarTable: ["row_id", "service_id", "monday", "start_date", "status"],
 }
 const PRESENT = [
-  "stops", "routes", "trips", "StopTimesView", "calendar", "CalendarDatesView", "shapes",
-  "EditStopTable", "EditRouteTable", "EditTripsTable", "EditCalendarTable",
+  "stops",
+  "routes",
+  "trips",
+  "StopTimesView",
+  "calendar",
+  "CalendarDatesView",
+  "shapes",
+  "EditStopTable",
+  "EditRouteTable",
+  "EditTripsTable",
+  "EditCalendarTable",
 ]
 
 // A connection with BART's tables (no pathways); `native` answers like the CLI dashboard's.
@@ -214,7 +237,8 @@ const feedConn = ({ native }) => {
         return rowsOf([{ cnt: wanted.filter((name) => PRESENT.includes(name)).length }])
       }
       const columns = /INFORMATION_SCHEMA\.COLUMNS[\s\S]*table_name = '(\w+)'/i.exec(sql)
-      if (columns) return rowsOf((COLUMNS[columns[1]] ?? []).map((column_name) => ({ column_name })))
+      if (columns)
+        return rowsOf((COLUMNS[columns[1]] ?? []).map((column_name) => ({ column_name })))
       // A data query of the export: two rows (one with a comma and a quote, to check the quoting).
       return rowsOf(
         Array.from({ length: 2 }, (_, i) => ({
@@ -239,7 +263,8 @@ const feedConn = ({ native }) => {
     })
   } else {
     conn.send = async (sql) => {
-      const match = /^\s*COPY \(([\s\S]*)\) TO '([^']+)' \(FORMAT CSV, HEADER, DELIMITER ','\)\s*$/.exec(sql)
+      const match =
+        /^\s*COPY \(([\s\S]*)\) TO '([^']+)' \(FORMAT CSV, HEADER, DELIMITER ','\)\s*$/.exec(sql)
       assert.ok(match, `a COPY ... TO file: ${sql}`)
       copies.set(match[2], match[1])
     }
@@ -258,7 +283,13 @@ const unzip = async (bytes) => {
 }
 
 const EXPECTED_FILES = [
-  "calendar.txt", "calendar_dates.txt", "routes.txt", "shapes.txt", "stop_times.txt", "stops.txt", "trips.txt",
+  "calendar.txt",
+  "calendar_dates.txt",
+  "routes.txt",
+  "shapes.txt",
+  "stop_times.txt",
+  "stops.txt",
+  "trips.txt",
 ]
 
 test("the feed zip holds one <table>.txt at the root for each table present, no folder", async () => {
@@ -267,7 +298,10 @@ test("the feed zip holds one <table>.txt at the root for each table present, no 
   const built = await buildFeedZip(conn)
   const { names } = await unzip(built.bytes ?? built)
   assert.deepEqual(names, EXPECTED_FILES)
-  assert.ok(names.every((name) => !name.includes("/")), "no folder")
+  assert.ok(
+    names.every((name) => !name.includes("/")),
+    "no folder",
+  )
   assert.equal(feedZipName(false), "gtfs.zip")
   assert.equal(feedZipName(true), "gtfs-edited.zip")
 })
@@ -278,7 +312,12 @@ test("the feed zip's rows are the export's own queries (exportSources), edits me
   const conn = feedConn({ native: false })
   const sources = await exportSources(feedConn({ native: false }))
   assert.deepEqual(Object.keys(sources).sort(), [
-    "calendar", "calendar_dates", "routes", "stop_times", "stops", "trips",
+    "calendar",
+    "calendar_dates",
+    "routes",
+    "stop_times",
+    "stops",
+    "trips",
   ])
   await buildFeedZip(conn)
   const copied = [...conn.copies.values()]
@@ -333,7 +372,10 @@ test("the header's Menu and side-menu buttons are named from menuName(hasEdits),
   assert.match(header, /menuName\(hasEdits\)/)
   assert.doesNotMatch(header, /menuName\(badge\)/)
   // The Menu trigger (up to the popover's content) carries no validation count, no "Checking…".
-  const trigger = header.slice(header.indexOf("<PopoverTrigger"), header.indexOf("</PopoverTrigger>"))
+  const trigger = header.slice(
+    header.indexOf("<PopoverTrigger"),
+    header.indexOf("</PopoverTrigger>"),
+  )
   assert.ok(trigger.length > 0, "found the Menu trigger")
   assert.doesNotMatch(trigger, /StatusCount|Checking|rechecking|badge/)
 })

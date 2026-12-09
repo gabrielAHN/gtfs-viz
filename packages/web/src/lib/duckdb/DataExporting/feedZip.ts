@@ -14,9 +14,7 @@ export type FeedZipFile = { name: string; content: string | Uint8Array }
 const isCliNativeConn = (conn: any): boolean => Boolean(conn?.__gtfsVizCliNative)
 
 const csvOf = async (conn: any, columns: string[], query: string): Promise<string | Uint8Array> =>
-  isCliNativeConn(conn)
-    ? rowsToCsv(columns, await executeQuery(conn, query))
-    : copyCsv(conn, query)
+  isCliNativeConn(conn) ? rowsToCsv(columns, await executeQuery(conn, query)) : copyCsv(conn, query)
 
 // Optional files: a table with no rows is left out (an empty pathways table, which every import
 // creates, is no file in the feed). The required four are always written.
