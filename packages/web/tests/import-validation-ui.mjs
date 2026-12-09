@@ -1680,7 +1680,12 @@ try {
         el.getAttribute("aria-label") || el.textContent.trim().slice(0, 30) || el.tagName
       const controls = [...header.querySelectorAll('a, button, h1, [role="link"]')]
         .filter(shown)
-        .map((el) => ({ el, name: nameOf(el), rect: el.getBoundingClientRect() }))
+        .map((el) => ({
+          el,
+          name: nameOf(el),
+          title: el.getAttribute("title") ?? "",
+          rect: el.getBoundingClientRect(),
+        }))
       const overlaps = []
       const outside = []
       for (const [i, a] of controls.entries()) {
@@ -1704,6 +1709,7 @@ try {
       return {
         headerHeight: box.height,
         controls: controls.map((control) => control.name),
+        titles: controls.map((control) => control.title),
         overlaps,
         outside,
         overflow: [document.documentElement.scrollWidth, viewport],
@@ -1744,6 +1750,16 @@ try {
       }
       const at = `${theme}/${state} ${width}px`
       if (report.headerHeight > 48) problems.push(`${at}: header ${report.headerHeight}px tall`)
+      // GitHub and Docs are in the side sheet below 768 px, not in the header; from 768 px they
+      // are in the header. The theme switcher is in the header at every width.
+      for (const name of ["GitHub", "Docs"]) {
+        const shown = report.controls.filter((control) => control === name).length
+        if (width < 768 && shown > 0) problems.push(`${at}: the header shows ${name} below 768 px`)
+        if (width >= 768 && shown !== 1) problems.push(`${at}: the header shows ${shown} ${name}`)
+      }
+      if (!report.titles.some((title) => /^Switch to (dark|light) mode$/.test(title))) {
+        problems.push(`${at}: no theme switcher in the header`)
+      }
       for (const [a, b, px] of report.overlaps) {
         problems.push(`${at}: "${a}" overlaps "${b}" by ${px}px`)
       }
@@ -2481,6 +2497,15 @@ try {
         .evaluateAll((els) =>
           els.map((el) => el.getAttribute("aria-label") ?? el.textContent.trim()),
         )
+      // The side sheet lists GitHub, Docs and the theme switcher (they are not in the header here).
+      for (const name of ["GitHub", "Docs"]) {
+        assert.ok(s.entry.data.sheet.includes(name), `${name} in the sheet`)
+      }
+      assert.equal(
+        await sheet.getByTitle(/^Switch to (dark|light) mode$/).count(),
+        1,
+        "the theme switcher in the sheet",
+      )
       assert.ok(
         await sheet.getByRole("link", { name: "Edits", exact: true }).isVisible(),
         "Edits in the sheet",
