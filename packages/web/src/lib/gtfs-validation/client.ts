@@ -4,7 +4,15 @@
 // removed when it ends, also on error and on cancel. UI-free, so tests drive it with a fake database.
 import { isLikelyDuckDBMemoryError } from "@/lib/gtfs-ingestion/memory"
 import { ROW_KEY_COLUMNS, noticeFields, noticeSubjects } from "./entities"
-import { countNotices, type Counts, type NoticeRow, type Severity, type SummaryRow } from "./report"
+import { dropLeftOutNotices } from "./leftOut"
+import {
+  countNotices,
+  summarize,
+  type Counts,
+  type NoticeRow,
+  type Severity,
+  type SummaryRow,
+} from "./report"
 
 // The largest stop_times.txt (uncompressed) validated in the browser. DuckDB-WASM cannot spill to
 // disk. In a database of its own with a 3500MB limit, feeds with 362 and 380 MB stop_times.txt
@@ -92,6 +100,10 @@ export interface ValidationOptions {
   // Directory the feed's files are registered under; must be new and free of * ? [ characters.
   prefix?: string
   stopTimesLimitBytes?: number
+  // Files of the feed the user left out of the import. `feed.files` does not list them (they are
+  // not in the feed); the notices that only say they are absent are left out of the outcome, and its
+  // summary and counts follow the notices kept (leftOut.ts).
+  leftOut?: readonly string[]
 }
 
 type OutcomeBase = { label: string; date: string }
@@ -626,10 +638,21 @@ export async function validateGTFSFeed(
     const summary = toSummaryRows(summaryRows)
 
     let notices: NoticeRow[] | null = null
-    if (options.includeNotices) {
+    let reported = summary
+    const leftOut = options.leftOut ?? []
+    if (options.includeNotices || leftOut.length > 0) {
       onProgress?.({ stage: "notices", percent: 95, message: "Reading the notices", mode })
       notices = toNoticeRows(rowsOf(await conn.query(NOTICES_SQL)))
       checkCancelled()
+      if (leftOut.length > 0) {
+        const kept = dropLeftOutNotices(notices, leftOut)
+        if (kept.length !== notices.length) {
+          notices = kept
+          reported = summarize(kept)
+        }
+      }
+    }
+    if (options.includeNotices && notices) {
       // The validator's row tables live on this connection until it closes (finally below).
       if (options.resolveRowKeys) {
         // A feed file registered again for read_csv (the load sections dropped them to free
@@ -659,7 +682,14 @@ export async function validateGTFSFeed(
       }
     }
 
-    return { ...base, status: "complete", mode, summary, counts: countNotices(summary), notices }
+    return {
+      ...base,
+      status: "complete",
+      mode,
+      summary: reported,
+      counts: countNotices(reported),
+      notices: options.includeNotices ? notices : null,
+    }
   } catch (error) {
     if (error instanceof CancelledError || signal?.aborted) {
       return { ...base, status: "cancelled", message: "Validation cancelled." }

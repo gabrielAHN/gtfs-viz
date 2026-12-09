@@ -33,6 +33,29 @@ export const countNotices = (summary: SummaryRow[]): Counts => {
   return { errors: total("ERROR"), warnings: total("WARNING"), infos: total("INFO") }
 }
 
+const SEVERITY_RANK: Record<string, number> = { ERROR: 0, WARNING: 1, INFO: 2 }
+
+// The summary as the validator orders it (gtfs_validation_summary: ERROR, WARNING, INFO, then code).
+export const summarize = (notices: readonly NoticeRow[]): SummaryRow[] => {
+  const totals = new Map<string, SummaryRow>()
+  for (const row of notices) {
+    const key = `${row.severity}\u0000${row.code}`
+    const found = totals.get(key)
+    if (found) found.totalNotices += 1
+    else
+      totals.set(key, {
+        severity: row.severity as Severity,
+        code: row.code,
+        totalNotices: 1,
+      })
+  }
+  return [...totals.values()].sort(
+    (a, b) =>
+      (SEVERITY_RANK[a.severity] ?? 2) - (SEVERITY_RANK[b.severity] ?? 2) ||
+      (a.code < b.code ? -1 : a.code > b.code ? 1 : 0),
+  )
+}
+
 const compareNullsFirst = <T>(a: T | null, b: T | null, compare: (x: T, y: T) => number) =>
   a === null ? (b === null ? 0 : -1) : b === null ? 1 : compare(a, b)
 

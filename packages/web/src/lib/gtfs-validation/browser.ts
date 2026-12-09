@@ -25,6 +25,9 @@ export type BrowserValidationOptions = {
   onProgress: (progress: BrowserValidationProgress) => void
   // Also read the row keys of row-level notices (client.ts resolveRowKeys).
   resolveRowKeys?: boolean
+  // Files the user left out of the import: not read, not in the feed, and the notices that only
+  // say they are absent are not reported (leftOut.ts).
+  leftOut?: readonly string[]
 }
 
 const cancelled = (label: string): ValidationOutcome => ({
@@ -44,6 +47,7 @@ export async function validateInBrowser({
   signal,
   onProgress,
   resolveRowKeys,
+  leftOut = [],
 }: BrowserValidationOptions): Promise<ValidationOutcome> {
   const label = file.name
   if (signal.aborted) return cancelled(label)
@@ -109,16 +113,19 @@ export async function validateInBrowser({
       },
       {
         label,
-        files: check.files.map((item) => ({
-          name: item.name,
-          sizeBytes: item.uncompressedSizeBytes || item.sizeBytes || 0,
-        })),
+        files: check.files
+          .filter((item) => !leftOut.includes(item.name))
+          .map((item) => ({
+            name: item.name,
+            sizeBytes: item.uncompressedSizeBytes || item.sizeBytes || 0,
+          })),
         read: (name) => readGTFSZipFile(check, name),
         blob: (name) => readGTFSZipBlob(check, name),
       },
       {
         includeNotices: true,
         resolveRowKeys,
+        leftOut,
         warn: (message, detail) => logger.warn(message, detail),
         signal,
         prepare: async () => {

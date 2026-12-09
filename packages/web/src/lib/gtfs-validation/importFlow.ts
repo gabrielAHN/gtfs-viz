@@ -1,8 +1,14 @@
 // What a browser import does before it imports: read the zip once (the zip check), validate the feed
 // (validateBeforeImport) and say whether to import. UI-free, so tests drive it with fakes; the
 // importer supplies the real zip check, validation runner and store.
-import type { ValidationResult } from "@/lib/gtfs-ingestion/client"
+import type {
+  GTFSImportFileName,
+  GTFSImportSelection,
+  GTFSWebImportPlan,
+  ValidationResult,
+} from "@/lib/gtfs-ingestion/client"
 import type { ValidationOutcome } from "./client"
+import { sortLeftOut } from "./leftOut"
 import type { StoredValidation } from "./status"
 
 export const FILE_VALIDATION_ERROR_TITLE = "File Validation Error"
@@ -65,7 +71,11 @@ export type ValidateBeforeImportOptions = {
   validate: (args: {
     zipCheck: ValidationResult
     signal: AbortSignal
+    // The files the user left out of the import (not validated), none when everything is imported.
+    leftOut: readonly string[]
   }) => Promise<ValidationOutcome>
+  // The files the user left out of a limited import: recorded in the stored validation.
+  leftOut?: readonly string[]
   // Cancel the import: nothing stored, nothing imported.
   signal?: AbortSignal
   // Skip validation: the validation stops, a skipped outcome is stored, the import goes on.
@@ -101,6 +111,7 @@ export async function validateBeforeImport({
   store,
   onValidating,
   now = today,
+  leftOut = [],
 }: ValidateBeforeImportOptions): Promise<ValidateBeforeImportResult> {
   const checked = await checkBeforeImport({ zipCheck, signal })
   if (checked.kind === "cancelled") return checked
@@ -117,7 +128,7 @@ export async function validateBeforeImport({
     if (!own.signal.aborted) onValidating?.()
     outcome = own.signal.aborted
       ? { label: file.name, date: now(), status: "cancelled", message: "Validation cancelled." }
-      : await validate({ zipCheck: checked.zipCheck, signal: own.signal })
+      : await validate({ zipCheck: checked.zipCheck, signal: own.signal, leftOut })
   } catch (error) {
     outcome = {
       label: file.name,
@@ -138,11 +149,125 @@ export async function validateBeforeImport({
     label: file.name,
     outcome,
     ...(skipped ? { skipped: true } : {}),
+    ...(leftOut.length > 0 ? { leftOut: [...leftOut] } : {}),
   }
   store(stored)
   return checked.kind === "invalid"
     ? { kind: "invalid", zipCheck: checked.zipCheck, message: checked.message, stored }
     : { kind: "import", zipCheck: checked.zipCheck, stored }
+}
+
+export type RunBrowserImportOptions = Omit<
+  ValidateBeforeImportOptions,
+  "validate" | "leftOut" | "zipCheck"
+> & {
+  file: { name: string; size: number }
+  zipCheck: ValidationResult | (() => Promise<ValidationResult>)
+  // The import plan of a zip (createGTFSWebImportPlan); `shouldLimit`: the feed does not fit the
+  // browser, and the user chooses which files to import.
+  createPlan: (zipCheck: ValidationResult, sizeBytes: number) => GTFSWebImportPlan
+  // The "Browser import limit" prompt: resolves with the files the user chose (already normalized:
+  // dependencies kept), or null for Cancel. Called only for a limited import, before any validation.
+  choose: (plan: GTFSWebImportPlan, zipCheck: ValidationResult) => Promise<GTFSImportSelection | null>
+  // Validates the feed made of the chosen files. Absent: the CLI dashboard, which never validates.
+  validate?: ValidateBeforeImportOptions["validate"]
+}
+
+export type RunBrowserImportResult =
+  | { kind: "cancelled" }
+  | { kind: "unreadable"; zipCheck: ValidationResult; message: string }
+  | {
+      kind: "invalid"
+      zipCheck: ValidationResult
+      message: string
+      stored?: StoredValidation
+    }
+  | {
+      kind: "import"
+      zipCheck: ValidationResult
+      plan: GTFSWebImportPlan
+      // The files to import, and the available ones that are not (not validated either).
+      selection: GTFSImportSelection
+      leftOut: GTFSImportFileName[]
+      stored?: StoredValidation
+    }
+
+// A browser import, in order:
+//   zip check        unreadable: stop
+//   no stops.txt     validated whole (its report says why) and not imported, no prompt
+//   plan             the feed fits: every file is validated, then imported (as before)
+//                    the feed must be limited: the prompt comes FIRST; the validation then runs on
+//                    the chosen files only (a left-out file is not in the feed); then the import
+//   Cancel           in the prompt or later: nothing stored; Skip validation: stored skipped, import
+//   no validator     the CLI dashboard: never validates; a limited feed still prompts
+export async function runBrowserImport({
+  file,
+  zipCheck,
+  createPlan,
+  choose,
+  validate,
+  signal,
+  skipSignal,
+  store,
+  onValidating,
+  now,
+}: RunBrowserImportOptions): Promise<RunBrowserImportResult> {
+  const checked = await checkBeforeImport({ zipCheck, signal })
+  if (checked.kind === "cancelled" || checked.kind === "unreadable") return checked
+
+  const validateOptions = { file, zipCheck: checked.zipCheck, signal, skipSignal, store, onValidating, now }
+  if (checked.kind === "invalid") {
+    if (!validate) return checked
+    const result = await validateBeforeImport({ ...validateOptions, validate })
+    if (result.kind === "cancelled" || result.kind === "unreadable") return result
+    return { kind: "invalid", zipCheck: result.zipCheck, message: checked.message, stored: result.stored }
+  }
+
+  const plan = createPlan(checked.zipCheck, file.size)
+  let selection: GTFSImportSelection = plan.selection
+  if (plan.shouldLimit) {
+    const chosen = await untilAborted(choose(plan, checked.zipCheck), signal)
+    if (!chosen || signal?.aborted) return { kind: "cancelled" }
+    selection = chosen
+  }
+  const leftOut = sortLeftOut(
+    plan.files
+      .filter((item) => item.available && !selection[item.name])
+      .map((item) => item.name),
+  ) as GTFSImportFileName[]
+
+  if (!validate) return { kind: "import", zipCheck: checked.zipCheck, plan, selection, leftOut }
+  const result = await validateBeforeImport({ ...validateOptions, validate, leftOut })
+  if (result.kind === "cancelled") return result
+  if (result.kind !== "import") return { kind: "cancelled" }
+  return {
+    kind: "import",
+    zipCheck: result.zipCheck,
+    plan,
+    selection,
+    leftOut,
+    stored: result.stored,
+  }
+}
+
+// Settles with null when the signal aborts (the prompt stays open until the user answers).
+const untilAborted = <T>(promise: Promise<T>, signal?: AbortSignal): Promise<T | null> => {
+  if (!signal) return promise
+  if (signal.aborted) return Promise.resolve(null)
+  return new Promise((resolve, reject) => {
+    const stop = () => resolve(null)
+    signal.addEventListener("abort", stop, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", stop)
+        resolve(value)
+      },
+      (error) => {
+        signal.removeEventListener("abort", stop)
+        reject(error)
+      },
+    )
+  })
 }
 
 // The failure viewer's open state. It opens by itself once per failed import, and only with a report

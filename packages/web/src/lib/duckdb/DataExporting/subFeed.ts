@@ -162,9 +162,16 @@ export type ExportSource = { file: string; columns: string[]; query: string }
 // The export's query for each table present (stops, pathways, routes, stop_times, calendar, trips,
 // calendar_dates), keyed by table name: what a recheck reads to find the affected entities, so it
 // sees exactly the rows the validated files hold.
-export const exportSources = async (conn: any): Promise<Record<string, ExportSource>> => {
+//
+// `leftOut`: the files the user left out of a limited import. They are not in the feed even when the
+// app made an empty table for one (PRAGMA gtfs_empty_calendar), so their tables are skipped.
+export const exportSources = async (
+  conn: any,
+  leftOut: readonly string[] = [],
+): Promise<Record<string, ExportSource>> => {
   const sources: Record<string, ExportSource> = {}
   for (const file of EXPORT_FILES) {
+    if (leftOut.includes(file.file)) continue
     if (!(await checkTablesExist(conn, ["view" in file ? file.view : file.table]))) continue
     sources[file.table] = { file: file.file, ...(await exportQuery(conn, file)) }
   }
@@ -173,15 +180,18 @@ export const exportSources = async (conn: any): Promise<Record<string, ExportSou
 
 // Every file of the edited feed (filter null: the whole export plus shapes.txt), or the sub-feed:
 // stops, pathways, routes, trips, calendar and calendar_dates complete; stop_times and shapes only
-// for the filter's trips, marker stops and shapes.
+// for the filter's trips, marker stops and shapes. Files in `leftOut` are never in it (a header-only
+// stand-in for a file that was not imported would be validated as if it were).
 export const buildFeed = async (
   conn: any,
   filter: SubFeedFilter | null,
   given?: Record<string, ExportSource>,
+  leftOut: readonly string[] = [],
 ): Promise<FeedFile[]> => {
   const files: FeedFile[] = []
-  const sources = given ?? (await exportSources(conn))
+  const sources = given ?? (await exportSources(conn, leftOut))
   for (const file of EXPORT_FILES) {
+    if (leftOut.includes(file.file)) continue
     const source = sources[file.table]
     if (!source) continue
     const { columns, query } = source
@@ -214,7 +224,7 @@ export const buildFeed = async (
     const bytes = await copyCsv(conn, sql)
     files.push({ name: file.file, bytes, rows: countRows(bytes) })
   }
-  if (await checkTablesExist(conn, ["shapes"])) {
+  if (!leftOut.includes("shapes.txt") && (await checkTablesExist(conn, ["shapes"]))) {
     const present = await generateDynamicSelectQuery(conn, "shapes")
     const columns = SHAPE_COLUMNS.filter((col) => present.includes(col))
     if (columns.includes("shape_id")) {

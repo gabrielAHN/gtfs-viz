@@ -14,6 +14,10 @@ export type StoredValidation = {
   // The user chose Skip validation (earlier builds validated every import; kept for their reports).
   skipped?: boolean
   importError?: { title: string; message: string }
+  // The files the user left out of a limited import: not in the feed, so not validated, and the
+  // notices that only say they are absent are not in the report. Rechecks and Validate again use
+  // the same file set. Absent in reports from before: nothing was left out.
+  leftOut?: string[]
   // Restored without notices (too large for sessionStorage).
   noticesDropped?: boolean
   // An edit was saved but its notices were not rechecked (the recheck failed, or the notices were
@@ -66,6 +70,13 @@ export const isStoredValidation = (value: unknown): value is StoredValidation =>
   if (!isOutcome(value.outcome)) return false
   if (value.skipped !== undefined && typeof value.skipped !== "boolean") return false
   if (value.noticesDropped !== undefined && typeof value.noticesDropped !== "boolean") return false
+  const leftOut = value.leftOut
+  if (
+    leftOut !== undefined &&
+    !(Array.isArray(leftOut) && leftOut.every((name) => typeof name === "string"))
+  ) {
+    return false
+  }
   const outdated = value.outdated
   if (outdated !== undefined && !(isObject(outdated) && typeof outdated.reason === "string")) {
     return false

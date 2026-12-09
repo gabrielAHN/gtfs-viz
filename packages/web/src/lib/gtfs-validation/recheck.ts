@@ -26,6 +26,7 @@ import {
   type EntityKind,
   type EntityRef,
 } from "./entities"
+import { dropLeftOutNotices } from "./leftOut"
 import { applyRecheck, replaceAllNotices } from "./recheckMerge"
 import type { RecheckRunner } from "./recheckRunner"
 import { recheckFinished, recheckStarted } from "./recheckState"
@@ -822,20 +823,22 @@ const validateWholeFeed = async (
   signal: AbortSignal,
 ): Promise<StoredValidation> => {
   stats.fallback = true
-  const all = await buildFeed(conn, null, sources)
+  const leftOut = start.leftOut ?? []
+  const all = await buildFeed(conn, null, sources, leftOut)
   for (const file of all) stats.files[file.name] = file.rows
   const whole = await (
     await getRunner()
   )(start.label, all, start.outcome.date, {
     signal,
     resolveRowKeys: true,
+    leftOut,
   })
   if (whole.status !== "complete" || !whole.notices) {
     throw new Error(
       whole.status === "complete" ? "The validation returned no notices" : whole.message,
     )
   }
-  return replaceAllNotices(start, whole.notices)
+  return replaceAllNotices(start, dropLeftOutNotices(whole.notices, leftOut))
 }
 
 // The running batch's stop (stopRechecks).
@@ -874,7 +877,9 @@ const runBatch = async (items: Queued[]) => {
   try {
     const conn = live[live.length - 1].pending.conn
     const scope = mergeScopes(live.map((item) => item.pending))
-    const sources = await exportSources(conn)
+    // The files the user left out of the import are not in the feed, whatever tables exist.
+    const leftOut = start.leftOut ?? []
+    const sources = await exportSources(conn, leftOut)
     const t1 = performance.now()
     let next: StoredValidation
     if (full) {
@@ -890,14 +895,14 @@ const runBatch = async (items: Queued[]) => {
     } else {
       const context = await expandAffected(conn, scope, sources)
       const t2 = performance.now()
-      const files = await buildFeed(conn, context.filter, sources)
+      const files = await buildFeed(conn, context.filter, sources, leftOut)
       const t3 = performance.now()
       for (const key of KEYS) stats.affected[key] = context.affected[key].size
       stats.contextTrips = context.contextTrips
       for (const file of files) stats.files[file.name] = file.rows
       const outcome: ValidationOutcome = await (
         await getRunner()
-      )(start.label, files, start.outcome.date, { signal: controller.signal })
+      )(start.label, files, start.outcome.date, { signal: controller.signal, leftOut })
       const t4 = performance.now()
       stats.ms = { snapshot: t1 - t0, expand: t2 - t1, build: t3 - t2, validate: t4 - t3, total: 0 }
       if (outcome.status !== "complete" || !outcome.notices) {
@@ -905,7 +910,7 @@ const runBatch = async (items: Queued[]) => {
           outcome.status === "complete" ? "The recheck returned no notices" : outcome.message,
         )
       }
-      const rows = withRowKeys(outcome.notices, files)
+      const rows = withRowKeys(dropLeftOutNotices(outcome.notices, leftOut), files)
       stats.notices.sub = rows.length
       const affected = affectedRefs(context.affected)
       const storedRows = start.outcome.status === "complete" ? (start.outcome.notices ?? []) : []
@@ -991,7 +996,11 @@ export const recheckBefore = async (conn: any, seeds: RecheckSeeds): Promise<Pen
   }
   const epoch = epochOf(stored)
   try {
-    const before = await takeSnapshot(conn, normalized, await exportSources(conn))
+    const before = await takeSnapshot(
+      conn,
+      normalized,
+      await exportSources(conn, stored.leftOut ?? []),
+    )
     return { conn, scope: { seeds: normalized, before }, epoch }
   } catch (error) {
     logger.warn("Recheck: could not read the edit's rows before saving:", error)

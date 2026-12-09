@@ -12,6 +12,8 @@ export type RecheckRunOptions = {
   // Reads the row keys of row-level notices from the validator's rows, as the import does
   // (client.ts resolveRowKeys), instead of leaving them to the caller.
   resolveRowKeys?: boolean
+  // Files left out of the import: not in the feed; their notices are not reported (leftOut.ts).
+  leftOut?: readonly string[]
 }
 
 export type RecheckRunner = (
@@ -28,7 +30,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 export const memoryFeedRunner =
   (open: () => Promise<ValidationDuckDB> = () => openValidationDuckDB()): RecheckRunner =>
   async (label, files, date, options = {}) => {
-    const { signal, resolveRowKeys } = options
+    const { signal, resolveRowKeys, leftOut } = options
     const cancelled = (): ValidationOutcome => ({
       label,
       date,
@@ -82,6 +84,7 @@ export const memoryFeedRunner =
           date,
           includeNotices: true,
           resolveRowKeys,
+          leftOut,
           signal,
           prepare: async () => {
             await downloaded(scratch.conn)
