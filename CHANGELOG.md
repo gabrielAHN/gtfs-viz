@@ -22,7 +22,7 @@ Notable changes to GTFS Viz: the web app, the docs site, `@gtfs-viz/duckdb-clien
 
 ### Changed
 
-- The header is one slim row: the Routes, Trips, Stations and Stops tabs, the GitHub and Docs links, the theme switcher and a **Menu** with Import, Export and Validation. Only the Validation item shows the validation count; the Menu button shows **Edited** when the feed has edits. From 768 to 1023 px wide the tabs show only their icons, each named in a tooltip, and below 768 px the side sheet lists the same items.
+- The header is one slim row: the Routes, Trips, Stations and Stops tabs, the GitHub and Docs links, the theme switcher and a **Menu** with Import, Export and Validation. Only the Validation item shows the validation count; the Menu button (☰ below 768 px) shows **Edited** when the feed has edits. From 768 to 1023 px wide the tabs show only their icons, with tooltips, and below 768 px the side sheet lists the same items.
 
 ### Fixed
 
