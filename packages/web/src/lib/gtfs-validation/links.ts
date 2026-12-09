@@ -26,6 +26,8 @@ export type LinkLookup = {
   stops: ReadonlyMap<string, StopLookup>
   // Pathways that exist, with their two ends.
   pathways: ReadonlyMap<string, { fromStopId: string | null; toStopId: string | null }>
+  // Whether the dataset has any pathways (pathways.txt may have been left out of the import).
+  pathwaysImported: boolean
   routes: ReadonlySet<string>
   trips: ReadonlySet<string>
   // A route one of whose trips uses the service; absent when no trip uses it.
@@ -37,6 +39,7 @@ export type LinkLookup = {
 export const emptyLinkLookup = (): LinkLookup => ({
   stops: new Map(),
   pathways: new Map(),
+  pathwaysImported: false,
   routes: new Set(),
   trips: new Set(),
   serviceRoutes: new Map(),
@@ -108,8 +111,14 @@ const stopTarget = (id: string, lookup: LinkLookup, code?: string): LinkTarget |
   if (stop.parentStation) {
     const station = stationOfStop(stop.parentStation, lookup)
     if (station) {
-      // A boarding area is not a node of the flow view (it lists no boarding areas): the parts map.
-      if (code && PATHWAY_LOCATION_CODES.has(code) && stop.locationType !== BOARDING_AREA) {
+      // A boarding area is not a node of the flow view (it lists no boarding areas), and without
+      // pathways in the import the flow has nothing to show: the parts map.
+      if (
+        code &&
+        PATHWAY_LOCATION_CODES.has(code) &&
+        lookup.pathwaysImported &&
+        stop.locationType !== BOARDING_AREA
+      ) {
         return {
           to: "/stations/pathways/flow/column",
           search: { selectedStationId: station, selectedNodeId: id },

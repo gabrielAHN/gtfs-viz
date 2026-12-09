@@ -24,6 +24,7 @@ const l = await load("lib/gtfs-validation/links.ts")
 const lookup = (parts = {}) => ({
   stops: new Map(Object.entries(parts.stops ?? {})),
   pathways: new Map(Object.entries(parts.pathways ?? {})),
+  pathwaysImported: parts.pathwaysImported ?? true,
   routes: new Set(parts.routes ?? []),
   trips: new Set(parts.trips ?? []),
   serviceRoutes: new Map(Object.entries(parts.serviceRoutes ?? {})),
@@ -106,6 +107,14 @@ test("a pathway-graph notice about a location opens the pathways flow with that 
       })
     }
   }
+})
+
+test("without pathways in the import, a location notice keeps the parts map", () => {
+  const none = lookup({ stops: { NODE: stop(3, "LAKE"), LAKE: stop(1) }, pathwaysImported: false })
+  assert.deepEqual(l.noticeLinkTarget(ref("stop", "NODE"), none, "pathway_dangling_generic_node"), {
+    to: "/stations/parts/map",
+    search: { selectedStationId: "LAKE", selectedNodeId: "NODE" },
+  })
 })
 
 test("a boarding area is not a node of the pathways flow: its notice keeps the parts map", () => {

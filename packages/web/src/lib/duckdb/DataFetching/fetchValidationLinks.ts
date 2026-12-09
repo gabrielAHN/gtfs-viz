@@ -106,6 +106,8 @@ export const fetchValidationLinks = async (conn: any, ids: LinkIds): Promise<Lin
       })
     }
   }
+  const pathwaysImported =
+    (await optionalRows(conn, "SELECT pathway_id FROM PathwaysView LIMIT 1")).length > 0
   const stopIds = new Set(ids.stops)
   for (const { fromStopId, toStopId } of pathways.values()) {
     if (fromStopId) stopIds.add(fromStopId)
@@ -133,5 +135,5 @@ export const fetchValidationLinks = async (conn: any, ids: LinkIds): Promise<Lin
       : new Set<string>(),
     firstBy(conn, "service_id", "route_id", ids.services),
   ])
-  return { ...lookup, stops, pathways, routes, trips, serviceRoutes, shapeTrips }
+  return { ...lookup, stops, pathways, pathwaysImported, routes, trips, serviceRoutes, shapeTrips }
 }
