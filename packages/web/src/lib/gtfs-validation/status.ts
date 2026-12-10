@@ -56,6 +56,10 @@ const isOutcome = (value: unknown): value is ValidationOutcome => {
   if (!isObject(value)) return false
   if (typeof value.status !== "string" || !OUTCOME_STATUSES.has(value.status)) return false
   if (typeof value.label !== "string" || typeof value.date !== "string") return false
+  if (value.status === "too-large") {
+    const figures = [value.sizeBytes, value.limitBytes, value.estimatedBytes, value.budgetBytes]
+    if (!figures.every((figure) => figure === undefined || typeof figure === "number")) return false
+  }
   if (value.status !== "complete") return typeof value.message === "string"
   const counts = value.counts
   return (

@@ -351,8 +351,11 @@ test("the memory check refuses a feed over the validation budget before register
   assert.equal(check.fits, false)
   assert.equal(outcome.status, "too-large")
   assert.equal(outcome.fileName, "stop_times.txt")
-  assert.equal(outcome.sizeBytes, check.estimatedBytes)
-  assert.equal(outcome.limitBytes, v.VALIDATION_MEMORY_BUDGET_BYTES)
+  // The memory refusal's own fields; sizeBytes/limitBytes stay a file's size and its limit.
+  assert.equal(outcome.estimatedBytes, check.estimatedBytes)
+  assert.equal(outcome.budgetBytes, v.VALIDATION_MEMORY_BUDGET_BYTES)
+  assert.equal(outcome.sizeBytes, undefined)
+  assert.equal(outcome.limitBytes, undefined)
   assert.equal(
     outcome.message,
     v.memoryTooLargeMessage(check.estimatedBytes, v.VALIDATION_MEMORY_BUDGET_BYTES, "bart.zip"),

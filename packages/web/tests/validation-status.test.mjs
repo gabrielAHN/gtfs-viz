@@ -714,3 +714,39 @@ test("the report dialog state tells its subscribers about every change", () => {
   dialog.setOpen(true)
   assert.deepEqual(seen, [true, false])
 })
+
+test("a too-large report stored before the memory check (file size and limit) still reads", async () => {
+  // Stored by the stop_times.txt size guard: sizeBytes/limitBytes are the file's size and limit.
+  const old = stored(
+    problem("too-large", {
+      fileName: "stop_times.txt",
+      sizeBytes: 808_900_000,
+      limitBytes: 500_000_000,
+    }),
+  )
+  // The memory refusal: estimatedBytes/budgetBytes.
+  const memory = stored(
+    problem("too-large", {
+      fileName: "stop_times.txt",
+      estimatedBytes: 4_408_060_000,
+      budgetBytes: 3_500_000_000,
+    }),
+  )
+  for (const value of [old, memory]) {
+    const storage = fakeStorage(Infinity, { gtfs_validation_status: JSON.stringify(value) })
+    const status = await loadStatus(storage)
+    assert.deepEqual(status.getValidationStatus(), value)
+    assert.equal(
+      status.statusBadge(value).label,
+      "Validation: too large to validate in the browser",
+    )
+  }
+  // A too-large outcome with a non-number figure is not a stored report.
+  for (const field of ["sizeBytes", "limitBytes", "estimatedBytes", "budgetBytes"]) {
+    const bad = stored(problem("too-large", { fileName: "stop_times.txt", [field]: "1" }))
+    const status = await loadStatus(
+      fakeStorage(Infinity, { gtfs_validation_status: JSON.stringify(bad) }),
+    )
+    assert.equal(status.getValidationStatus(), null, field)
+  }
+})

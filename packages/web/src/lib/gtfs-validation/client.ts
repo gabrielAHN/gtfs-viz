@@ -124,8 +124,13 @@ export type ValidationOutcome =
       status: "too-large"
       message: string
       fileName: string
-      sizeBytes: number
-      limitBytes: number
+      // The memory check (memory.ts): the validated files' estimated memory and the budget.
+      estimatedBytes?: number
+      budgetBytes?: number
+      // The stop_times.txt size guard, and every too-large report stored before the memory check:
+      // the file's size and its limit.
+      sizeBytes?: number
+      limitBytes?: number
     })
   | (OutcomeBase & { status: "unavailable"; message: string; detail?: string })
   | (OutcomeBase & { status: "out-of-memory"; message: string; detail: string })
@@ -518,8 +523,8 @@ export async function validateGTFSFeed(
       status: "too-large",
       message: memoryTooLargeMessage(check.estimatedBytes, budgetBytes, label),
       fileName: sizes.has("stop_times.txt") ? "stop_times.txt" : largest,
-      sizeBytes: check.estimatedBytes,
-      limitBytes: budgetBytes,
+      estimatedBytes: check.estimatedBytes,
+      budgetBytes,
     }
   }
 
