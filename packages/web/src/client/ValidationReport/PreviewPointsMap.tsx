@@ -43,8 +43,9 @@ export const fitView = (
   const zoomLat = Math.log2(
     ((height / 512) * (180 / dLat)) / (1 / Math.max(Math.cos((centreLat * Math.PI) / 180), 0.05)),
   )
-  // One point, or points a metre apart: a street-level view, never a blank basemap.
-  const zoom = Math.min(17, Math.max(2, Math.min(zoomLon, zoomLat) - 0.6))
+  // One point, or points a few metres apart: a street-level view (the basemap overzooms past 17),
+  // never a blank basemap.
+  const zoom = Math.min(19, Math.max(2, Math.min(zoomLon, zoomLat) - 0.6))
   return {
     viewState: {
       longitude: (minLon + maxLon) / 2,
@@ -119,20 +120,6 @@ export default function PreviewPointsMap({
             widthUnits: "pixels",
           }),
         )
-      list.push(
-        new ScatterplotLayer({
-          id: "notice-matches",
-          data: preview.matches,
-          getPosition: (d: { lon: number; lat: number }) => [d.lon, d.lat],
-          getFillColor: MATCH,
-          getRadius: 6,
-          radiusUnits: "pixels",
-          stroked: true,
-          getLineColor: [255, 255, 255, 255],
-          getLineWidth: 1.5,
-          lineWidthUnits: "pixels",
-        }),
-      )
     }
     if (context.length > 0)
       list.push(
@@ -149,6 +136,7 @@ export default function PreviewPointsMap({
           lineWidthUnits: "pixels",
         }),
       )
+    const labelled = marked.map((p, i) => ({ ...p, side: i % 2 === 0 ? -1 : 1 }))
     list.push(
       new ScatterplotLayer({
         id: "notice-highlight-points",
@@ -164,12 +152,16 @@ export default function PreviewPointsMap({
       }),
       new TextLayer({
         id: "notice-highlight-labels",
-        data: marked,
+        data: labelled,
         getPosition: (d: { lon: number; lat: number }) => [d.lon, d.lat],
         getText: (d: { label: string }) => stripAccents(d.label).slice(0, 28),
         getSize: 12,
         getColor: isDark ? [255, 255, 255, 255] : [30, 30, 30, 255],
-        getPixelOffset: [0, -20],
+        // Neighbouring labels sit on either side of their markers: stops a few metres apart would
+        // otherwise print one over the other.
+        getTextAnchor: (d: { side: number }) => (d.side < 0 ? "end" : "start"),
+        getAlignmentBaseline: "bottom",
+        getPixelOffset: (d: { side: number }) => [d.side * 10, -14],
         fontFamily: "system-ui, sans-serif",
         fontWeight: 700,
         outlineWidth: 3,
@@ -178,6 +170,22 @@ export default function PreviewPointsMap({
         pickable: false,
       }),
     )
+    // The match of each stop is drawn over the stop: a stop on its shape would hide it otherwise.
+    if (preview.matches.length > 0)
+      list.push(
+        new ScatterplotLayer({
+          id: "notice-matches",
+          data: preview.matches,
+          getPosition: (d: { lon: number; lat: number }) => [d.lon, d.lat],
+          getFillColor: MATCH,
+          getRadius: 5,
+          radiusUnits: "pixels",
+          stroked: true,
+          getLineColor: [255, 255, 255, 255],
+          getLineWidth: 1.5,
+          lineWidthUnits: "pixels",
+        }),
+      )
     return list
   }, [preview, isDark])
 
