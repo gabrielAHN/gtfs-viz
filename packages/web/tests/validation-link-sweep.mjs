@@ -12,7 +12,7 @@
 // a screenshot per code and the raw rows; <tables dir> gets codes.json and codes.md. A feed that
 // fails to import ("File Validation Error" or "GTFS import failed") opens the report dialog, which
 // has no Open links by design: it is recorded as "import failed". With GTFS_SWEEP_RECOMMENDED a
-// feed over the browser import limit is imported with the prompt's recommended files.
+// feed over the browser memory limit is imported with the prompt's recommended files.
 //
 // Verdict per code (first row of its notices):
 //   OK       the link's subject is selected on the landing view and, where the view has a selection
@@ -140,7 +140,7 @@ const bodyText = (page) =>
 const importFeed = async (page, path) => {
   await page.locator('input[type="file"]').setInputFiles(path)
   const dialog = page.getByRole("dialog", { name: "Validation report" })
-  const prompt = page.getByText("Browser import limit")
+  const prompt = page.getByText(/Browser (memory|import) limit/)
   const limit = 25 * 60_000
   const started = Date.now()
   while (Date.now() - started < limit) {

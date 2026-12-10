@@ -4083,6 +4083,66 @@ try {
       await failed.context.close()
     },
   )
+
+  await scenario(
+    "52 without stop_times.txt a two-trip notice opens the first trip alone, with its note",
+    async (s) => {
+      // The compare view shows how two trips' stop times differ: with stop_times.txt left out it would
+      // show nothing, so the link opens the first trip and says why. The stored report gets a
+      // duplicate_trips notice (as scenario 40 does): a feed without stop times has none of its own.
+      const { page, context } = await pairsSession("pairs-no-stop-times", { noStopTimes: true })
+      await page.evaluate(() => {
+        const value = JSON.parse(sessionStorage.getItem("gtfs_validation_status"))
+        value.outcome.notices.push({
+          code: "duplicate_trips",
+          severity: "WARNING",
+          filename: null,
+          csvRowNumber: null,
+          notice: JSON.stringify({
+            csvRowNumberTripId1FirstStopTime: 2,
+            csvRowNumberTripId2FirstStopTime: 3,
+            tripId1: "T1",
+            tripId2: "T2",
+          }),
+        })
+        const row = value.outcome.summary.find((entry) => entry.code === "duplicate_trips")
+        if (row) row.totalNotices += 1
+        else
+          value.outcome.summary.push({
+            code: "duplicate_trips",
+            severity: "WARNING",
+            totalNotices: 1,
+          })
+        value.outcome.counts.warnings += 1
+        sessionStorage.setItem("gtfs_validation_status", JSON.stringify(value))
+      })
+      await page.reload()
+      await menuButton(page).waitFor({ timeout: 120_000 })
+      await loadedNotices(page, "duplicate_trips")
+      const link = noticeTable(page, "duplicate_trips")
+        .getByRole("link", { name: /^Open / })
+        .first()
+      assert.equal(await link.innerText(), "Open trip T1")
+      const cell = link.locator('xpath=ancestor::td[@data-testid="notice-open-cell"]')
+      const note = await cell.getByTestId("link-note").innerText()
+      assert.equal(
+        note,
+        "Stop times not imported: trips cannot be compared, so only trip T1 is opened",
+      )
+      s.entry.data = { note }
+      await s.shot(page, "52-row")
+      await link.click()
+      await page.waitForFunction(() => location.pathname !== "/validation")
+      const url = new URL(page.url())
+      assert.equal(url.pathname, "/trips/table")
+      assert.equal(url.searchParams.get("selectedTripId"), "T1")
+      assert.equal(url.searchParams.get("compareTripIds"), null)
+      assert.equal(await page.locator("[data-compare-trip]").count(), 0)
+      s.entry.data.landed = url.pathname + url.search
+      await s.shot(page, "52-landed")
+      await context.close()
+    },
+  )
 } catch (error) {
   result.failure = String(error?.stack || error)
 } finally {

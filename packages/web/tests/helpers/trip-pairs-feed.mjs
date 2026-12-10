@@ -100,7 +100,7 @@ const keepRows = (text) =>
     )
     .join("\n")
 
-export const tripPairsFeedFiles = ({ duplicateTripId = false } = {}) => {
+export const tripPairsFeedFiles = ({ duplicateTripId = false, noStopTimes = false } = {}) => {
   const files = {
     ...FIXTURE,
     "trips.txt": keepRows(FIXTURE["trips.txt"]),
@@ -128,6 +128,10 @@ export const tripPairsFeedFiles = ({ duplicateTripId = false } = {}) => {
     files["trips.txt"] += "R1,SV,T1,B1\n"
     files["stop_times.txt"] += "T1,08:00:00,08:00:00,S1,1\nT1,08:10:00,08:10:00,S2,2\n"
   }
+  // stop_times.txt left out of the feed, as when the import prompt leaves it out.
+  if (noStopTimes) delete files["stop_times.txt"]
+  // stop_times.txt left out of the feed, as when the import prompt leaves it out.
+  if (noStopTimes) delete files["stop_times.txt"]
   return files
 }
 

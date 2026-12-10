@@ -31,6 +31,9 @@ export type LinkLookup = {
   pathways: ReadonlyMap<string, { fromStopId: string | null; toStopId: string | null }>
   // Whether the dataset has any pathways (pathways.txt may have been left out of the import).
   pathwaysImported: boolean
+  // Whether the dataset has any stop times (stop_times.txt may have been left out of the import):
+  // without them the trips view has nothing to compare.
+  stopTimesImported: boolean
   routes: ReadonlySet<string>
   trips: ReadonlySet<string>
   // A route one of whose trips uses the service; absent when no trip uses it.
@@ -43,6 +46,7 @@ export const emptyLinkLookup = (): LinkLookup => ({
   stops: new Map(),
   pathways: new Map(),
   pathwaysImported: false,
+  stopTimesImported: false,
   routes: new Set(),
   trips: new Set(),
   serviceRoutes: new Map(),
@@ -266,6 +270,14 @@ const twoTripLink = (code: string, lookup: LinkLookup, a: string, b: string): No
   if (!hasA || !hasB) {
     if (!hasA && !hasB) return null
     return single(hasA ? a : b, `Trip ${hasA ? b : a} is not in the dataset`)
+  }
+  // The compare view shows how two trips' stop times differ: with no stop times there is nothing to
+  // see, so the first trip opens alone and the note says why.
+  if (!lookup.stopTimesImported) {
+    return single(
+      a,
+      `Stop times not imported: trips cannot be compared, so only trip ${a} is opened`,
+    )
   }
   const view = TWO_TRIP_VIEWS[code]
   return {
