@@ -264,10 +264,35 @@ const padded = async (path) => {
   const zip = await JSZip.loadAsync(await readFile(path))
   const added = []
   for (const [name, body] of Object.entries(PAD)) {
-    if (!zip.file(name)) {
-      zip.file(name, body)
-      added.push(name)
+    if (zip.file(name)) continue
+    let content = body
+    if (name === "stops.txt" && zip.file("stop_times.txt")) {
+      // Every stop the feed's stop times name, on a grid about 1 km apart, so a preview has stops to
+      // draw (the fixture feeds have none when stops.txt was left out).
+      const lines = (await zip.file("stop_times.txt").async("string"))
+        .split(/\r?\n/)
+        .filter(Boolean)
+      const header = lines[0].split(",")
+      const at = header.indexOf("stop_id")
+      const ids = [
+        ...new Set(
+          lines
+            .slice(1)
+            .map((line) => line.split(",")[at])
+            .filter(Boolean),
+        ),
+      ].sort()
+      if (at >= 0 && ids.length > 0) {
+        content = `stop_id,stop_name,stop_lat,stop_lon\r\n${ids
+          .map(
+            (id, i) =>
+              `${id},Stop ${id},${(40 + (i % 5) * 0.009).toFixed(4)},${(-74 + Math.floor(i / 5) * 0.012).toFixed(4)}`,
+          )
+          .join("\r\n")}\r\n`
+      }
     }
+    zip.file(name, content)
+    added.push(name)
   }
   return { bytes: await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" }), added }
 }
@@ -417,17 +442,18 @@ try {
     log(`FEED ${entry.name}`)
     let session = await openApp({ width: 1280, height: 900 })
     let path = entry.path
-    let ok = await importFeed(session.page, path)
-    if (!ok) {
-      info.firstImportFailed = true
-      await session.context.close()
-      const pad = await padded(entry.path)
-      const paddedPath = join(outDir, `${entry.name}-padded.zip`)
-      await writeFile(paddedPath, pad.bytes)
+    // A feed that lacks files other files need is padded first: the fixture feeds hold only the files
+    // their test reads, and the preview needs the trip's rows (stop times, trips) to be imported.
+    let ok = false
+    const pad = await padded(entry.path)
+    if (pad.added.length > 0) {
       info.padded = pad.added
+      await session.context.close()
+      path = join(outDir, `${entry.name}-padded.zip`)
+      await writeFile(path, pad.bytes)
       session = await openApp({ width: 1280, height: 900 })
-      ok = await importFeed(session.page, paddedPath)
     }
+    ok = await importFeed(session.page, path)
     info.imported = ok
     if (!ok) {
       log(`  import failed even with ${info.padded.join(", ")} added`)
@@ -460,6 +486,8 @@ try {
         if (row.toggles === 0) {
           row.result = "no toggle"
           row.ok = false
+          row.shot = `${entry.name}__${code}__no-toggle.png`
+          await page.screenshot({ path: join(outDir, "shots", row.shot), fullPage: true })
           continue
         }
         await toggles.first().click()
@@ -472,12 +500,25 @@ try {
           summary: got.summary,
           notes: got.notes,
         })
+        // A stop time with a location_id and no stop_id (flexible service) has no stop to mark: both
+        // sides are then empty, which the table says.
+        const same = (a, b) => (a ?? "") === (b ?? "")
+        // A trip section is drawn from its earlier stop to its later one, whichever way the notice names
+        // them (unsorted_stop_times lists the rows in file order): its two ends are compared as a pair.
+        const ends = (a, b) => (got.kind === "trip-section" ? [a, b].sort() : [a, b])
+        const [gotA, gotB] = ends(got.from ?? "", got.to ?? "")
+        const [wantA, wantB] =
+          expected === null ? [null, null] : ends(expected[0] ?? "", expected[1] ?? "")
         row.ok =
-          got.state === "ready" &&
-          expected !== null &&
-          got.from === expected[0] &&
-          got.to === expected[1]
-        row.result = row.ok ? "match" : got.state !== "ready" ? `state ${got.state}` : "ids differ"
+          got.state === "ready" && expected !== null && same(gotA, wantA) && same(gotB, wantB)
+        const noStop = expected !== null && !expected[0] && !expected[1]
+        row.result = row.ok
+          ? noStop
+            ? "match (no stop id: a stop time with a location_id)"
+            : "match"
+          : got.state !== "ready"
+            ? `state ${got.state}`
+            : "ids differ"
         // Screenshots: 1280 light for every feed; the first feed of a code also dark and at 390 px.
         const firstOfCode = !sweptCodes.has(code)
         await page.waitForTimeout(3000)

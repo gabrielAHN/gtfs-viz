@@ -82,11 +82,12 @@ const sequencesOfRows = async (
   rows: readonly number[],
 ): Promise<Map<number, { sequence: number; stopId: string }>> => {
   const found = new Map<number, { sequence: number; stopId: string }>()
-  // A table without csv_row_number cannot tell its rows: the preview then reports the section as not found.
+  // The import numbers the file's rows in row_id (the first data row is 1): the file's row N, with its
+  // header as row 1, is row_id N - 1. A failed read reports the section as not found.
   const result = await rowsOf(
     conn,
-    `SELECT csv_row_number AS row, stop_sequence, stop_id FROM stop_times
-     WHERE trip_id = ${quote(tripId)} AND csv_row_number IN (${rows.join(", ")})`,
+    `SELECT row_id + 1 AS row, stop_sequence, stop_id FROM stop_times
+     WHERE trip_id = ${quote(tripId)} AND row_id IN (${rows.map((row) => row - 1).join(", ")})`,
   ).catch(() => [])
   for (const row of result) {
     const sequence = number(row.stop_sequence)
