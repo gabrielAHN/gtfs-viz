@@ -78,6 +78,10 @@
 //     (GTFS_PARIS_VALIDATE_AGAIN=1 also runs Validate again on Paris, which crashes the tab)
 //   27 stop_times.txt, calendar.txt and calendar_dates.txt left out
 //   28 stop_times.txt and shapes.txt left out
+//   37-41 the Validation page's notice tables (helpers/trip-pairs-feed.mjs: two-trip notices): the Open
+//     column is first; GTFS Viz column labels (data-field keeps the validator's name); duplicate_trips and
+//     block_trips_with_overlapping_stop_times open the trips view comparing both trips; a duplicated trip
+//     id opens that trip alone with a note; the left Open column at 390 and 1280 px, light and dark
 // Writes <out>/result.json, the screenshots and the downloaded report files.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
@@ -4390,6 +4394,321 @@ try {
       } finally {
         await context.close()
       }
+    },
+  )
+
+  // --- agent/notice-table scenarios ---
+  // 37-41 (worker L, branch agent/notice-table): the Validation page's notice tables, on
+  // helpers/trip-pairs-feed.mjs (the extension's routescal-blocks fixture: block_trips_with_overlapping_stop_times
+  // T1/T2, T6/T7, T9/T8, T10/T11, T20/T21 and duplicate_trips T10/T11, T10/T12, T10/T13).
+  //   37 Open is the first column: its header is first, each row's first cell holds its link
+  //   38 GTFS Viz column labels with data-field and the validator's name as the title; the stored notices keep theirs
+  //   39 two-trip notices open compare mode with both trips (timeline for overlapping block trips)
+  //   40 a duplicated trip id opens that trip alone with its note
+  //   41 the left Open column at 390 and 1280 px, light and dark; the importer's report has no Open column
+  const { tripPairsFeedZip } = await import("./helpers/trip-pairs-feed.mjs")
+  const pairsSession = async (name, options) => {
+    const zip = join(outDir, `${name}.zip`)
+    await writeFile(zip, await tripPairsFeedZip(options))
+    const { page, context } = await openApp()
+    await upload(page, zip)
+    await waitForApp(page)
+    return { page, context }
+  }
+  const headerCells = (page, code) =>
+    noticeTable(page, code)
+      .locator("thead th")
+      .evaluateAll((ths) =>
+        ths.map((th) => ({
+          text: th.textContent.trim(),
+          field: th.getAttribute("data-field"),
+          title: th.getAttribute("title"),
+          x: Math.round(th.getBoundingClientRect().x),
+        })),
+      )
+  // The Validation page's notice table of `code`, its links loaded.
+  const loadedNotices = async (page, code) => {
+    await validationPage(page, `?code=${code}`)
+    await noticeTable(page, code).waitFor({ timeout: 60_000 })
+    await noticeTable(page, code)
+      .getByRole("link", { name: /^Open / })
+      .first()
+      .waitFor({ timeout: 60_000 })
+    return noticeTable(page, code)
+  }
+  const darkMode = (page, dark) =>
+    page.evaluate((want) => document.documentElement.classList.toggle("dark", want), dark)
+  const BLOCK = "block_trips_with_overlapping_stop_times"
+
+  await scenario("37 the Open column is the first column of every notice table", async (s) => {
+    const { page, context } = await pairsSession("pairs", {})
+    s.entry.data = {}
+    for (const code of ["duplicate_trips", BLOCK, "missing_recommended_field"]) {
+      const table = await loadedNotices(page, code)
+      const headers = await headerCells(page, code)
+      s.entry.data[code] = headers.map((h) => h.text)
+      assert.deepEqual(
+        headers.slice(0, 2).map((h) => h.text),
+        ["Open", "Subject"],
+        `${code}: Open, then Subject`,
+      )
+      const rows = await table.locator("tbody tr").count()
+      for (let i = 0; i < rows; i++) {
+        const first = table.locator("tbody tr").nth(i).locator("td").first()
+        assert.equal(
+          await first.getAttribute("data-testid"),
+          "notice-open-cell",
+          `${code} row ${i}`,
+        )
+        assert.equal(
+          await table
+            .locator("tbody tr")
+            .nth(i)
+            .locator('[data-testid="notice-open-cell"]')
+            .count(),
+          1,
+        )
+        if (code !== "missing_recommended_field") {
+          assert.equal(await first.getByRole("link").count(), 1, `${code} row ${i} holds its link`)
+        }
+      }
+    }
+    await s.shot(page, "37-open-first")
+    await context.close()
+  })
+
+  await scenario(
+    "38 notice columns carry GTFS Viz labels; the stored notices keep the validator's names",
+    async (s) => {
+      const { page, context } = await pairsSession("pairs", {})
+      await loadedNotices(page, BLOCK)
+      const headers = await headerCells(page, BLOCK)
+      s.entry.data.headers = headers
+      const byField = Object.fromEntries(headers.filter((h) => h.field).map((h) => [h.field, h]))
+      for (const [field, label] of Object.entries({
+        blockId: "Block ID",
+        csvRowNumberA: "Row A",
+        csvRowNumberB: "Row B",
+        intersection: "Intersection",
+        serviceIdA: "Service ID A",
+        serviceIdB: "Service ID B",
+        tripIdA: "Trip ID A",
+        tripIdB: "Trip ID B",
+      })) {
+        assert.ok(byField[field], `${field} column`)
+        assert.equal(byField[field].text, label, field)
+        assert.equal(byField[field].title, field, `${field}: the validator's name as the title`)
+      }
+      await loadedNotices(page, "missing_recommended_field")
+      const other = await headerCells(page, "missing_recommended_field")
+      s.entry.data.other = other.map((h) => [h.field, h.text])
+      assert.deepEqual(
+        other.filter((h) => h.field).map((h) => [h.field, h.text]),
+        [
+          ["csvRowNumber", "Row"],
+          ["fieldName", "Field"],
+          ["filename", "File"],
+        ].sort(
+          (a, b) =>
+            other.findIndex((h) => h.field === a[0]) - other.findIndex((h) => h.field === b[0]),
+        ),
+      )
+      // The stored report (and so the downloaded JSON) is what the validator wrote.
+      const notices = await storedNotices(page)
+      const block = notices.find((n) => n.code === BLOCK)
+      assert.deepEqual(Object.keys(block.fields).sort(), [
+        "blockId",
+        "csvRowNumberA",
+        "csvRowNumberB",
+        "intersection",
+        "serviceIdA",
+        "serviceIdB",
+        "tripIdA",
+        "tripIdB",
+      ])
+      await s.shot(page, "38-labels")
+      await context.close()
+    },
+  )
+
+  // The trips view's state after a compare link: the selected trip, the compare chips, the active tab.
+  const compareLanding = async (page, selected, compared, view) => {
+    await page.waitForFunction(
+      ({ ids }) =>
+        ids.every((id) => document.querySelector(`[data-compare-trip="${id}"]`)) &&
+        document.body.innerText.includes("Timetable"),
+      { ids: compared },
+      { timeout: 60_000 },
+    )
+    const header = await pageText(page)
+    assert.match(header, new RegExp(`${selected} .*Timetable`))
+    const chips = await page
+      .locator("[data-compare-trip]")
+      .evaluateAll((els) => els.map((el) => el.getAttribute("data-compare-trip")))
+    assert.deepEqual(chips, compared)
+    const tab = await page
+      .getByRole("tab", { selected: true })
+      .evaluateAll((els) => els.map((el) => el.textContent.trim()))
+    assert.ok(tab.includes(view), `the ${view} tab is active (${tab})`)
+    return { chips, tab }
+  }
+
+  await scenario("39 two-trip notices open the trips view comparing both trips", async (s) => {
+    const { page, context } = await pairsSession("pairs", {})
+    s.entry.data = {}
+    for (const [code, key, name, selected, compared, view, expectedSearch] of [
+      [
+        BLOCK,
+        "block-T1-T2",
+        "Open trips T1 and T2 compared",
+        "T1",
+        ["T2"],
+        "Timeline",
+        "?selectedTripId=T1&compareTripIds=T2&view=timeline",
+      ],
+      [
+        "duplicate_trips",
+        "dup-T10-T11",
+        "Open trips T10 and T11 compared",
+        "T10",
+        ["T11"],
+        "Timetable",
+        "?selectedTripId=T10&compareTripIds=T11",
+      ],
+    ]) {
+      const { url } = await (async () => {
+        await loadedNotices(page, code)
+        const link = noticeTable(page, code).getByRole("link", { name, exact: true })
+        await link.waitFor({ timeout: 60_000 })
+        await link.click()
+        await page.waitForFunction(() => location.pathname !== "/validation", undefined, {
+          timeout: 30_000,
+        })
+        return { url: new URL(page.url()) }
+      })()
+      assert.equal(url.pathname, "/trips/table")
+      assert.equal(url.search, expectedSearch.replace(/selectedTripId=(\w+)/, "selectedTripId=$1"))
+      s.entry.data[key] = {
+        landed: url.pathname + url.search,
+        ...(await compareLanding(page, selected, compared, view)),
+      }
+      await s.shot(page, `39-${key}`)
+    }
+    // Every row of both codes opens a comparison of the two trips its own fields name.
+    for (const code of [BLOCK, "duplicate_trips"]) {
+      await loadedNotices(page, code)
+      const links = await noticeTable(page, code)
+        .getByRole("link", { name: /^Open trips / })
+        .evaluateAll((as) => as.map((a) => a.getAttribute("aria-label")))
+      const fieldNames = code === BLOCK ? ["tripIdA", "tripIdB"] : ["tripId1", "tripId2"]
+      const expected = (await storedNotices(page))
+        .filter((n) => n.code === code)
+        .map((n) => `Open trips ${n.fields[fieldNames[0]]} and ${n.fields[fieldNames[1]]} compared`)
+      assert.deepEqual([...links].sort(), [...expected].sort(), code)
+      s.entry.data[`${code}-links`] = links
+    }
+    await context.close()
+  })
+
+  await scenario("40 a duplicated trip id opens that trip alone, with its note", async (s) => {
+    // A feed with a duplicated trip id does not import (generated-duplicate-key fails by design), so
+    // the page has no such notice to click: the stored report gets the fixture's own duplicate_trips
+    // notice (tripId1 and tripId2 both T1, csv rows 2 and 2) beside the feed's real ones, then reloads.
+    const { page, context } = await pairsSession("pairs", {})
+    await page.evaluate(() => {
+      const value = JSON.parse(sessionStorage.getItem("gtfs_validation_status"))
+      value.outcome.notices.push({
+        code: "duplicate_trips",
+        severity: "WARNING",
+        filename: null,
+        csvRowNumber: null,
+        notice: JSON.stringify({
+          csvRowNumberTripId1FirstStopTime: 2,
+          csvRowNumberTripId2FirstStopTime: 2,
+          tripId1: "T1",
+          tripId2: "T1",
+        }),
+      })
+      const row = value.outcome.summary.find((entry) => entry.code === "duplicate_trips")
+      row.totalNotices += 1
+      value.outcome.counts.warnings += 1
+      sessionStorage.setItem("gtfs_validation_status", JSON.stringify(value))
+    })
+    await page.reload()
+    await menuButton(page).waitFor({ timeout: 120_000 })
+    await loadedNotices(page, "duplicate_trips")
+    const table = noticeTable(page, "duplicate_trips")
+    const link = table.getByRole("link", { name: "Open trip T1", exact: true })
+    await link.waitFor({ timeout: 60_000 })
+    const cell = link.locator('xpath=ancestor::td[@data-testid="notice-open-cell"]')
+    const note = await cell.getByTestId("link-note").innerText()
+    assert.equal(note, "Both notices name trip T1: its id is duplicated")
+    s.entry.data.note = note
+    await s.shot(page, "40-row")
+    await link.click()
+    await page.waitForFunction(() => location.pathname !== "/validation")
+    const url = new URL(page.url())
+    assert.equal(url.pathname, "/trips/table")
+    assert.equal(url.searchParams.get("selectedTripId"), "T1")
+    assert.equal(url.searchParams.get("compareTripIds"), null)
+    await landed(page, /T1 .*Timetable/)
+    assert.equal(await page.locator("[data-compare-trip]").count(), 0)
+    s.entry.data.landed = url.pathname + url.search
+    await s.shot(page, "40-landed")
+    await context.close()
+  })
+
+  await scenario(
+    "41 the Open column at the left: 390 and 1280 px, light and dark; the importer's report has none",
+    async (s) => {
+      const { page, context } = await pairsSession("pairs", {})
+      s.entry.data = {}
+      for (const [width, height] of [
+        [1280, 900],
+        [390, 844],
+      ]) {
+        await page.setViewportSize({ width, height })
+        for (const dark of [false, true]) {
+          await darkMode(page, dark)
+          const table = await loadedNotices(page, BLOCK)
+          const box = await table.locator("thead th").first().boundingBox()
+          const container = await table.locator("table").evaluate((el) => {
+            const wrap = el.parentElement
+            return { left: wrap.getBoundingClientRect().left, scrollLeft: wrap.scrollLeft }
+          })
+          const link = table.getByRole("link", { name: /^Open trips / }).first()
+          const linkBox = await link.boundingBox()
+          const key = `${width}-${dark ? "dark" : "light"}`
+          s.entry.data[key] = { openHeader: box, link: linkBox, container }
+          assert.ok(
+            linkBox.x >= 0 && linkBox.x + linkBox.width <= width,
+            `${key}: the link is on screen`,
+          )
+          assert.ok(Math.abs(box.x - container.left) < 2, `${key}: Open is the table's left edge`)
+          assert.equal(container.scrollLeft, 0)
+          await s.shot(page, `41-${key}`)
+        }
+      }
+      await darkMode(page, false)
+      await context.close()
+
+      // The importer's report: the same table without an Open column, labelled the same way.
+      const failed = await openApp()
+      await upload(failed.page, feed("bart-stops-no-stop-id.zip"))
+      const dialog = failed.page.getByRole("dialog", { name: "Validation report" })
+      await dialog.waitFor({ timeout: 180_000 })
+      const toggle = dialog.getByRole("button", { name: /^Show notices of / }).first()
+      await toggle.click()
+      const headers = await dialog
+        .locator("table table thead th, [data-testid^='notices-'] thead th")
+        .evaluateAll((ths) => ths.map((th) => th.textContent.trim()))
+      s.entry.data.dialogHeaders = headers
+      assert.ok(
+        headers.length > 0 && headers[0] === "Subject" && !headers.includes("Open"),
+        String(headers),
+      )
+      await s.shot(failed.page, "41-importer-report")
+      await failed.context.close()
     },
   )
 } catch (error) {

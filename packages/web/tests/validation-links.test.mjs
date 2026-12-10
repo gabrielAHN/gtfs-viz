@@ -84,12 +84,16 @@ test("a stop with a parent station links to the station's parts, with the part s
   })
 })
 
-test("any other stop links to the stops map with the stop selected", () => {
-  for (const id of ["ALONE", "ORPHAN", "CHILD_OF_STOP"]) {
-    assert.deepEqual(l.noticeLinkTarget(ref("stop", id), data), {
-      to: "/stops/map",
-      search: { selectedStopId: id },
-    })
+test("a stop with no parent links to the stops map with the stop selected", () => {
+  assert.deepEqual(l.noticeLinkTarget(ref("stop", "ALONE"), data), {
+    to: "/stops/map",
+    search: { selectedStopId: "ALONE" },
+  })
+})
+
+test("a stop with a parent that is no station has no view: the stops map lists parentless stops only", () => {
+  for (const id of ["ORPHAN", "CHILD_OF_STOP"]) {
+    assert.equal(l.noticeLinkTarget(ref("stop", id), data), null)
   }
 })
 
@@ -188,10 +192,11 @@ test("a service links to the service view of a route that uses it", () => {
   })
 })
 
-test("a shape links to the trip link of a trip that uses it", () => {
+test("a shape links to the trip link of a trip that uses it, with a note", () => {
   assert.deepEqual(l.noticeLinkTarget(ref("shape", "SH1"), data), {
     to: "/trips/table",
     search: { selectedTripId: "T2" },
+    note: "Shape SH1 has no page: a trip that uses it is opened",
   })
 })
 
@@ -234,10 +239,7 @@ test("no link for a pathway with no station at either end", () => {
 
 test("a stop whose parent chain loops does not loop forever", () => {
   const loop = lookup({ stops: { A: stop(0, "B"), B: stop(0, "A") } })
-  assert.deepEqual(l.noticeLinkTarget(ref("stop", "A"), loop), {
-    to: "/stops/map",
-    search: { selectedStopId: "A" },
-  })
+  assert.equal(l.noticeLinkTarget(ref("stop", "A"), loop), null)
   assert.equal(l.stationOfStop("A", loop), null)
 })
 
@@ -293,4 +295,79 @@ test("the Validation page's search keeps a known code and a well-formed subject 
   ]) {
     assert.deepEqual(l.validationSearch(search), {}, JSON.stringify(search))
   }
+})
+
+// ---- two-trip notices: the trips view in compare mode ----------------------------------------
+
+const twoTrips = (code, a, b, lookupData = data) =>
+  l.noticeLink(code, [ref("trip", a), ref("trip", b)], lookupData)
+
+test("duplicate_trips opens the trips view comparing both trips (fixture stoptimes-duplicate-trips: T2, T5)", () => {
+  const link = twoTrips("duplicate_trips", "T1", "T2")
+  assert.equal(link.target.to, "/trips/table")
+  assert.equal(link.target.search.selectedTripId, "T1")
+  assert.equal(link.target.search.compareTripIds, "T2")
+  assert.equal(link.target.note, undefined)
+  assert.equal(link.label, "Open trips T1 and T2 compared")
+})
+
+test("block_trips_with_overlapping_stop_times (fixture routescal-blocks: T1, T2) compares both trips", () => {
+  const link = twoTrips("block_trips_with_overlapping_stop_times", "T1", "T2")
+  assert.equal(link.target.to, "/trips/table")
+  assert.equal(link.target.search.selectedTripId, "T1")
+  assert.equal(link.target.search.compareTripIds, "T2")
+  assert.equal(link.label, "Open trips T1 and T2 compared")
+})
+
+test("every two-trip code names its view; the others get none", () => {
+  assert.deepEqual([...l.TWO_TRIP_CODES].sort(), [
+    "block_trips_with_overlapping_stop_times",
+    "duplicate_trips",
+  ])
+  for (const code of l.TWO_TRIP_CODES) {
+    const view = twoTrips(code, "T1", "T2").target.search.view
+    assert.ok(view === undefined || ["timeline", "map"].includes(view), `${code}: ${view}`)
+  }
+})
+
+test("a duplicated trip id (generated-duplicate-key: T1 and T1) opens that trip alone, with a note", () => {
+  // The subjects hold the trip once (noticeSubjects drops repeats): the fields tell the two notices' ids.
+  const link = l.noticeLink("duplicate_trips", [ref("trip", "T1")], data, {
+    tripId1: "T1",
+    tripId2: "T1",
+  })
+  assert.deepEqual(link.target.search, { selectedTripId: "T1" })
+  assert.equal(link.target.note, "Both notices name trip T1: its id is duplicated")
+  assert.equal(link.label, "Open trip T1")
+})
+
+test("when only one of the two trips is in the dataset, that one opens with a note naming the other", () => {
+  const first = twoTrips("duplicate_trips", "T1", "GONE")
+  assert.deepEqual(first.target.search, { selectedTripId: "T1" })
+  assert.equal(first.target.note, "Trip GONE is not in the dataset")
+  assert.equal(first.label, "Open trip T1")
+  const second = twoTrips("duplicate_trips", "GONE", "T2")
+  assert.deepEqual(second.target.search, { selectedTripId: "T2" })
+  assert.equal(second.target.note, "Trip GONE is not in the dataset")
+  assert.equal(twoTrips("duplicate_trips", "GONE", "ALSO_GONE"), null)
+})
+
+test("other codes keep their primary-subject link and label", () => {
+  const link = l.noticeLink("stops_too_close", [ref("stop", "ALONE"), ref("stop", "LAKE")], data)
+  assert.equal(link.target.to, "/stops/map")
+  assert.equal(link.label, "Open stop ALONE")
+  assert.equal(l.noticeLink("x", [], data), null)
+  // A trip notice about one trip stays a single-trip link.
+  assert.deepEqual(l.noticeLink("unused_trip", [ref("trip", "T1")], data).target.search, {
+    selectedTripId: "T1",
+  })
+})
+
+test("linkSubjects keeps both trips of a two-trip code and the primary subject of any other", () => {
+  const trips = [ref("trip", "T1"), ref("trip", "T2")]
+  assert.deepEqual(l.linkSubjects("duplicate_trips", trips), trips)
+  assert.deepEqual(l.linkSubjects("stops_too_close", [ref("stop", "A"), ref("stop", "B")]), [
+    ref("stop", "A"),
+  ])
+  assert.deepEqual(l.linkSubjects("x", []), [])
 })

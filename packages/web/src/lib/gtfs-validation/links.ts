@@ -5,7 +5,7 @@
 // The mapping is pure. What it needs to know about the dataset (a stop's location type and
 // parent, which trip uses a shape, ...) comes in as a `LinkLookup`, which
 // lib/duckdb/DataFetching/fetchValidationLinks.ts reads from the app's current data, edits included.
-import { entityKey, parseEntityKey, type EntityRef } from "./entities"
+import { entityKey, parseEntityKey, subjectLabel, type EntityRef } from "./entities"
 
 // A TanStack Router target: `to` is the route's path pattern (with `$param`s in `params`).
 export type LinkTarget = {
@@ -127,13 +127,16 @@ const stopTarget = (id: string, lookup: LinkLookup, code?: string): LinkTarget |
           search: { selectedStationId: station, selectedNodeId: id },
         }
       }
-      // The parts map lists only a station's own children, and a boarding area's parent is a
-      // platform: it cannot be selected there, so its platform is, with a note.
-      if (stop.locationType === BOARDING_AREA && stop.parentStation !== station) {
+      // The parts map lists only a station's own children: a boarding area (its parent is a
+      // platform) or a stop under another stop cannot be selected there, so its parent is, with a note.
+      if (stop.parentStation !== station) {
         return {
           to: "/stations/parts/map",
           search: { selectedStationId: station, selectedNodeId: stop.parentStation },
-          note: "Boarding area not shown on this map: its platform is selected",
+          note:
+            stop.locationType === BOARDING_AREA
+              ? "Boarding area not shown on this map: its platform is selected"
+              : "Stop not shown on this map: its parent stop is selected",
         }
       }
       // /stations/station/$stationId/parts redirects to a parts/map route that does not exist
@@ -144,6 +147,9 @@ const stopTarget = (id: string, lookup: LinkLookup, code?: string): LinkTarget |
       }
     }
   }
+  // The stops map and table list the stops with no parent (StopsTable): a stop whose parent is not
+  // in the feed has no row there, so no view shows it.
+  if (stop.parentStation) return null
   return { to: "/stops/map", search: { selectedStopId: id } }
 }
 
@@ -180,7 +186,12 @@ export const noticeLinkTarget = (
     }
     case "shape": {
       const tripId = lookup.shapeTrips.get(ref.id)
-      return tripId === undefined ? null : tripTarget(tripId, lookup)
+      const target = tripId === undefined ? null : tripTarget(tripId, lookup)
+      // The trips view has no shape page and its selection status lists the trip's own notices, not
+      // the shape's: the notice opens a trip that uses the shape, and says so.
+      return target
+        ? { ...target, note: `Shape ${ref.id} has no page: a trip that uses it is opened` }
+        : null
     }
     case "pathway": {
       const pathway = lookup.pathways.get(ref.id)
@@ -189,16 +200,24 @@ export const noticeLinkTarget = (
         (pathway.fromStopId && stationOfStop(pathway.fromStopId, lookup)) ||
         (pathway.toStopId && stationOfStop(pathway.toStopId, lookup)) ||
         null
-      // The flow lists no stations, so a pathway with a station for an end has no edge there and
-      // nothing could be selected: the notice opens the station's pathways view and says so.
-      const stationEnd = [pathway.fromStopId, pathway.toStopId].some(
-        (end) => end && lookup.stops.get(end)?.locationType === STATION,
-      )
-      if (station && stationEnd) {
+      // The flow draws no station, no boarding area and no end that is not a stop of the feed, so a
+      // pathway with such an end has no edge there and nothing could be selected: the notice opens
+      // the station's pathways view and says why.
+      const ends = [pathway.fromStopId, pathway.toStopId]
+      const unseen = ends.find((end) => end && !lookup.stops.has(end))
+      const hidden = ends.find((end) => {
+        const type = end ? lookup.stops.get(end)?.locationType : undefined
+        return type === STATION || type === BOARDING_AREA
+      })
+      if (station && (unseen || hidden)) {
         return {
           to: "/stations/pathways/flow/column",
           search: { selectedStationId: station },
-          note: "Pathway not shown: one end is a station, which the pathways view does not draw",
+          note: unseen
+            ? "Pathway not shown: one end is not a stop of the feed"
+            : lookup.stops.get(hidden as string)?.locationType === STATION
+              ? "Pathway not shown: one end is a station, which the pathways view does not draw"
+              : "Pathway not shown: one end is a boarding area, which the pathways view does not draw",
         }
       }
       return station
@@ -211,6 +230,78 @@ export const noticeLinkTarget = (
         : null
     }
   }
+}
+
+// The codes whose notice names two trips, and the trips view's `view` that shows how the two differ
+// (undefined: the timetable, side by side). The compare view lists both trips' stops in one table.
+export const TWO_TRIP_VIEWS: Readonly<Record<string, "timetable" | "timeline" | "map">> = {
+  duplicate_trips: "timetable",
+  block_trips_with_overlapping_stop_times: "timeline",
+}
+export const TWO_TRIP_CODES: ReadonlySet<string> = new Set(Object.keys(TWO_TRIP_VIEWS))
+
+// The notice fields naming its two trips. The subjects list holds each trip once, so a duplicated
+// trip id (both fields the same) is one subject: the fields tell it from a notice with one trip.
+const TWO_TRIP_FIELDS: Readonly<Record<string, readonly [string, string]>> = {
+  duplicate_trips: ["tripId1", "tripId2"],
+  block_trips_with_overlapping_stop_times: ["tripIdA", "tripIdB"],
+}
+
+// The subjects a notice's link needs the lookup to know: both trips of a two-trip code, else the
+// primary subject only.
+export const linkSubjects = (code: string, subjects: readonly EntityRef[]): EntityRef[] =>
+  subjects.slice(0, TWO_TRIP_CODES.has(code) ? 2 : 1)
+
+// A notice's link: where it opens and the accessible name of the link.
+export type NoticeLink = { target: LinkTarget; label: string }
+
+const twoTripLink = (code: string, lookup: LinkLookup, a: string, b: string): NoticeLink | null => {
+  const single = (id: string, note?: string): NoticeLink | null => {
+    const target = tripTarget(id, lookup)
+    return target ? { target: note ? { ...target, note } : target, label: `Open trip ${id}` } : null
+  }
+  if (a === b) return single(a, `Both notices name trip ${a}: its id is duplicated`)
+  const hasA = lookup.trips.has(a)
+  const hasB = lookup.trips.has(b)
+  if (!hasA || !hasB) {
+    if (!hasA && !hasB) return null
+    return single(hasA ? a : b, `Trip ${hasA ? b : a} is not in the dataset`)
+  }
+  const view = TWO_TRIP_VIEWS[code]
+  return {
+    target: {
+      to: "/trips/table",
+      search: {
+        selectedTripId: a,
+        compareTripIds: b,
+        ...(view && view !== "timetable" ? { view } : {}),
+      },
+    },
+    label: `Open trips ${a} and ${b} compared`,
+  }
+}
+
+// The link of a notice from its subjects (primary first): the view that best shows it, or null.
+// A two-trip notice opens the trips view comparing both trips.
+export const noticeLink = (
+  code: string,
+  subjects: readonly EntityRef[],
+  lookup: LinkLookup,
+  fields?: Readonly<Record<string, unknown>>,
+): NoticeLink | null => {
+  const [first, second] = subjects
+  if (!first) return null
+  if (TWO_TRIP_CODES.has(code) && first.kind === "trip") {
+    const names = TWO_TRIP_FIELDS[code]
+    const a = fields && names ? fields[names[0]] : undefined
+    const b = fields && names ? fields[names[1]] : undefined
+    if (typeof a === "string" && typeof b === "string" && a !== "" && b !== "") {
+      return twoTripLink(code, lookup, a, b)
+    }
+    if (second?.kind === "trip") return twoTripLink(code, lookup, first.id, second.id)
+  }
+  const target = noticeLinkTarget(first, lookup, code)
+  return target ? { target, label: `Open ${subjectLabel(first)}` } : null
 }
 
 // The Validation page's search parameters: `code` (a notice code) and `subject` (`kind:id`).

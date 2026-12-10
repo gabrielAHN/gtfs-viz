@@ -1,0 +1,515 @@
+// The link sweep: for every notice code of every feed, the first row's Open link on the Validation
+// page of the real web app (Vite dev server, headless Chromium): where it lands, what that view shows
+// selected, and whether the view's selection status (SubjectStatus) lists the notice. Not part of
+// `yarn test`.
+//
+//   GTFS_VALIDATION_REPOSITORY=<staged repo> GTFS_SWEEP_FEEDS=<feeds.json> [GTFS_CHROMIUM=<exe>] \
+//     [GTFS_SWEEP_ONLY=<feed names, comma separated>] [GTFS_SWEEP_RECOMMENDED=1] \
+//     node packages/web/tests/validation-link-sweep.mjs <new out dir> <new tables dir>
+//
+// feeds.json: [{ "name": "...", "zip": "/abs/path.zip" }, ...]; the name "trip-pairs" and
+// "trip-pairs-dup" are built in (helpers/trip-pairs-feed.mjs). <out dir> gets one folder per feed with
+// a screenshot per code and the raw rows; <tables dir> gets codes.json and codes.md. A feed that
+// fails to import ("File Validation Error" or "GTFS import failed") opens the report dialog, which
+// has no Open links by design: it is recorded as "import failed". With GTFS_SWEEP_RECOMMENDED a
+// feed over the browser import limit is imported with the prompt's recommended files.
+//
+// Verdict per code (first row of its notices):
+//   OK       the link's subject is selected on the landing view and, where the view has a selection
+//            status, the status lists this code
+//   NOTE     the link opens the closest place and says so beside the link (its note)
+//   NO-LINK  the first row has no Open link (no subject, or its table was not imported)
+//   WRONG    the landing is Not Found, shows no selection, or its status does not list the notice
+import assert from "node:assert/strict"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { createServer as httpServer } from "node:http"
+import { join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
+
+const env = process.env
+const staged = env.GTFS_VALIDATION_REPOSITORY
+const outDir = process.argv[2] && resolve(process.argv[2])
+const tablesDir = process.argv[3] && resolve(process.argv[3])
+assert.ok(
+  staged && env.GTFS_SWEEP_FEEDS && outDir && tablesDir,
+  "set GTFS_VALIDATION_REPOSITORY and GTFS_SWEEP_FEEDS, and pass a new out dir and a new tables dir",
+)
+await mkdir(outDir, { recursive: false })
+await mkdir(tablesDir, { recursive: false })
+
+const webRoot = fileURLToPath(new URL("..", import.meta.url))
+const { chromium } = await import("@playwright/test")
+const { createServer } = await import("vite")
+const { tripPairsFeedZip } = await import("./helpers/trip-pairs-feed.mjs")
+
+const requests = []
+const repo = httpServer(async (req, res) => {
+  res.setHeader("Access-Control-Allow-Origin", "*")
+  requests.push(req.url)
+  const match = /^\/v1\.4\.3\/wasm_(eh|mvp)\/gtfs\.duckdb_extension\.wasm$/.exec(req.url)
+  if (!match) {
+    res.writeHead(404)
+    res.end()
+    return
+  }
+  res.setHeader("Content-Type", "application/wasm")
+  res.end(await readFile(join(staged, `v1.4.3/wasm_${match[1]}/gtfs.duckdb_extension.wasm`)))
+})
+await new Promise((r) => repo.listen(0, "127.0.0.1", r))
+process.env.VITE_GTFS_EXTENSION_REPOSITORY = `http://127.0.0.1:${repo.address().port}`
+process.env.VITE_GTFS_ALLOW_UNSIGNED_EXTENSIONS = "true"
+process.chdir(webRoot)
+const server = await createServer({
+  configFile: join(webRoot, "vite.config.ts"),
+  server: { host: "127.0.0.1", port: 0 },
+  logLevel: "warn",
+})
+
+const DAY = new Date(2026, 11, 1, 12, 0, 0)
+const log = (line) => console.log(line)
+const only = (env.GTFS_SWEEP_ONLY || undefined)?.split(",").map((part) => part.trim())
+let browser
+let app
+
+// Codes about a place on the map (two stops, a trip's section, a shape point): worker M's map previews.
+const MAP_PREVIEW = new Set([
+  "stops_too_close",
+  "stations_too_close",
+  "child_stop_far_from_parent_station",
+  "child_stop_too_far_from_parent_station",
+  "stop_too_close_to_non_parent_station",
+  "fast_travel_between_consecutive_stops",
+  "fast_travel_between_far_stops",
+  "stop_too_far_from_shape",
+  "stop_too_far_from_shape_using_user_distance",
+  "stops_match_shape_out_of_order",
+  "stop_has_too_many_matches_for_shape",
+  "equal_shape_distance_diff_coordinates",
+  "equal_shape_distance_diff_coordinates_distance_below_threshold",
+  "equal_shape_distance_same_coordinates",
+  "decreasing_shape_distance",
+  "single_shape_point",
+  "trip_distance_exceeds_shape_distance",
+  "trip_distance_exceeds_shape_distance_below_threshold",
+  "decreasing_or_equal_stop_time_distance",
+  "point_near_origin",
+  "point_near_pole",
+  "stop_without_location",
+])
+
+const codeTitleOf = (code) => {
+  const words = code.replace(/_/g, " ")
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
+const openApp = async (viewport = { width: 1280, height: 900 }) => {
+  const context = await browser.newContext({ viewport, acceptDownloads: true })
+  const page = await context.newPage()
+  page.on("pageerror", (error) => (page.errors ??= []).push(String(error)))
+  page.on("console", (message) => {
+    if (message.type() === "error") (page.consoleErrors ??= []).push(message.text().slice(0, 400))
+  })
+  await page.clock.setFixedTime(DAY)
+  const seen = requests.length
+  await page.goto(app)
+  await page.getByRole("button", { name: "Upload GTFS Zip File" }).waitFor({ timeout: 180_000 })
+  for (let waited = 0; !requests.slice(seen).some((url) => url.includes("gtfs.duckdb")); ) {
+    if ((waited += 250) > 180_000) throw new Error("the app never loaded the gtfs extension")
+    await page.waitForTimeout(250)
+  }
+  await page.waitForTimeout(1500)
+  return { context, page }
+}
+
+const nav = async (page, url) => {
+  await page.evaluate((target) => {
+    history.pushState({}, "", target)
+    window.dispatchEvent(new PopStateEvent("popstate"))
+  }, url)
+  await page.waitForTimeout(800)
+}
+
+const bodyText = (page) =>
+  page
+    .locator("body")
+    .innerText()
+    .then((t) => t.replace(/\s+/g, " "))
+
+// Uploads the zip; resolves "imported" (the app left the importer) or "failed" (the report dialog).
+const importFeed = async (page, path) => {
+  await page.locator('input[type="file"]').setInputFiles(path)
+  const dialog = page.getByRole("dialog", { name: "Validation report" })
+  const prompt = page.getByText("Browser import limit")
+  const limit = 25 * 60_000
+  const started = Date.now()
+  while (Date.now() - started < limit) {
+    if (new URL(page.url()).pathname !== "/") {
+      await page.getByRole("button", { name: /^Menu/ }).waitFor({ timeout: 120_000 })
+      await page.waitForTimeout(2000)
+      return { state: "imported" }
+    }
+    if (await dialog.isVisible().catch(() => false)) {
+      const alert = await dialog
+        .getByRole("alert")
+        .first()
+        .textContent()
+        .catch(() => "")
+      const codes = await dialog
+        .locator("tbody tr")
+        .evaluateAll((trs) => trs.map((tr) => [...tr.cells].map((td) => td.textContent.trim())))
+        .catch(() => [])
+      return { state: "failed", alert, codes }
+    }
+    if (env.GTFS_SWEEP_RECOMMENDED && (await prompt.isVisible().catch(() => false))) {
+      // The prompt starts at the recommended files: continue with them.
+      await page.getByRole("button", { name: "Import", exact: true }).click()
+      await page.waitForTimeout(1500)
+    }
+    await page.waitForTimeout(500)
+  }
+  throw new Error("the import did not finish in 25 minutes")
+}
+
+// The Validation page's code rows: [{ severity, code, count }].
+const codeRows = async (page) =>
+  (
+    await page
+      .locator("tr[data-code]")
+      .evaluateAll((trs) => trs.map((tr) => [...tr.cells].map((td) => td.textContent.trim())))
+  ).map(([severity, code, count]) => ({ severity, code, count: Number(count.replace(/,/g, "")) }))
+
+// What a landing shows selected, read from the page the link opened.
+const selectionProbe = async (page, landed, ids) => {
+  const text = await bodyText(page)
+  const path = landed.pathname
+  const found = {}
+  const has = (key, regex) => {
+    const match = regex.exec(text)
+    if (match) found[key] = text.slice(match.index, match.index + 160)
+    return !!match
+  }
+  let selected = false
+  const idRe = (id) => escapeRe(id)
+  if (path === "/trips/table") {
+    // The first trip is the selected one (its header names it, then the Timetable/Timeline/Map tabs); the
+    // others are the compare chips (data-compare-trip), which exist only in compare mode.
+    const [first, ...rest] = ids
+    const chips = await page
+      .locator("[data-compare-trip]")
+      .evaluateAll((els) => els.map((el) => el.getAttribute("data-compare-trip")))
+    found.compareChips = chips
+    // A feed without stop_times.txt has no Timetable tab ("stop_times.txt not imported"): the trip's
+    // header with its id is then the selection.
+    // A trip with no stop times shows "No stop times available" instead of the timetable.
+    const noStopTimes =
+      text.includes("stop_times.txt not imported") || text.includes("No stop times available")
+    selected =
+      (has(`trip ${first}`, new RegExp(`${idRe(first)} .*Timetable`)) ||
+        (noStopTimes && has(`trip ${first}`, new RegExp(`${idRe(first)}\\b`)))) &&
+      rest.every((id) => chips.includes(id))
+  } else if (path === "/stops/map" || path === "/stops/table") {
+    selected = ids.every((id) => has(`stop ${id}`, new RegExp(`Stop ID:? ?${idRe(id)}\\b`, "i")))
+  } else if (path.startsWith("/stations/station/")) {
+    selected = ids.every((id) => text.includes(id) || path.includes(encodeURIComponent(id)))
+    found.heading = await page
+      .locator("h1, h2")
+      .first()
+      .textContent()
+      .catch(() => "")
+  } else if (path === "/stations/parts/map") {
+    selected = ids.every((id) => has(`part ${id}`, new RegExp(`Stop Id:? ?${idRe(id)}\\b`, "i")))
+  } else if (path.startsWith("/stations/pathways")) {
+    found.selectedFlowNodes = await page
+      .locator(".react-flow__node.selected")
+      .evaluateAll((els) => els.map((el) => el.getAttribute("data-id")))
+    selected = ids.every(
+      (id) =>
+        has(`node ${id}`, new RegExp(`Node Information .*Stop ID:? ?${idRe(id)}\\b`, "i")) ||
+        has(`pathway ${id}`, new RegExp(`Pathway ID:? ?${idRe(id)}\\b`, "i")),
+    )
+  } else if (path.startsWith("/routes/route/")) {
+    selected = ids.every((id) => has(`route ${id}`, new RegExp(`Route ID:? ?${idRe(id)}\\b`, "i")))
+  } else if (path === "/routes/service") {
+    selected = ids.every((id) => has(`service ${id}`, new RegExp(`SERVICE ${idRe(id)}\\b`, "i")))
+  } else {
+    selected = ids.every((id) => text.includes(id))
+  }
+  return { selected, found, notFound: /Not Found/i.test(text) }
+}
+
+// The selection status on screen: its text, state, and the notice titles it lists once opened.
+const statusProbe = async (page, code) => {
+  const lines = page.locator("[data-validation-status]:visible")
+  const count = await lines.count()
+  if (count === 0) return { present: false, lists: false, text: "" }
+  const texts = []
+  let lists = false
+  for (let i = 0; i < count; i++) {
+    const line = lines.nth(i)
+    const toggle = line.locator("button[aria-expanded]")
+    if ((await toggle.count()) && (await toggle.getAttribute("aria-expanded")) === "false") {
+      await toggle.click().catch(() => {})
+    }
+    const text = (await line.innerText()).replace(/\s+/g, " ").trim()
+    texts.push(text)
+    if (text.includes(codeTitleOf(code))) lists = true
+  }
+  return { present: true, lists, text: texts.join(" | ").slice(0, 400) }
+}
+
+const sweepFeed = async (entry, feedOut) => {
+  await mkdir(feedOut, { recursive: false })
+  const rows = []
+  const zip = entry.zip
+  const { context, page } = await openApp()
+  try {
+    const imported = await importFeed(page, zip)
+    if (imported.state === "failed") {
+      await page.screenshot({ path: join(feedOut, "import-failed.png") })
+      // Why: the importer's own message, which the page shows once the report dialog is closed.
+      await page
+        .getByRole("dialog", { name: "Validation report" })
+        .getByRole("button", { name: "Close" })
+        .click()
+        .catch(() => {})
+      await page.waitForTimeout(500)
+      imported.why = await page.evaluate(() => sessionStorage.getItem("gtfs_import_error_message"))
+      imported.console = (page.consoleErrors ?? []).slice(0, 5)
+      return [
+        {
+          feed: entry.name,
+          code: "(import)",
+          verdict: "NO-LINK",
+          reason: `import failed: report dialog, no links by design (${(imported.alert ?? "").slice(0, 120)})`,
+          reportCodes: imported.codes,
+          why: imported.why,
+          console: imported.console,
+        },
+      ]
+    }
+    await nav(page, "/validation")
+    await page
+      .getByRole("heading", { name: "Validation", exact: true })
+      .waitFor({ timeout: 60_000 })
+    await page.waitForTimeout(1500)
+    const codes = await codeRows(page)
+    log(`  ${entry.name}: ${codes.length} codes`)
+    for (const { severity, code, count } of codes) {
+      const row = { feed: entry.name, code, severity, count, mapPreview: MAP_PREVIEW.has(code) }
+      try {
+        await nav(page, `/validation?code=${code}`)
+        await page.getByRole("heading", { name: "Validation", exact: true }).waitFor()
+        const show = page.getByRole("button", { name: `Show notices of ${code}` })
+        if (await show.count()) await show.click()
+        const table = page.getByTestId(`notices-${code}`)
+        await table.waitFor({ timeout: 60_000 })
+        const first = table.locator("tbody tr").first()
+        // The links load from the dataset: wait until the first row's cell is settled.
+        const cell = first.getByTestId("notice-open-cell")
+        for (let waited = 0; waited < 30_000; waited += 250) {
+          const text = (await cell.innerText().catch(() => "")).trim()
+          if (text !== "…") break
+          await page.waitForTimeout(250)
+        }
+        await page.waitForTimeout(300)
+        row.subject = (await first.locator("td").nth(1).innerText()).trim()
+        row.linksInFirstPage = await table.getByRole("link", { name: /^Open / }).count()
+        const link = cell.getByRole("link")
+        if (!(await link.count())) {
+          row.verdict = "NO-LINK"
+          row.reason = row.subject === "—" ? "no subject" : "no view for the subject"
+          await page.screenshot({ path: join(feedOut, `${code}.png`) })
+          rows.push(row)
+          continue
+        }
+        row.label = await link.getAttribute("aria-label")
+        row.href = await link.getAttribute("href")
+        row.note =
+          (await cell
+            .getByTestId("link-note")
+            .innerText()
+            .catch(() => "")) || null
+        await link.click()
+        await page.waitForFunction(() => location.pathname !== "/validation", undefined, {
+          timeout: 30_000,
+        })
+        const landed = new URL(page.url())
+        row.landed = landed.pathname + landed.search
+        // The ids the link selects: the trips of a compare, else the subject's id.
+        const params = landed.searchParams
+        const selectedParam = [
+          "selectedPathwayId",
+          "selectedNodeId",
+          "selectedStopId",
+          "selectedTripId",
+          "selectedServiceId",
+          "selectedRouteId",
+        ]
+          .map((name) => params.get(name))
+          .find(Boolean)
+          // The URL keeps a numeric-looking id as a JSON string ("1965216"): the view shows it bare.
+          ?.replace(/^"(.*)"$/, "$1")
+        const ids = params.get("compareTripIds")
+          ? [params.get("selectedTripId"), ...params.get("compareTripIds").split(",")]
+          : [selectedParam]
+        // A subject whose id is in the path (a station, a route): the label names it.
+        const labelId = /^Open \w+ (.+?)(?: compared)?$/.exec(row.label ?? "")?.[1]
+        const wanted = params.get("compareTripIds") ? ids : [selectedParam ?? labelId]
+        // A link that says it opens the closest place (a note) and selects nothing within it: the
+        // place opening, not Not Found, is what there is to check.
+        const closestPlace = !!row.note && !selectedParam
+        row.expected = wanted
+        // Wait for the view to show its selection (or give up after 45 s and record what is there).
+        let probe
+        for (let waited = 0; waited < 45_000; waited += 1000) {
+          probe = closestPlace
+            ? {
+                selected: true,
+                found: { closestPlace: landed.pathname },
+                notFound: /Not Found/i.test(await bodyText(page)),
+              }
+            : await selectionProbe(page, landed, wanted)
+          if (probe.selected || probe.notFound) break
+          await page.waitForTimeout(1000)
+        }
+        await page.waitForTimeout(1500)
+        const status = await statusProbe(page, code)
+        row.selected = probe.selected
+        row.selectedDetail = probe.found
+        row.statusPresent = status.present
+        row.statusShowsNotice = status.lists
+        row.statusText = status.text
+        row.notFound = probe.notFound
+        if (probe.notFound) {
+          row.verdict = "WRONG"
+          row.reason = "Not Found"
+        } else if (!probe.selected) {
+          row.verdict = "WRONG"
+          row.reason = `the view does not show ${wanted.join(", ")} selected`
+        } else if (status.present && !status.lists && !row.note) {
+          row.verdict = "WRONG"
+          row.reason = "the selection status does not list this notice"
+        } else if (row.note) {
+          row.verdict = "NOTE"
+          row.reason = row.note
+        } else {
+          row.verdict = "OK"
+          row.reason = status.present ? "status lists the notice" : "view has no selection status"
+        }
+        const shot = `${code}.png`
+        await page.screenshot({ path: join(feedOut, shot) })
+        row.screenshot = join(feedOut.split("/").at(-1), shot)
+      } catch (error) {
+        row.verdict = "WRONG"
+        row.reason = `harness error: ${String(error).split("\n")[0].slice(0, 200)}`
+        await page.screenshot({ path: join(feedOut, `${code}-error.png`) }).catch(() => {})
+      }
+      rows.push(row)
+      log(`    ${code}: ${row.verdict} ${row.landed ?? ""}`)
+    }
+    return rows
+  } finally {
+    await context.close()
+  }
+}
+
+const table = (rows) => {
+  const cell = (value) =>
+    String(value ?? "")
+      .replace(/\|/g, "\\|")
+      .replace(/\n/g, " ")
+  const head = [
+    "feed",
+    "code",
+    "severity",
+    "count",
+    "subject",
+    "link",
+    "landed",
+    "selected",
+    "status shows notice",
+    "verdict",
+    "reason",
+    "map preview: M",
+    "screenshot",
+  ]
+  const lines = [`| ${head.join(" | ")} |`, `|${head.map(() => " --- ").join("|")}|`]
+  for (const r of rows) {
+    lines.push(
+      `| ${[
+        r.feed,
+        r.code,
+        r.severity,
+        r.count,
+        r.subject,
+        r.label,
+        r.landed,
+        r.selected === undefined ? "" : r.selected ? "yes" : "no",
+        r.statusPresent === undefined
+          ? ""
+          : r.statusPresent
+            ? r.statusShowsNotice
+              ? "yes"
+              : "no"
+            : "no status here",
+        r.verdict,
+        r.reason,
+        r.mapPreview ? "map preview: M" : "",
+        r.screenshot,
+      ]
+        .map(cell)
+        .join(" | ")} |`,
+    )
+  }
+  return `${lines.join("\n")}\n`
+}
+
+const all = []
+try {
+  await server.listen()
+  app = `http://127.0.0.1:${server.httpServer.address().port}/`
+  browser = await chromium.launch({
+    headless: true,
+    ...(env.GTFS_CHROMIUM ? { executablePath: env.GTFS_CHROMIUM } : {}),
+  })
+  const feeds = JSON.parse(await readFile(env.GTFS_SWEEP_FEEDS, "utf8"))
+  const built = [
+    { name: "trip-pairs", build: () => tripPairsFeedZip() },
+    { name: "trip-pairs-dup", build: () => tripPairsFeedZip({ duplicateTripId: true }) },
+  ]
+  for (const entry of feeds) {
+    if (only && !only.includes(entry.name)) continue
+    const made = built.find((b) => b.name === entry.name)
+    if (made && !entry.zip) {
+      entry.zip = join(outDir, `${entry.name}.zip`)
+      await writeFile(entry.zip, await made.build())
+    }
+    log(`FEED ${entry.name}`)
+    try {
+      all.push(...(await sweepFeed(entry, join(outDir, entry.name))))
+    } catch (error) {
+      all.push({
+        feed: entry.name,
+        code: "(feed)",
+        verdict: "WRONG",
+        reason: `harness error: ${String(error).split("\n")[0].slice(0, 200)}`,
+      })
+    }
+    // Partial results survive a crash.
+    await writeFile(join(tablesDir, "codes.json"), `${JSON.stringify(all, null, 2)}\n`)
+  }
+} finally {
+  await writeFile(join(tablesDir, "codes.json"), `${JSON.stringify(all, null, 2)}\n`)
+  await writeFile(join(tablesDir, "codes.md"), table(all))
+  await browser?.close()
+  await server.close()
+  await new Promise((r) => {
+    repo.close(r)
+    repo.closeAllConnections()
+  })
+}
+const tally = {}
+for (const r of all) tally[r.verdict] = (tally[r.verdict] ?? 0) + 1
+console.log(JSON.stringify({ rows: all.length, tally }))
+process.exit(0)
