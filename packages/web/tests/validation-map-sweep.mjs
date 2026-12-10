@@ -185,7 +185,9 @@ const expectedEnds = async (code, f, files) => {
     case "trip_headsign_matches_intermediate_stop":
     case "stop_time_timepoint_without_times":
     case "missing_timepoint_value": {
-      const id = await stopAt(f.tripId, f.stopSequence)
+      // The notice's own stop when it names one (two stop times can share a sequence), else the stop
+      // time of that sequence.
+      const id = f.stopId ?? f.stopId1 ?? (await stopAt(f.tripId, f.stopSequence))
       return [id, id]
     }
     case "stops_match_shape_out_of_order":

@@ -159,9 +159,15 @@ const fetchTripSection = async (
     if (to) [toSequence, toStop] = [to.sequence, to.stopId]
   }
 
+  // The stop time of an end: the one with its sequence and stop (two stop times of a trip can share a
+  // sequence, as stoptimes with a tie do), else its sequence, else its stop.
   const indexOf = (sequence: number | undefined, stopId: string | undefined) => {
-    const bySequence =
-      sequence === undefined ? -1 : stops.findIndex((s) => number(s.stop_sequence) === sequence)
+    const same = (s: TripStopTime) => number(s.stop_sequence) === sequence
+    if (sequence !== undefined && stopId) {
+      const exact = stops.findIndex((s) => same(s) && s.stop_id === stopId)
+      if (exact >= 0) return exact
+    }
+    const bySequence = sequence === undefined ? -1 : stops.findIndex(same)
     if (bySequence >= 0) return bySequence
     return stopId ? stops.findIndex((s) => s.stop_id === stopId) : -1
   }
