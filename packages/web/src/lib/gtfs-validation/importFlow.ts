@@ -573,6 +573,11 @@ export type PromptState = {
   blocked: string | null
 }
 
+// Both numbers are estimates (memory.ts): the files' estimated memory, and the budget, which is
+// the validation database's limit (lowered by the device's memory when the browser tells it).
+const validationEstimateText = (check: { estimatedBytes: number; budgetBytes: number }) =>
+  `about ${formatMemory(check.estimatedBytes)} of an estimated ${formatMemory(check.budgetBytes)} the browser can use`
+
 // The two columns' checks and the start button. `validatedLocked`: the Validation column shows what
 // an earlier attempt validated (the prompt after an import ran out of memory); it is not run again.
 export const promptState = (
@@ -612,8 +617,8 @@ export const promptState = (
     : validatedFiles.length === 0
       ? "Nothing is validated."
       : check.fits
-        ? `Enough memory to validate (about ${formatMemory(check.estimatedBytes)} of ${formatMemory(check.budgetBytes)}).`
-        : `Not enough memory to validate: untick ${
+        ? `Should fit (${validationEstimateText(check)}).`
+        : `Probably too large to validate (${validationEstimateText(check)}): untick ${
             validatedFiles.includes("stop_times.txt") ? "stop_times.txt" : "the largest files"
           } or use gtfs-tools validate.`
 

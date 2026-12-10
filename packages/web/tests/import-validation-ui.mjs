@@ -3911,10 +3911,10 @@ try {
       }
     })
   const ENOUGH =
-    /^Enough memory to validate \(about \d+(\.\d+)? (MB|GB) of \d+(\.\d+)? (MB|GB)\)\.$/
+    /^Should fit \(about \d+(\.\d+)? (MB|GB) of an estimated \d+(\.\d+)? (MB|GB) the browser can use\)\.$/
   const FITS = /^About \d+(\.\d+)? (MB|GB) of \d+(\.\d+)? (MB|GB) estimated; fits\.$/
   const NOT_ENOUGH =
-    "Not enough memory to validate: untick stop_times.txt or use gtfs-tools validate."
+    /^Probably too large to validate \(about \d+(\.\d+)? (MB|GB) of an estimated \d+(\.\d+)? (MB|GB) the browser can use\): untick stop_times\.txt or use gtfs-tools validate\.$/
   // BART_FILES (above): bart-ok.zip's files.
   const noOverflow = (page) =>
     page.evaluate(() => {
@@ -3951,7 +3951,12 @@ try {
         assert.deepEqual(d.recommended.validate.sort(), [...everyButStopTimes].sort())
         assert.match(d.recommended.importCheck, FITS)
         assert.match(d.recommended.validationCheck, ENOUGH)
-        assert.match(d.recommended.validationCheck, / of 100 MB\)\.$/)
+        assert.match(
+          d.recommended.validationCheck,
+          / of an estimated 100 MB the browser can use\)\.$/,
+        )
+        // The browser's navigator.deviceMemory (GiB; it can only lower the budget).
+        d.deviceMemory = await page.evaluate(() => navigator.deviceMemory ?? null)
         assert.equal(d.recommended.label, "Import and validate")
         assert.equal(d.recommended.disabled, false)
         assert.equal(await stored(page), null, "nothing validated before the answer")
@@ -3960,7 +3965,7 @@ try {
         // Validation of every file is over the (lowered) budget: said in text, the button disabled.
         await page.getByRole("checkbox", { name: "Validate stop_times.txt", exact: true }).click()
         d.validateAll = await promptChecks(page)
-        assert.equal(d.validateAll.validationCheck, NOT_ENOUGH)
+        assert.match(d.validateAll.validationCheck, NOT_ENOUGH)
         assert.equal(d.validateAll.validationFits, "false")
         assert.equal(d.validateAll.disabled, true)
         // The import of every file is over the (lowered) import limit.

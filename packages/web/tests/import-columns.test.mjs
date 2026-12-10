@@ -104,6 +104,29 @@ test("the validation estimate: base plus a multiplier per file, nothing for no f
   assert.equal(m.getValidationMemoryBudgetBytes(), m.VALIDATION_MEMORY_BUDGET_BYTES)
 })
 
+test("the device's memory can lower the validation budget, never raise it", () => {
+  const GiB = 1024 ** 3
+  assert.equal(m.getValidationMemoryBudgetBytes(2), 2 * GiB, "2 GiB device")
+  assert.equal(m.getValidationMemoryBudgetBytes(0.5), 0.5 * GiB)
+  assert.equal(m.getValidationMemoryBudgetBytes(4), m.VALIDATION_MEMORY_BUDGET_BYTES)
+  assert.equal(m.getValidationMemoryBudgetBytes(8), m.VALIDATION_MEMORY_BUDGET_BYTES)
+  for (const value of [undefined, null, 0, -1, Number.NaN, "2"]) {
+    assert.equal(m.getValidationMemoryBudgetBytes(value), m.VALIDATION_MEMORY_BUDGET_BYTES)
+  }
+  // Read from navigator.deviceMemory when there is one.
+  const had = Object.getOwnPropertyDescriptor(globalThis.navigator, "deviceMemory")
+  Object.defineProperty(globalThis.navigator, "deviceMemory", { value: 1, configurable: true })
+  try {
+    assert.equal(m.getValidationMemoryBudgetBytes(), GiB)
+    const plan = m.createGTFSWebImportPlan(zipCheckOf(SMALL), 0)
+    assert.equal(plan.validation.budgetBytes, GiB)
+  } finally {
+    if (had) Object.defineProperty(globalThis.navigator, "deviceMemory", had)
+    else delete globalThis.navigator.deviceMemory
+  }
+  assert.equal(m.getValidationMemoryBudgetBytes(), m.VALIDATION_MEMORY_BUDGET_BYTES)
+})
+
 test("the recommended Validation column drops files in a fixed order until the rest fits", () => {
   assert.equal(m.VALIDATION_REMOVAL_ORDER[0], "stop_times.txt")
   const sizes = MODEL.feeds.paris
@@ -169,7 +192,10 @@ test("the start button names what happens and is disabled when it cannot start",
   assert.equal(both.label, "Import and validate")
   assert.equal(both.disabled, false)
   assert.match(both.importCheck, /^About .+ of .+ estimated; fits\.$/)
-  assert.match(both.validationCheck, /^Enough memory to validate \(about .+ of .+\)\.$/)
+  assert.match(
+    both.validationCheck,
+    /^Should fit \(about .+ of an estimated .+ the browser can use\)\.$/,
+  )
 
   const importOnly = m.promptState(plan, recommended, none)
   assert.equal(importOnly.label, "Import only")
@@ -196,9 +222,13 @@ test("the start button names what happens and is disabled when it cannot start",
   const tooMuchValidation = m.promptState(plan, recommended, everyFile)
   assert.equal(tooMuchValidation.validationFits, false)
   assert.equal(tooMuchValidation.disabled, true)
+  const tooMuch = m.checkValidationMemory(
+    plan.files.map((item) => ({ name: item.name, sizeBytes: item.sizeBytes })),
+    plan.validation.budgetBytes,
+  )
   assert.equal(
     tooMuchValidation.validationCheck,
-    "Not enough memory to validate: untick stop_times.txt or use gtfs-tools validate.",
+    `Probably too large to validate (about ${m.formatMemory(tooMuch.estimatedBytes)} of an estimated ${m.formatMemory(tooMuch.budgetBytes)} the browser can use): untick stop_times.txt or use gtfs-tools validate.`,
   )
   const tooMuchImport = m.promptState(plan, everyFile, validated)
   assert.equal(tooMuchImport.importFits, false)
@@ -227,7 +257,7 @@ test("the column checks use the column's own numbers", () => {
   assert.equal(state.validationEstimatedBytes, expected.estimatedBytes)
   assert.equal(
     state.validationCheck,
-    `Enough memory to validate (about ${m.formatMemory(expected.estimatedBytes)} of ${m.formatMemory(plan.validation.budgetBytes)}).`,
+    `Should fit (about ${m.formatMemory(expected.estimatedBytes)} of an estimated ${m.formatMemory(plan.validation.budgetBytes)} the browser can use).`,
   )
   assert.equal(state.importLimitBytes, plan.duckdbWasmLimitBytes)
 })
