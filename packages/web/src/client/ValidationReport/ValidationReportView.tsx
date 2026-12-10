@@ -21,9 +21,14 @@ import {
   type ValidationOutcome,
 } from "@/lib/gtfs-validation"
 import { buildSubjectIndex, entityKey, parseEntityKey } from "@/lib/gtfs-validation/entities"
-import { leftOutNote, notValidatedFiles } from "@/lib/gtfs-validation/leftOut"
+import {
+  leftOutNote,
+  notRecheckedCodes,
+  notRecheckedNote,
+  notValidatedFiles,
+} from "@/lib/gtfs-validation/leftOut"
 import { countNotices, orderedNotices, type NoticeRow } from "@/lib/gtfs-validation/report"
-import type { StoredValidation } from "@/lib/gtfs-validation/status"
+import { OUTDATED_LABEL, type StoredValidation } from "@/lib/gtfs-validation/status"
 import NoticeRows from "./NoticeRows"
 
 const SEVERITY_LABELS: Record<Severity, string> = {
@@ -154,6 +159,11 @@ export default function ValidationReportView({
   const notices: NoticeRow[] | null =
     outcome.status === "complete" && !validation.noticesDropped ? outcome.notices : null
   const dropped = outcome.status === "complete" && notices === null
+  // Notices kept as stored by rechecks without a file validated but not imported.
+  const staleCodes = useMemo(
+    () => notRecheckedCodes(notices, validation.notRechecked),
+    [notices, validation.notRechecked],
+  )
   const summary = useMemo<SummaryRowView[]>(
     () => (outcome.status === "complete" ? outcome.summary : []),
     [outcome],
@@ -245,6 +255,15 @@ export default function ValidationReportView({
           {leftOutText}
         </p>
       )}
+      {validation.notRechecked && (
+        <p
+          role="note"
+          className="text-sm text-yellow-900 dark:text-yellow-100"
+          data-testid="validation-not-rechecked"
+        >
+          {notRecheckedNote(validation.notRechecked.files)}
+        </p>
+      )}
       <ul className="grid grid-cols-3 gap-2 text-center" aria-label="Notices by severity">
         {(
           [
@@ -322,6 +341,14 @@ export default function ValidationReportView({
                           </button>
                         ) : (
                           row.code
+                        )}
+                        {staleCodes.has(row.code) && (
+                          <span
+                            className="mt-0.5 block font-sans text-yellow-900 dark:text-yellow-100"
+                            data-testid="code-not-rechecked"
+                          >
+                            {OUTDATED_LABEL.trim()}
+                          </span>
                         )}
                       </TableCell>
                       <TableCell className="text-right align-top tabular-nums">

@@ -27,7 +27,13 @@ import {
   type EntityKind,
   type EntityRef,
 } from "./entities"
-import { dropLeftOutNotices, fileSetFields, recheckLeftOut, validatedNotImported } from "./leftOut"
+import {
+  dropLeftOutNotices,
+  fileSetFields,
+  noticeFiles,
+  recheckLeftOut,
+  validatedNotImported,
+} from "./leftOut"
 import { applyRecheck, replaceAllNotices } from "./recheckMerge"
 import type { RecheckRunner } from "./recheckRunner"
 import { recheckFinished, recheckStarted } from "./recheckState"
@@ -766,9 +772,12 @@ export const canValidateOnRequest = (value: StoredValidation | null): value is S
 // ---------------------------------------------------------------- file sets
 //
 // A recheck validates the files that were both validated and imported (recheckLeftOut leaves the
-// others out of its feed and drops the notices that only say they are absent). Notices about files
-// that were validated at import but not imported (validatedNotImported) are kept as stored and
-// never rechecked: the dataset holds no rows of those files to check them against.
+// others out of its feed and drops the notices that only say they are absent). Files validated at
+// import but not imported (validatedNotImported) are not in the dataset, so the recheck cannot read
+// them: every stored notice that needs one (noticeFiles: the files its rule reads, whatever file
+// the notice is about) is kept as stored, and what the recheck says for those notices is dropped
+// (it was found without the file). The report then says these notices may be out of date
+// (notRechecked).
 export const keepingValidatedNotImported = (
   start: StoredValidation,
   merge: (stored: StoredValidation) => StoredValidation,
@@ -776,20 +785,20 @@ export const keepingValidatedNotImported = (
   const keep = new Set(validatedNotImported(start))
   const outcome = start.outcome
   if (keep.size === 0 || outcome.status !== "complete" || !outcome.notices) return merge(start)
-  const isKept = (row: NoticeRow) => {
-    const filename = noticeFilename(row)
-    return filename !== null && keep.has(filename)
-  }
-  const kept = outcome.notices.filter(isKept)
-  if (kept.length === 0) return merge(start)
+  const needsKept = (row: NoticeRow) => noticeFiles(row).some((file) => keep.has(file))
+  const kept = outcome.notices.filter(needsKept)
   const next = merge({
     ...start,
-    outcome: { ...outcome, notices: outcome.notices.filter((row) => !isKept(row)) },
+    outcome: { ...outcome, notices: outcome.notices.filter((row) => !needsKept(row)) },
   })
   if (next.outcome.status !== "complete") return next
-  const notices = [...(next.outcome.notices ?? []), ...kept]
+  const notices = [...(next.outcome.notices ?? []).filter((row) => !needsKept(row)), ...kept]
   const summary = summarize(notices)
-  return { ...next, outcome: { ...next.outcome, notices, summary, counts: countNotices(summary) } }
+  return {
+    ...next,
+    outcome: { ...next.outcome, notices, summary, counts: countNotices(summary) },
+    notRechecked: { files: [...keep] },
+  }
 }
 
 // A stored validation and the ones rechecks made from it share an epoch; a new import or a reset

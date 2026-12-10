@@ -36,11 +36,24 @@ export const VALIDATION_BASE_BYTES = 40 * 1000 * 1000
 
 // The estimate the browser can validate: the validation database's memory limit,
 // VALIDATION_MEMORY_LIMIT "3500MB" (context/duckdbConfig.tsx), where the runs that did not validate
-// stopped ("Out of Memory Error ... 3.2 GiB/3.2 GiB used").
+// stopped ("Out of Memory Error ... 3.2 GiB/3.2 GiB used"). An upper bound: the browser is not asked
+// how much memory it can give the tab (no browser says), so the prompt words it as an estimate.
 export const VALIDATION_MEMORY_BUDGET_BYTES = 3500 * 1000 * 1000
 
-// Recommended Validation column: every file, then files dropped largest-memory first until the
-// set fits (stop_times.txt first: it is the largest by far in every measured feed).
+// navigator.deviceMemory (Device Memory API; Chromium-based browsers only) is the device's RAM in
+// GiB, rounded to a power of two (the headless Chromium of the UI tests reported 16 on a 16 GiB Mac
+// mini; browsers may report less). A tab cannot use more than the device has, so a smaller value
+// lowers the budget to it; it never raises it. No share of it is taken off for the system and
+// other tabs: none was measured.
+const GIB = 1024 * 1024 * 1024
+
+const browserDeviceMemoryGiB = (): unknown =>
+  (globalThis as { navigator?: { deviceMemory?: unknown } }).navigator?.deviceMemory
+
+// Recommended Validation column: every file, then files dropped in this FIXED order until the
+// estimate fits (not a search for the largest set that fits). stop_times.txt first: it is the
+// largest by far in every measured feed, and with shapes.txt it is where every measured
+// out-of-memory run ran out.
 export const VALIDATION_REMOVAL_ORDER = [
   "stop_times.txt",
   "shapes.txt",
@@ -63,11 +76,19 @@ const testValidationBudgetBytes = (): number | null => {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null
 }
 
-export const getValidationMemoryBudgetBytes = (): number =>
-  Math.min(
+export const getValidationMemoryBudgetBytes = (
+  deviceMemoryGiB: unknown = browserDeviceMemoryGiB(),
+): number => {
+  const device =
+    typeof deviceMemoryGiB === "number" && Number.isFinite(deviceMemoryGiB) && deviceMemoryGiB > 0
+      ? deviceMemoryGiB * GIB
+      : VALIDATION_MEMORY_BUDGET_BYTES
+  return Math.min(
     VALIDATION_MEMORY_BUDGET_BYTES,
+    device,
     testValidationBudgetBytes() ?? VALIDATION_MEMORY_BUDGET_BYTES,
   )
+}
 
 export const estimateValidationBytes = (files: readonly ValidationMemoryFile[]): number => {
   if (files.length === 0) return 0
@@ -100,8 +121,8 @@ export const checkValidationMemory = (
   return { estimatedBytes, budgetBytes, fits: estimatedBytes <= budgetBytes }
 }
 
-// The files to validate by default: every file, minus files in VALIDATION_REMOVAL_ORDER until the
-// rest fits.
+// The files to validate by default: every file, minus files in VALIDATION_REMOVAL_ORDER, one at a
+// time in that order, until the rest fits.
 export const recommendedValidationFiles = (
   files: readonly ValidationMemoryFile[],
   budgetBytes: number = getValidationMemoryBudgetBytes(),

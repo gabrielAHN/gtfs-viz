@@ -3927,10 +3927,10 @@ try {
       }
     })
   const ENOUGH =
-    /^Enough memory to validate \(about \d+(\.\d+)? (MB|GB) of \d+(\.\d+)? (MB|GB)\)\.$/
+    /^Should fit \(about \d+(\.\d+)? (MB|GB) of an estimated \d+(\.\d+)? (MB|GB) the browser can use\)\.$/
   const FITS = /^About \d+(\.\d+)? (MB|GB) of \d+(\.\d+)? (MB|GB) estimated; fits\.$/
   const NOT_ENOUGH =
-    "Not enough memory to validate: untick stop_times.txt or use gtfs-tools validate."
+    /^Probably too large to validate \(about \d+(\.\d+)? (MB|GB) of an estimated \d+(\.\d+)? (MB|GB) the browser can use\): untick stop_times\.txt or use gtfs-tools validate\.$/
   // BART_FILES (above): bart-ok.zip's files.
   const noOverflow = (page) =>
     page.evaluate(() => {
@@ -3967,7 +3967,12 @@ try {
         assert.deepEqual(d.recommended.validate.sort(), [...everyButStopTimes].sort())
         assert.match(d.recommended.importCheck, FITS)
         assert.match(d.recommended.validationCheck, ENOUGH)
-        assert.match(d.recommended.validationCheck, / of 100 MB\)\.$/)
+        assert.match(
+          d.recommended.validationCheck,
+          / of an estimated 100 MB the browser can use\)\.$/,
+        )
+        // The browser's navigator.deviceMemory (GiB; it can only lower the budget).
+        d.deviceMemory = await page.evaluate(() => navigator.deviceMemory ?? null)
         assert.equal(d.recommended.label, "Import and validate")
         assert.equal(d.recommended.disabled, false)
         assert.equal(await stored(page), null, "nothing validated before the answer")
@@ -3976,7 +3981,7 @@ try {
         // Validation of every file is over the (lowered) budget: said in text, the button disabled.
         await page.getByRole("checkbox", { name: "Validate stop_times.txt", exact: true }).click()
         d.validateAll = await promptChecks(page)
-        assert.equal(d.validateAll.validationCheck, NOT_ENOUGH)
+        assert.match(d.validateAll.validationCheck, NOT_ENOUGH)
         assert.equal(d.validateAll.validationFits, "false")
         assert.equal(d.validateAll.disabled, true)
         // The import of every file is over the (lowered) import limit.
@@ -5176,6 +5181,174 @@ try {
       s.entry.data.colouredPixels = coloured
       assert.ok(coloured > 200, `the trip's line and stops are drawn (${coloured} coloured pixels)`)
       await s.shot(page, "47-trips-map", undefined, true)
+    },
+  )
+
+  await scenario(
+    "49 stop_times.txt validated but not imported: an edit keeps stop_without_stop_time and marks it may be out of date",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const { context, page } = await openHookedApp({ importLimit: BART_LIMIT })
+      try {
+        await upload(page, BART)
+        await promptHeading(page).waitFor({ timeout: 300_000 })
+        await page.getByRole("button", { name: "Recommended", exact: true }).click()
+        await setColumn(page, "validate", BART_FILES)
+        d.columns = {
+          import: await columnTicked(page, "import"),
+          validate: await columnTicked(page, "validate"),
+        }
+        assert.ok(!d.columns.import.includes("stop_times.txt"), "stop_times.txt not imported")
+        assert.ok(d.columns.validate.includes("stop_times.txt"), "stop_times.txt validated")
+        await page.getByTestId("import-prompt-start").click()
+        await waitForAppOrFailure(page)
+        await page.waitForURL("**/routes/map", { timeout: 120_000 })
+        const withoutStopTime = async () =>
+          (await storedFull(page)).outcome.notices
+            .filter((row) => row.code === "stop_without_stop_time")
+            .map((row) => JSON.parse(row.notice).stopId)
+            .sort()
+        const first = await storedFull(page)
+        const firstRaw = await page.evaluate(() => sessionStorage.getItem("gtfs_validation_status"))
+        d.stored = { leftOut: first.leftOut, notValidated: first.notValidated }
+        assert.deepEqual(first.leftOut, ["stop_times.txt"])
+        assert.deepEqual(first.notValidated, [])
+        d.before = await withoutStopTime()
+        assert.deepEqual(d.before, ["E30-1", "Y10-3"])
+
+        // Move Antioch's platform E30-1 (named by stop_without_stop_time) a little, and save.
+        // The app may route to the map once more after the import settles: try again.
+        await page.getByText("Click a route to view details").waitFor({ timeout: 60_000 })
+        try {
+          for (let attempt = 1; ; attempt++) {
+            try {
+              await nav(page, "/stations/parts/table?selectedStationId=ANTC")
+              const row = page.locator("tbody tr", { hasText: "E30-1" }).first()
+              await row.waitFor({ timeout: 20_000 })
+              await row.click()
+              break
+            } catch (error) {
+              if (attempt === 3) throw error
+            }
+          }
+        } catch (error) {
+          d.partsPage = {
+            url: page.url(),
+            text: (
+              await page
+                .locator("body")
+                .innerText()
+                .catch(() => "")
+            ).slice(0, 1500),
+          }
+          await s.shot(page, "49-parts-failed")
+          throw error
+        }
+        await page.getByRole("button", { name: "Edit", exact: true }).first().click()
+        const dialog = page.getByRole("dialog")
+        await dialog.waitFor()
+        await dialog.getByPlaceholder("eg. 48.865").fill("37.995400")
+        await dialog.getByPlaceholder("eg. 2.321").fill("-121.780373")
+        await dialog.getByRole("button", { name: "Edit", exact: true }).click()
+        await dialog.waitFor({ state: "detached", timeout: 120_000 })
+        // The recheck has stored its result: the stored report changed.
+        await page.waitForFunction(
+          (before) => sessionStorage.getItem("gtfs_validation_status") !== before,
+          firstRaw,
+          { timeout: 120_000 },
+        )
+        const after = await storedFull(page)
+        d.after = await withoutStopTime()
+        d.notRechecked = after.notRechecked
+        assert.deepEqual(d.after, ["E30-1", "Y10-3"], "the notices are still there")
+        assert.deepEqual(after.notRechecked, { files: ["stop_times.txt"] })
+
+        await validationPage(page)
+        await page.getByRole("list", { name: "Notices by severity" }).waitFor({ timeout: 120_000 })
+        d.note = await page.getByTestId("validation-not-rechecked").innerText()
+        assert.equal(
+          d.note,
+          "This report may be out of date: notices that need stop_times.txt, which was validated at import but not imported, were not rechecked after your edits.",
+        )
+        d.marked = await page
+          .locator("tr[data-code]")
+          .evaluateAll((rows) =>
+            rows
+              .filter((row) => row.querySelector('[data-testid="code-not-rechecked"]'))
+              .map((row) => row.getAttribute("data-code")),
+          )
+        assert.ok(d.marked.includes("stop_without_stop_time"), `marked: ${d.marked}`)
+        assert.ok(!d.marked.includes("stops_too_close"), "stops_too_close was rechecked")
+        d.markText = await page
+          .locator('tr[data-code="stop_without_stop_time"] [data-testid="code-not-rechecked"]')
+          .innerText()
+        assert.equal(d.markText, "(may be out of date)")
+        await s.shot(page, "49-validation-not-rechecked")
+      } finally {
+        await context.close()
+      }
+    },
+  )
+  await scenario(
+    "50 bart-no-stops.zip follows the mode: Validate only opens its report, Import only validates nothing",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const NO_STOPS = feed("bart-no-stops.zip")
+      const first = await openApp()
+      try {
+        const { page } = first
+        await chooseMode(page, "Validate only")
+        await upload(page, NO_STOPS)
+        const report = page.getByRole("dialog", { name: "Validation report" })
+        await report.waitFor({ timeout: 300_000 })
+        await page.waitForTimeout(1000)
+        const full = await storedFull(page)
+        d.validateOnly = {
+          validationOnly: full.validationOnly ?? null,
+          importError: full.importError ?? null,
+          status: full.outcome.status,
+          alerts: await report.getByRole("alert").allTextContents(),
+          errorTitle: await page.getByText("File Validation Error", { exact: true }).count(),
+          path: new URL(page.url()).pathname,
+          rows: (await tableRows(report)).map((cells) => cells[1]),
+        }
+        await s.shot(page, "50-validate-only-report")
+        assert.equal(full.validationOnly, true)
+        assert.equal(full.importError, undefined)
+        assert.equal(full.outcome.status, "complete")
+        assert.ok(d.validateOnly.rows.includes("missing_required_file"), "the report says why")
+        assert.equal(d.validateOnly.errorTitle, 0, "no File Validation Error")
+        assert.ok(
+          !d.validateOnly.alerts.some((text) => /could not be imported/.test(text)),
+          "no import failure in the report",
+        )
+        assert.equal(d.validateOnly.path, "/")
+      } finally {
+        await first.context.close()
+      }
+
+      const second = await openApp()
+      try {
+        const { page } = second
+        await chooseMode(page, "Import only")
+        await upload(page, NO_STOPS)
+        await page.getByText("File Validation Error", { exact: true }).first().waitFor({
+          timeout: 180_000,
+        })
+        await page.waitForTimeout(1500)
+        d.importOnly = {
+          stored: await page.evaluate(() => sessionStorage.getItem("gtfs_validation_status")),
+          reports: await page.getByRole("dialog", { name: "Validation report" }).count(),
+          viewReport: await page.getByRole("button", { name: "View validation report" }).count(),
+          path: new URL(page.url()).pathname,
+        }
+        await s.shot(page, "50-import-only-failed")
+        assert.equal(d.importOnly.stored, null, "no validation stored")
+        assert.equal(d.importOnly.reports, 0)
+        assert.equal(d.importOnly.viewReport, 0)
+      } finally {
+        await second.context.close()
+      }
     },
   )
 } catch (error) {
