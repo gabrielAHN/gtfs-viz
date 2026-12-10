@@ -5,7 +5,7 @@
 // The mapping is pure. What it needs to know about the dataset (a stop's location type and
 // parent, which trip uses a shape, ...) comes in as a `LinkLookup`, which
 // lib/duckdb/DataFetching/fetchValidationLinks.ts reads from the app's current data, edits included.
-import { entityKey, parseEntityKey, type EntityRef } from "./entities"
+import { entityKey, parseEntityKey, subjectLabel, type EntityRef } from "./entities"
 
 // A TanStack Router target: `to` is the route's path pattern (with `$param`s in `params`).
 export type LinkTarget = {
@@ -211,6 +211,78 @@ export const noticeLinkTarget = (
         : null
     }
   }
+}
+
+// The codes whose notice names two trips, and the trips view's `view` that shows how the two differ
+// (undefined: the timetable, side by side). The compare view lists both trips' stops in one table.
+export const TWO_TRIP_VIEWS: Readonly<Record<string, "timetable" | "timeline" | "map">> = {
+  duplicate_trips: "timetable",
+  block_trips_with_overlapping_stop_times: "timeline",
+}
+export const TWO_TRIP_CODES: ReadonlySet<string> = new Set(Object.keys(TWO_TRIP_VIEWS))
+
+// The notice fields naming its two trips. The subjects list holds each trip once, so a duplicated
+// trip id (both fields the same) is one subject: the fields tell it from a notice with one trip.
+const TWO_TRIP_FIELDS: Readonly<Record<string, readonly [string, string]>> = {
+  duplicate_trips: ["tripId1", "tripId2"],
+  block_trips_with_overlapping_stop_times: ["tripIdA", "tripIdB"],
+}
+
+// The subjects a notice's link needs the lookup to know: both trips of a two-trip code, else the
+// primary subject only.
+export const linkSubjects = (code: string, subjects: readonly EntityRef[]): EntityRef[] =>
+  subjects.slice(0, TWO_TRIP_CODES.has(code) ? 2 : 1)
+
+// A notice's link: where it opens and the accessible name of the link.
+export type NoticeLink = { target: LinkTarget; label: string }
+
+const twoTripLink = (code: string, lookup: LinkLookup, a: string, b: string): NoticeLink | null => {
+  const single = (id: string, note?: string): NoticeLink | null => {
+    const target = tripTarget(id, lookup)
+    return target ? { target: note ? { ...target, note } : target, label: `Open trip ${id}` } : null
+  }
+  if (a === b) return single(a, `Both notices name trip ${a}: its id is duplicated`)
+  const hasA = lookup.trips.has(a)
+  const hasB = lookup.trips.has(b)
+  if (!hasA || !hasB) {
+    if (!hasA && !hasB) return null
+    return single(hasA ? a : b, `Trip ${hasA ? b : a} is not in the dataset`)
+  }
+  const view = TWO_TRIP_VIEWS[code]
+  return {
+    target: {
+      to: "/trips/table",
+      search: {
+        selectedTripId: a,
+        compareTripIds: b,
+        ...(view && view !== "timetable" ? { view } : {}),
+      },
+    },
+    label: `Open trips ${a} and ${b} compared`,
+  }
+}
+
+// The link of a notice from its subjects (primary first): the view that best shows it, or null.
+// A two-trip notice opens the trips view comparing both trips.
+export const noticeLink = (
+  code: string,
+  subjects: readonly EntityRef[],
+  lookup: LinkLookup,
+  fields?: Readonly<Record<string, unknown>>,
+): NoticeLink | null => {
+  const [first, second] = subjects
+  if (!first) return null
+  if (TWO_TRIP_CODES.has(code) && first.kind === "trip") {
+    const names = TWO_TRIP_FIELDS[code]
+    const a = fields && names ? fields[names[0]] : undefined
+    const b = fields && names ? fields[names[1]] : undefined
+    if (typeof a === "string" && typeof b === "string" && a !== "" && b !== "") {
+      return twoTripLink(code, lookup, a, b)
+    }
+    if (second?.kind === "trip") return twoTripLink(code, lookup, first.id, second.id)
+  }
+  const target = noticeLinkTarget(first, lookup, code)
+  return target ? { target, label: `Open ${subjectLabel(first)}` } : null
 }
 
 // The Validation page's search parameters: `code` (a notice code) and `subject` (`kind:id`).

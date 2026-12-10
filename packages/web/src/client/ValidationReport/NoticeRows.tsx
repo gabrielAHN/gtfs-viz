@@ -8,10 +8,12 @@ import { Button } from "@/components/ui/button"
 import { useDuckDB } from "@/context/duckdb.client"
 import { fetchValidationLinks } from "@/lib/duckdb/DataFetching/fetchValidationLinks"
 import { noticeFields, noticeSubjects, subjectLabel } from "@/lib/gtfs-validation/entities"
+import { fieldLabel } from "@/lib/gtfs-validation/fieldLabels"
 import {
   emptyLinkLookup,
   linkIds,
-  noticeLinkTarget,
+  linkSubjects,
+  noticeLink,
   type LinkLookup,
 } from "@/lib/gtfs-validation/links"
 import type { NoticeRow } from "@/lib/gtfs-validation/report"
@@ -75,28 +77,60 @@ function NoticeTable({ id, code, visible, total, onShowMore, lookup }: NoticeTab
           <caption className="sr-only">{`Notices of ${code}`}</caption>
           <thead>
             <tr className="border-b bg-muted/50 text-muted-foreground">
-              <th scope="col" className="px-2 py-1.5 font-medium">
-                Subject
-              </th>
-              {columns.map((column) => (
-                <th key={column} scope="col" className="px-2 py-1.5 font-mono font-medium">
-                  {column}
-                </th>
-              ))}
               {showLinks && (
                 <th scope="col" className="px-2 py-1.5 font-medium">
                   Open
                 </th>
               )}
+              <th scope="col" className="px-2 py-1.5 font-medium">
+                Subject
+              </th>
+              {columns.map((column) => (
+                <th
+                  key={column}
+                  scope="col"
+                  title={column}
+                  data-field={column}
+                  className="whitespace-nowrap px-2 py-1.5 font-medium"
+                >
+                  {fieldLabel(column)}
+                </th>
+              ))}
             </tr>
           </thead>
           <tbody>
             {visible.map((row, index) => {
               const subject = noticeSubjects(row)[0]
               const fields = noticeFields(row)
-              const target = subject && lookup ? noticeLinkTarget(subject, lookup, row.code) : null
+              const link = lookup ? noticeLink(row.code, noticeSubjects(row), lookup, fields) : null
               return (
                 <tr key={index} className="border-b last:border-0 align-top">
+                  {showLinks && (
+                    <td className="whitespace-nowrap px-2 py-1.5" data-testid="notice-open-cell">
+                      {link ? (
+                        <>
+                          <Link
+                            to={link.target.to as string}
+                            params={link.target.params as never}
+                            search={link.target.search as never}
+                            aria-label={link.label}
+                            className="font-medium text-foreground underline decoration-primary decoration-2 underline-offset-4 hover:decoration-foreground"
+                          >
+                            Open
+                          </Link>
+                          {link.target.note && (
+                            <span className="ml-2 text-muted-foreground" data-testid="link-note">
+                              {link.target.note}
+                            </span>
+                          )}
+                        </>
+                      ) : lookup === null && subject ? (
+                        <span aria-hidden="true" className="text-muted-foreground">
+                          …
+                        </span>
+                      ) : null}
+                    </td>
+                  )}
                   <td className="whitespace-nowrap px-2 py-1.5">
                     {subject ? subjectLabel(subject) : "—"}
                     {row.origin === "edit" && (
@@ -119,32 +153,6 @@ function NoticeTable({ id, code, visible, total, onShowMore, lookup }: NoticeTab
                       </td>
                     )
                   })}
-                  {showLinks && (
-                    <td className="whitespace-nowrap px-2 py-1.5">
-                      {target && subject ? (
-                        <>
-                          <Link
-                            to={target.to as string}
-                            params={target.params as never}
-                            search={target.search as never}
-                            aria-label={`Open ${subjectLabel(subject)}`}
-                            className="font-medium text-foreground underline decoration-primary decoration-2 underline-offset-4 hover:decoration-foreground"
-                          >
-                            Open
-                          </Link>
-                          {target.note && (
-                            <span className="ml-2 text-muted-foreground" data-testid="link-note">
-                              {target.note}
-                            </span>
-                          )}
-                        </>
-                      ) : lookup === null && subject ? (
-                        <span aria-hidden="true" className="text-muted-foreground">
-                          …
-                        </span>
-                      ) : null}
-                    </td>
-                  )}
                 </tr>
               )
             })}
@@ -170,7 +178,7 @@ function LinkedNoticeTable(props: NoticeSectionProps) {
   const duckDB = useDuckDB()
   const conn = duckDB?.conn
   const ids = useMemo(
-    () => linkIds(props.visible.flatMap((row) => noticeSubjects(row).slice(0, 1))),
+    () => linkIds(props.visible.flatMap((row) => linkSubjects(row.code, noticeSubjects(row)))),
     [props.visible],
   )
   const { data, isError } = useQuery({
