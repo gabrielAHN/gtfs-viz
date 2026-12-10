@@ -8,6 +8,7 @@ import { readFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 import test from "node:test"
 import { build } from "esbuild"
+import { NEVER_EMITTED } from "../../../scripts/notice-files.mjs"
 
 const src = fileURLToPath(new URL("../src", import.meta.url))
 
@@ -20,6 +21,7 @@ const result = await build({
       export * from "./noticeFiles"
       export { keepingValidatedNotImported } from "./recheck"
       export { replaceAllNotices } from "./recheckMerge"
+      export { NOTICE_SUBJECTS } from "./entities"
       export { isStoredValidation, statusBadge, OUTDATED_LABEL } from "./status"
       export { createGTFSWebImportPlan, normalizeGTFSImportSelection } from "@/lib/gtfs-ingestion/client"
     `,
@@ -833,3 +835,28 @@ for (const [code, ruleFiles] of Object.entries(m.RULE_NOTICE_FILES ?? {})) {
     }
   })
 }
+
+// ---- review round 2, N2: noticeFiles.ts accounts for every notice code the app knows
+
+test("noticeFiles.ts accounts for every notice code (NOTICE_SUBJECTS), and only for those", () => {
+  const codes = Object.keys(m.NOTICE_SUBJECTS)
+  const listed = new Set([
+    ...Object.keys(m.RULE_NOTICE_FILES),
+    ...m.PER_NOTICE_FILE_CODES,
+    ...(m.LOAD_NOTICE_CODES ?? []),
+  ])
+  // Every code is emitted by a rule (its files listed), a generated rule or a load check (about the
+  // files its notices name), or is one the extension never emits.
+  assert.deepEqual(
+    codes.filter((code) => !listed.has(code) && !NEVER_EMITTED.has(code)),
+    [],
+  )
+  assert.deepEqual(
+    [...listed].filter((code) => !(code in m.NOTICE_SUBJECTS)),
+    [],
+  )
+  for (const [code, files] of Object.entries(m.RULE_NOTICE_FILES)) {
+    assert.ok(files.length > 0, code)
+    for (const file of files) assert.ok(FILES.includes(file), `${code}: ${file}`)
+  }
+})
