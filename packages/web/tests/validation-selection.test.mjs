@@ -196,7 +196,7 @@ test("dropLeftOutNotices never changes its input", () => {
 test("the left-out note names the files in the importer's order", () => {
   assert.equal(
     m.leftOutNote(["shapes.txt", "stop_times.txt"]),
-    "Not validated (left out of the import): stop_times.txt, shapes.txt",
+    "Not validated (left out of the validation): stop_times.txt, shapes.txt",
   )
   assert.equal(m.leftOutNote([]), null)
   assert.equal(m.leftOutNote(undefined), null)
@@ -380,6 +380,8 @@ const planOf = (names, shouldLimit) => {
     selection,
     recommendedSelection: { ...selection, "stop_times.txt": false },
     files: all.map((name) => ({ name, available: names.includes(name) })),
+    // The Validation column: every file fits here; the import limit alone prompts.
+    validation: { shouldLimit: false, recommendedSelection: selection },
   }
 }
 
@@ -402,7 +404,9 @@ const flowHarness = ({ limited }) => {
       },
       choose: async (plan) => {
         events.push("prompt")
-        return { ...plan.recommendedSelection, "shapes.txt": false }
+        // Both columns the same: these tests validate the files they import.
+        const selection = { ...plan.recommendedSelection, "shapes.txt": false }
+        return { imported: selection, validated: selection }
       },
       validate: async ({ leftOut }) => {
         events.push(`validate leftOut=${leftOut.join(",")}`)
@@ -484,13 +488,14 @@ test("Skip validation after the prompt still imports the chosen files, stored as
   assert.deepEqual(result.leftOut, ["stop_times.txt", "shapes.txt"])
 })
 
-test("the CLI path (no validator) still never validates, and a limited feed still prompts", async () => {
+test("the CLI path (no validator) never validates and has no browser limit: no prompt, every file", async () => {
   const h = flowHarness({ limited: true })
   const result = await m.runBrowserImport(h.options({ validate: undefined }))
-  assert.deepEqual(h.events, ["plan", "prompt"])
+  assert.deepEqual(h.events, ["plan"])
   assert.equal(result.kind, "import")
   assert.deepEqual(h.stored, [])
-  assert.deepEqual(result.leftOut, ["stop_times.txt", "shapes.txt"])
+  assert.deepEqual(result.leftOut, [])
+  assert.equal(result.limited, false)
 })
 
 test("an unreadable zip, and a zip without stops.txt, behave as before", async () => {

@@ -3,11 +3,11 @@ export {
   UNAVAILABLE_MESSAGE,
   VALIDATED_FILES,
   VALIDATION_MIN_EXTENSION_VERSION,
-  VALIDATION_STOP_TIMES_LIMIT_BYTES,
   detectValidationMode,
   ensureJsonExtension,
   gtfsToolsCommand,
   localDate,
+  memoryTooLargeMessage,
   outOfMemoryMessage,
   tooLargeMessage,
   validateGTFSFeed,
@@ -20,6 +20,12 @@ export {
   type ValidationOutcome,
   type ValidationProgress,
 } from "./client"
+export {
+  VALIDATION_MEMORY_BUDGET_BYTES,
+  checkValidationMemory,
+  estimateValidationBytes,
+  getValidationMemoryBudgetBytes,
+} from "./memory"
 export {
   CSV_HEADER,
   VALIDATOR_NAME,

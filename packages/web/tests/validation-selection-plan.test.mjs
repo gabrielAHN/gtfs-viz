@@ -73,7 +73,9 @@ const run = async (sizes, answer) => {
     createPlan: m.createGTFSWebImportPlan,
     choose: async (plan) => {
       seen.prompted = true
-      return answer(plan)
+      // The prompt's two columns: these tests validate the files they import.
+      const selection = answer(plan)
+      return { imported: selection, validated: selection }
     },
     validate: async ({ leftOut }) => {
       seen.leftOut = [...leftOut]
@@ -166,8 +168,8 @@ test("a limited import: unticking routes.txt also leaves out what depends on it"
 })
 
 // Finding 2: the reduced-import prompt after an import ran out of memory has the user's answer
-// already: the validation of the chosen files runs again (the stored report must match what is
-// imported), with no second prompt, also for a feed whose estimate fitted.
+// already: no second prompt, also for a feed whose estimate fitted. Its Validation column is what the
+// first attempt validated: that validation is kept, not run again (the import's files change only).
 const runPreselected = async (sizes, answer) => {
   const zipCheck = zipCheckOf(sizes)
   const seen = { prompted: false, leftOut: undefined }
@@ -199,7 +201,7 @@ const runPreselected = async (sizes, answer) => {
   return { result, seen, stored }
 }
 
-test("a preselected answer (the prompt after an out-of-memory import) validates the chosen files, with no prompt", async () => {
+test("a preselected answer (the prompt after an out-of-memory import) imports the chosen files, with no prompt and no second validation", async () => {
   const sizes = {
     "stops.txt": SMALL,
     "routes.txt": SMALL,
@@ -208,12 +210,26 @@ test("a preselected answer (the prompt after an out-of-memory import) validates 
     "calendar.txt": SMALL,
   }
   assert.equal(m.createGTFSWebImportPlan(zipCheckOf(sizes), 1000).shouldLimit, false)
-  const answer = m.normalizeGTFSImportSelection({ "stop_times.txt": false })
-  const { result, seen, stored } = await runPreselected(sizes, answer)
+  const imported = m.normalizeGTFSImportSelection({ "stop_times.txt": false })
+  const first = {
+    version: 1,
+    label: "feed.zip",
+    outcome: {
+      label: "feed.zip",
+      date: "2026-12-09",
+      status: "complete",
+      mode: "x",
+      summary: [],
+      counts: { errors: 0, warnings: 0, infos: 0 },
+      notices: [],
+    },
+  }
+  const { result, seen, stored } = await runPreselected(sizes, { imported, stored: first })
   assert.equal(seen.prompted, false)
-  assert.deepEqual(seen.leftOut, ["stop_times.txt"])
+  assert.equal(seen.leftOut, undefined, "the validation is not run again")
   assert.deepEqual(result.leftOut, ["stop_times.txt"])
   assert.deepEqual(stored[0].leftOut, ["stop_times.txt"])
+  assert.deepEqual(stored[0].notValidated, [], "every file was validated the first time")
   assert.equal(result.selection["stop_times.txt"], false)
   assert.equal(result.limited, true)
 })

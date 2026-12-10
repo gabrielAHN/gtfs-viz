@@ -21,7 +21,7 @@ import {
   type ValidationOutcome,
 } from "@/lib/gtfs-validation"
 import { buildSubjectIndex, entityKey, parseEntityKey } from "@/lib/gtfs-validation/entities"
-import { leftOutNote } from "@/lib/gtfs-validation/leftOut"
+import { leftOutNote, notValidatedFiles } from "@/lib/gtfs-validation/leftOut"
 import { countNotices, orderedNotices, type NoticeRow } from "@/lib/gtfs-validation/report"
 import type { StoredValidation } from "@/lib/gtfs-validation/status"
 import NoticeRows from "./NoticeRows"
@@ -150,7 +150,7 @@ export default function ValidationReportView({
   code = null,
 }: ValidationReportViewProps) {
   const { outcome } = validation
-  const leftOutText = leftOutNote(validation.leftOut)
+  const leftOutText = leftOutNote(notValidatedFiles(validation))
   const notices: NoticeRow[] | null =
     outcome.status === "complete" && !validation.noticesDropped ? outcome.notices : null
   const dropped = outcome.status === "complete" && notices === null

@@ -14,10 +14,16 @@ export type StoredValidation = {
   // The user chose Skip validation (earlier builds validated every import; kept for their reports).
   skipped?: boolean
   importError?: { title: string; message: string }
-  // The files the user left out of a limited import: not in the feed, so not validated, and the
-  // notices that only say they are absent are not in the report. Rechecks and Validate again use
-  // the same file set. Absent in reports from before: nothing was left out.
+  // The files the user left out of the import (the prompt's GTFS Viz column): not in the dataset,
+  // and not in an export. Absent: every file was imported.
   leftOut?: string[]
+  // The files the user left out of the validation (the prompt's Validation column): not in the
+  // validated feed, so the notices that only say they are absent are not in the report. Written
+  // whenever leftOut or this is not empty; absent in reports from before the two columns, where
+  // leftOut meant both (leftOut.ts notValidatedFiles).
+  notValidated?: string[]
+  // Validation only: nothing was imported (the GTFS Viz column was empty).
+  validationOnly?: boolean
   // Restored without notices (too large for sessionStorage).
   noticesDropped?: boolean
   // An edit was saved but its notices were not rechecked (the recheck failed, or the notices were
@@ -70,13 +76,15 @@ export const isStoredValidation = (value: unknown): value is StoredValidation =>
   if (!isOutcome(value.outcome)) return false
   if (value.skipped !== undefined && typeof value.skipped !== "boolean") return false
   if (value.noticesDropped !== undefined && typeof value.noticesDropped !== "boolean") return false
-  const leftOut = value.leftOut
-  if (
-    leftOut !== undefined &&
-    !(Array.isArray(leftOut) && leftOut.every((name) => typeof name === "string"))
-  ) {
-    return false
+  for (const list of [value.leftOut, value.notValidated]) {
+    if (
+      list !== undefined &&
+      !(Array.isArray(list) && list.every((name) => typeof name === "string"))
+    ) {
+      return false
+    }
   }
+  if (value.validationOnly !== undefined && typeof value.validationOnly !== "boolean") return false
   const outdated = value.outdated
   if (outdated !== undefined && !(isObject(outdated) && typeof outdated.reason === "string")) {
     return false

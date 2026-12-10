@@ -13,6 +13,12 @@
 //   GTFS_VALIDATION_STOP_TIMES_LIMIT_BYTES  the size guard's limit (default: the app's), to measure bigger feeds
 //   GTFS_VALIDATION_OUT       a new directory for result.json, report.json, notices.csv, samples.csv
 //   GTFS_CHROMIUM             Chromium executable (default: Playwright's)
+//   GTFS_VALIDATION_MEMORY_BUDGET_BYTES  the validation memory check's budget (default: the app's), to
+//                             measure sets over it
+//   GTFS_VALIDATION_MEMORY_TRACE  "1": after every query of the validation connection, read
+//                             DuckDB's buffer memory (sum of duckdb_memory()) and record its peak
+//                             and the statement at the peak (result.json `memoryTrace`), to measure
+//                             what the validation of a file set needs
 // The page sets up DuckDB as the app's validation database does (threads 1, memory_limit 3500MB,
 // preserve_insertion_order false; context/duckdbConfig.tsx openValidationDuckDB), loads gtfs, adds a
 // table and a root-named file, then validates with the files registered as Blobs, as the app does,
@@ -68,6 +74,10 @@ test(
     const variant = env.GTFS_VALIDATION_VARIANT || "eh"
     const limit = env.GTFS_VALIDATION_STOP_TIMES_LIMIT_BYTES
       ? Number(env.GTFS_VALIDATION_STOP_TIMES_LIMIT_BYTES)
+      : null
+    const trace = env.GTFS_VALIDATION_MEMORY_TRACE === "1"
+    const budget = env.GTFS_VALIDATION_MEMORY_BUDGET_BYTES
+      ? Number(env.GTFS_VALIDATION_MEMORY_BUDGET_BYTES)
       : null
     const outDir = env.GTFS_VALIDATION_OUT ? resolve(env.GTFS_VALIDATION_OUT) : null
     if (outDir) await mkdir(outDir, { recursive: false })
@@ -180,8 +190,8 @@ test(
         if (message.text().startsWith("WARN:")) warnings.push(message.text().slice(5))
       })
       await page.goto(origin)
-      out = await page.evaluate(
-        async ({ variant, repository, files, date, limit }) => {
+      const evaluated = page.evaluate(
+        async ({ variant, repository, files, date, limit, trace, budget }) => {
           const duckdb = await import("/duckdb/duckdb-browser.mjs")
           const validation = await import("/client.mjs")
           const worker = new Worker(`/duckdb/duckdb-browser-${variant}.worker.js`)
@@ -246,10 +256,47 @@ test(
             const closed = []
             const registeredNames = []
             const dropped = []
+            // GTFS_VALIDATION_MEMORY_TRACE: DuckDB's buffer memory after each of the run's queries.
+            const memoryTrace = {
+              queries: 0,
+              peakBytes: 0,
+              peakAt: null,
+              peakTags: null,
+              failedAt: null,
+              usedAfterFailure: null,
+            }
+            const traceQuery = async (sql) => {
+              const used = await memory()
+              memoryTrace.queries++
+              if (used > memoryTrace.peakBytes) {
+                memoryTrace.peakBytes = used
+                memoryTrace.peakAt = String(sql).replace(/\s+/g, " ").slice(0, 160)
+                memoryTrace.peakTags = await rows(
+                  conn,
+                  "SELECT tag, memory_usage_bytes::BIGINT AS bytes FROM duckdb_memory() WHERE memory_usage_bytes > 0 ORDER BY 2 DESC",
+                )
+              }
+            }
             const tracked = {
               connect: async () => {
                 const c = await db.connect()
                 opened.push(c)
+                if (trace) {
+                  const query = c.query.bind(c)
+                  c.query = async (sql) => {
+                    let result
+                    try {
+                      result = await query(sql)
+                    } catch (error) {
+                      // The statement that failed (out of memory) and the memory right after it failed.
+                      memoryTrace.failedAt ??= String(sql).replace(/\s+/g, " ").slice(0, 300)
+                      memoryTrace.usedAfterFailure ??= await memory().catch(() => null)
+                      throw error
+                    }
+                    await traceQuery(sql)
+                    return result
+                  }
+                }
                 const close = c.close.bind(c)
                 c.close = async () => {
                   await close()
@@ -298,6 +345,7 @@ test(
               resolveRowKeys: true,
               warn: (message, detail) => console.log(`WARN:${message} ${detail ?? ""}`),
               ...(limit ? { stopTimesLimitBytes: limit } : {}),
+              ...(budget ? { memoryBudgetBytes: budget } : {}),
               onProgress: (p) => {
                 console.log(`PROGRESS:${JSON.stringify(p)}`)
                 if (p.stage === "validate" && !during) {
@@ -328,8 +376,11 @@ test(
             const macrosAdded = (await macroCount()) - macrosBefore
             const macroNamesAdded = (await macroNames()).filter((n) => !macrosBeforeNames.has(n))
 
+            // A memory trace measures the validation, not this harness's report files: a feed with
+            // millions of notices (Paris) would otherwise end the page while the report and the
+            // CSV are built and sent back.
             const report =
-              outcome.status === "complete"
+              outcome.status === "complete" && !trace
                 ? validation.buildReport(
                     outcome.summary,
                     outcome.notices,
@@ -338,7 +389,7 @@ test(
                   )
                 : null
             const csv =
-              outcome.status === "complete"
+              outcome.status === "complete" && !trace
                 ? validation.renderNoticesCsv(outcome.summary, outcome.notices)
                 : null
             return {
@@ -347,7 +398,7 @@ test(
               seconds,
               outcome: { ...outcome, notices: undefined },
               noticeCount: outcome.notices?.length ?? null,
-              rowKeyed: (outcome.notices ?? [])
+              rowKeyed: (trace ? [] : (outcome.notices ?? []))
                 .filter((n) => n.rowKey)
                 .map(({ code, filename, csvRowNumber, rowKey }) => ({
                   code,
@@ -372,14 +423,18 @@ test(
               importerFile,
               macrosAdded,
               macroNamesAdded,
+              ...(trace ? { memoryTrace } : {}),
             }
           } finally {
             await db.terminate()
             worker.terminate()
           }
         },
-        { variant, repository, files, date, limit },
+        { variant, repository, files, date, limit, trace, budget },
       )
+      // A tab that runs out of WebAssembly memory ends the evaluation: the run is still recorded
+      // (its peak memory and the error), and fails below.
+      out = await evaluated.catch((error) => ({ crashed: String(error?.message ?? error) }))
     } finally {
       sampling = false
       await sampler
@@ -414,10 +469,10 @@ test(
     if (outDir) {
       await writeFile(join(outDir, "result.json"), `${JSON.stringify(summary, null, 2)}\n`)
       await writeFile(join(outDir, "progress.json"), `${JSON.stringify(progress, null, 2)}\n`)
-      if (out.report) {
+      if (out?.report) {
         await writeFile(join(outDir, "report.json"), `${JSON.stringify(out.report, null, 2)}\n`)
       }
-      if (out.csv) await writeFile(join(outDir, "notices.csv"), out.csv)
+      if (out?.csv) await writeFile(join(outDir, "notices.csv"), out.csv)
       await writeFile(
         join(outDir, "samples.csv"),
         `t,rss\n${samples.map((s) => s.join(",")).join("\n")}\n`,
@@ -425,6 +480,7 @@ test(
     }
     console.log(JSON.stringify({ ...summary, outcome: { ...summary.outcome, summary: undefined } }))
 
+    assert.ok(out.outcome, `the page ended before the validation did: ${out.crashed}`)
     assert.equal(out.outcome.status, "complete", out.outcome.message)
     if (env.GTFS_VALIDATION_MODE) assert.equal(out.outcome.mode, env.GTFS_VALIDATION_MODE)
     assert.equal(
@@ -503,7 +559,10 @@ test(
 
     // Progress: registration, then validation, then notices.
     assert.deepEqual(summary.progressStages, ["prepare", "register", "validate", "notices"])
-    assert.match(out.csv.split("\r\n")[0], /^code,severity,filename,csv_row_number,notice$/)
-    assert.equal(out.csv.split("\r\n").length - 2, out.noticeCount)
+    // A traced run builds no report files (see trace above).
+    if (out.csv !== null) {
+      assert.match(out.csv.split("\r\n")[0], /^code,severity,filename,csv_row_number,notice$/)
+      assert.equal(out.csv.split("\r\n").length - 2, out.noticeCount)
+    }
   },
 )

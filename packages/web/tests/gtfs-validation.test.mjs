@@ -14,6 +14,8 @@ const result = await build({
   platform: "neutral",
   write: false,
   alias: { "@": src },
+  // Vite's import.meta.env: not a dev build (the test-only hooks are off).
+  define: { "import.meta.env": JSON.stringify({ DEV: false }) },
 })
 const code = Buffer.from(result.outputFiles[0].contents).toString("base64")
 const v = await import(`data:text/javascript;base64,${code}`)
@@ -335,29 +337,52 @@ test("an out-of-memory error says to validate with gtfs-tools", async () => {
   assertCleanedUp(db)
 })
 
-test("the size guard refuses a big stop_times.txt before registering anything", async () => {
-  // Paris's 809 MB stop_times.txt is over it; CTA's 362 MB and Budapest's 380 MB are not.
-  assert.equal(v.VALIDATION_STOP_TIMES_LIMIT_BYTES, 500_000_000)
+test("the memory check refuses a feed over the validation budget before registering anything", async () => {
+  // Paris's 809 MB stop_times.txt is over it (memory.ts, measured).
   const db = fakeDb()
   const outcome = await v.validateGTFSFeed(
     db,
     feed({ "stop_times.txt": 808_900_000 }),
     opts({ prepare: async () => assert.fail("prepare must not run") }),
   )
+  const check = v.checkValidationMemory(
+    Object.entries(feed({ "stop_times.txt": 808_900_000 }).files).map(([, file]) => file),
+  )
+  assert.equal(check.fits, false)
   assert.equal(outcome.status, "too-large")
   assert.equal(outcome.fileName, "stop_times.txt")
-  assert.equal(outcome.sizeBytes, 808_900_000)
-  assert.equal(outcome.limitBytes, 500_000_000)
+  assert.equal(outcome.sizeBytes, check.estimatedBytes)
+  assert.equal(outcome.limitBytes, v.VALIDATION_MEMORY_BUDGET_BYTES)
   assert.equal(
     outcome.message,
-    "stop_times.txt is 808.9 MB, over the 500 MB limit for validating in the browser. Validate this feed with gtfs-tools instead: gtfs-tools validate bart.zip",
+    v.memoryTooLargeMessage(check.estimatedBytes, v.VALIDATION_MEMORY_BUDGET_BYTES, "bart.zip"),
+  )
+  assert.match(
+    outcome.message,
+    /^Validating these files needs about [\d.]+ GB of memory, over the [\d.]+ GB the browser has for validation\. Validate this feed with gtfs-tools instead: gtfs-tools validate bart\.zip$/,
   )
   assert.deepEqual(db.log, [])
 
-  // At the limit it runs.
-  const atLimit = fakeDb()
-  const ok = await v.validateGTFSFeed(atLimit, feed({ "stop_times.txt": 500_000_000 }), opts())
+  // At the budget it runs.
+  const atBudget = fakeDb()
+  const ok = await v.validateGTFSFeed(
+    atBudget,
+    feed({ "stop_times.txt": 808_900_000 }),
+    opts({ memoryBudgetBytes: check.estimatedBytes }),
+  )
   assert.equal(ok.status, "complete")
+})
+
+test("the memory check also counts the bytes read when the zip listed less", async () => {
+  const db = fakeDb()
+  const listed = feed({ "stop_times.txt": 10 })
+  const read = listed.read
+  listed.read = async (name) => (name === "stop_times.txt" ? new Uint8Array(4000) : read(name))
+  const small = v.checkValidationMemory(listed.files).estimatedBytes
+  const outcome = await v.validateGTFSFeed(db, listed, opts({ memoryBudgetBytes: small + 100 }))
+  assert.equal(outcome.status, "too-large")
+  assert.ok(!db.log.includes(`register ${PREFIX}/stop_times.txt`))
+  assertCleanedUp(db)
 })
 
 // The fake database with Blob registration, as the app's validation database has.
@@ -928,6 +953,8 @@ const clientBuild = await build({
   platform: "neutral",
   write: false,
   alias: { "@": src },
+  // Vite's import.meta.env: not a dev build (the test-only hooks are off).
+  define: { "import.meta.env": JSON.stringify({ DEV: false }) },
 })
 const clientModule = await import(
   `data:text/javascript;base64,${Buffer.from(clientBuild.outputFiles[0].contents).toString("base64")}`

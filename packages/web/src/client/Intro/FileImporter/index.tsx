@@ -3,7 +3,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useRouter } from "@tanstack/react-router"
 import { useDuckDB } from "@/context/duckdb.client"
 import { Button } from "@/components/ui/button"
-import { Checkbox } from "@/components/ui/checkbox"
 import { Progress } from "@/components/ui/progress"
 import {
   Accordion,
@@ -38,7 +37,13 @@ import { CLI_DOCS_URL } from "@/lib/links"
 import {
   FILE_VALIDATION_ERROR_TITLE,
   createReportDialogState,
+  IMPORT_MODE_LABELS,
+  DEFAULT_IMPORT_MODE,
+  modePreset,
   runBrowserImport,
+  type ImportChoice,
+  type ImportMode,
+  type ImportPreselection,
 } from "@/lib/gtfs-validation/importFlow"
 import {
   clearValidationRunning,
@@ -48,13 +53,17 @@ import {
   TAB_STOPPED_DETAIL,
   updateValidationStatus,
   useValidationStatus,
+  type StoredValidation,
 } from "@/lib/gtfs-validation/status"
+import { notValidatedFiles } from "@/lib/gtfs-validation/leftOut"
 import { validateInBrowser } from "@/lib/gtfs-validation/browser"
 import { stopRechecks } from "@/lib/gtfs-validation/recheck"
 import { localDate } from "@/lib/gtfs-validation/client"
 import { validationStatusText } from "@/client/ValidationReport/ValidationReportView"
 
 import ExampleDatasets from "./ExampleDatasets"
+import ImportPrompt from "./ImportPrompt"
+import ImportModeControl from "./ImportModeControl"
 import UploadFile from "./UploadFile"
 import ValidationReportDialog from "./ValidationReportDialog"
 
@@ -87,6 +96,9 @@ type FailurePrompt = {
   plan: GTFSWebImportPlan
   validation: ValidationResult
   reason: string
+  // The validation the failed attempt stored: its files are shown, read-only, in the Validation
+  // column, and it is not run again.
+  stored: StoredValidation | null
 }
 let failurePrompt: FailurePrompt | null = null
 const failurePromptListeners = new Set<() => void>()
@@ -99,6 +111,23 @@ type ImportPromptState = {
   file: File
   plan: GTFSWebImportPlan
   reason: string
+  // The prompt after an import ran out of memory: the stored validation of the failed attempt.
+  stored?: StoredValidation | null
+  // The landing page's mode when the prompt opened (Recommended keeps it).
+  mode: ImportMode
+}
+
+// The Validation column of the prompt after an import ran out of memory: the files the failed
+// attempt validated (none when it skipped the validation).
+const validatedSelection = (
+  plan: GTFSWebImportPlan,
+  stored: StoredValidation | null,
+): GTFSImportSelection => {
+  if (!stored || stored.skipped) return {}
+  const notValidated = new Set(notValidatedFiles(stored))
+  return Object.fromEntries(
+    plan.files.map((item) => [item.name, item.available && !notValidated.has(item.name)]),
+  )
 }
 
 const selectedFileNames = (selection: GTFSImportSelection) =>
@@ -106,6 +135,17 @@ const selectedFileNames = (selection: GTFSImportSelection) =>
     .filter(([, selected]) => selected)
     .map(([fileName]) => fileName)
     .join(", ")
+
+// Tests only: `window.__GTFS_VIZ_TEST_IMPORT_OUT_OF_MEMORY__ = true` makes the next import fail
+// as a DuckDB out-of-memory import does (once), so the prompt after an out-of-memory import can be
+// tested on a small feed. Compiled out of production builds (import.meta.env.DEV is false there).
+const throwTestImportOutOfMemory = () => {
+  if (!import.meta.env.DEV) return
+  const flags = globalThis as { __GTFS_VIZ_TEST_IMPORT_OUT_OF_MEMORY__?: unknown }
+  if (flags.__GTFS_VIZ_TEST_IMPORT_OUT_OF_MEMORY__ !== true) return
+  flags.__GTFS_VIZ_TEST_IMPORT_OUT_OF_MEMORY__ = false
+  throw new Error("Out of Memory Error: failed to allocate data of size 16.0 KiB (test)")
+}
 
 export default function FileImporter() {
   const queryClient = useQueryClient()
@@ -153,6 +193,16 @@ export default function FileImporter() {
   const [abortController, setAbortController] = useState<AbortController | null>(null)
   const [importPrompt, setImportPrompt] = useState<ImportPromptState | null>(null)
   const [importSelection, setImportSelection] = useState<GTFSImportSelection | null>(null)
+  // The prompt's Validation column.
+  const [validationSelection, setValidationSelection] = useState<GTFSImportSelection | null>(null)
+  // The landing page's mode, for every dataset picked afterwards: component state, so it stays
+  // while the page is open and is "Import and validate" again on a reload or a new visit.
+  const [importMode, setImportModeState] = useState<ImportMode>(DEFAULT_IMPORT_MODE)
+  const importModeRef = useRef(importMode)
+  const setImportMode = (mode: ImportMode) => {
+    importModeRef.current = mode
+    setImportModeState(mode)
+  }
   const storedValidation = useValidationStatus()
   const reportOpen = useSyncExternalStore(
     reportDialog.subscribe,
@@ -161,8 +211,10 @@ export default function FileImporter() {
   )
   const setReportOpen = (open: boolean) => reportDialog.setOpen(open)
   const [validationAnnouncement, setValidationAnnouncement] = useState("")
-  // Whether the feed is being validated (the progress view then offers Skip validation).
+  // Whether the feed is being validated (the progress view then offers Skip validation, unless
+  // nothing is imported after it: Validate only).
   const [validating, setValidating] = useState(false)
+  const [validatingOnly, setValidatingOnly] = useState(false)
   // Cancel stops the zip check and the validation; Skip validation stops only the validation.
   const checkControllerRef = useRef<AbortController | null>(null)
   const skipControllerRef = useRef<AbortController | null>(null)
@@ -196,6 +248,7 @@ export default function FileImporter() {
     setAbortController(null)
     setImportPrompt(null)
     setImportSelection(null)
+    setValidationSelection(null)
     importValidationRef.current = null
     queryClient.removeQueries({ queryKey: ["fetchUploadData"] })
     queryClient.removeQueries({ queryKey: ["createFormatedTables"] })
@@ -209,11 +262,18 @@ export default function FileImporter() {
     validation: ValidationResult,
     reason: string,
     keepProgress = false,
+    stored?: StoredValidation | null,
   ) => {
     setImportedFile(null)
     importValidationRef.current = validation
-    setImportPrompt({ file, plan, reason })
-    setImportSelection(plan.recommendedSelection)
+    setImportPrompt({ file, plan, reason, stored, mode: importModeRef.current })
+    // The mode presets the columns (still editable); after an out-of-memory import the Validation
+    // column shows what was validated.
+    const preset = modePreset(plan, stored !== undefined ? "both" : importModeRef.current)
+    setImportSelection(preset.imported)
+    setValidationSelection(
+      stored !== undefined ? validatedSelection(plan, stored) : preset.validated,
+    )
     setErrorMessage(null)
     setLoadingState(false)
     if (!keepProgress) {
@@ -223,13 +283,13 @@ export default function FileImporter() {
     setAbortController(null)
   }
 
-  // The answer of the prompt that comes before the validation (checkAndImport): the chosen files,
-  // or null for Cancel. A failed import's prompt has none; Import starts the import itself.
-  const promptAnswerRef = useRef<((selection: GTFSImportSelection | null) => void) | null>(null)
-  const answerPrompt = (selection: GTFSImportSelection | null) => {
+  // The answer of the prompt that comes before the validation (checkAndImport): the two columns'
+  // files, or null for Cancel. A failed import's prompt has none; Import starts the import itself.
+  const promptAnswerRef = useRef<((choice: ImportChoice | null) => void) | null>(null)
+  const answerPrompt = (choice: ImportChoice | null) => {
     const answer = promptAnswerRef.current
     promptAnswerRef.current = null
-    answer?.(selection)
+    answer?.(choice)
     return Boolean(answer)
   }
 
@@ -243,7 +303,14 @@ export default function FileImporter() {
       const prompt = failurePrompt
       if (!prompt) return
       failurePrompt = null
-      showImportSelectionPrompt(prompt.file, prompt.plan, prompt.validation, prompt.reason)
+      showImportSelectionPrompt(
+        prompt.file,
+        prompt.plan,
+        prompt.validation,
+        prompt.reason,
+        false,
+        prompt.stored,
+      )
     }
     take()
     failurePromptListeners.add(take)
@@ -264,36 +331,53 @@ export default function FileImporter() {
     }
   }
 
-  const startImportWithSelection = (file: File, selection: GTFSImportSelection) => {
-    // The prompt that comes before the validation: the answer starts the validation of these files.
+  const startFromPrompt = (
+    file: File,
+    selection: GTFSImportSelection,
+    validated: GTFSImportSelection,
+  ) => {
+    const files =
+      importPrompt?.plan.files.filter((item) => item.available).map((item) => item.name) || []
+    const chosen = normalizeGTFSImportSelection(selection, files)
+    // GTFS Viz column empty: normalize keeps stops.txt; nothing ticked means no import.
+    const importing = files.some((name) => selection[name])
+    const imported = importing ? chosen : {}
+    const validatedChosen = Object.fromEntries(
+      files.map((name) => [name, Boolean(validated[name])]),
+    )
+    // The prompt that comes before the validation: the answer starts the validation of the
+    // Validation column's files, then the import of the GTFS Viz column's.
     if (promptAnswerRef.current) {
-      const files =
-        importPrompt?.plan.files.filter((item) => item.available).map((item) => item.name) || []
-      const chosen = normalizeGTFSImportSelection(selection, files)
-      setImportSelection(chosen)
+      setImportSelection(importing ? chosen : null)
       setImportPrompt(null)
+      setValidationSelection(null)
       setErrorMessage(null)
       setLoadingState(true)
-      setUploadMessage(`Validating ${file.name}: Loading the validator`)
-      answerPrompt(chosen)
+      const validating = files.some((name) => validatedChosen[name])
+      setUploadMessage(
+        validating ? `Validating ${file.name}: Loading the validator` : `Importing ${file.name}`,
+      )
+      answerPrompt({ imported, validated: validatedChosen })
       return
     }
-    // The prompt after an import ran out of memory: the files are chosen, so the feed made of them is
-    // validated again (the stored report must be about what is imported, not the whole zip) and
-    // imported. The tables were reset after the failure; nothing of the first attempt is kept.
-    const availableFiles =
-      importPrompt?.plan.files.filter((item) => item.available).map((item) => item.name) || []
-    const normalized = normalizeGTFSImportSelection(selection, availableFiles)
+    // The prompt after an import ran out of memory: the files to import are chosen again; the
+    // validation of the failed attempt is kept (not run again) with the new import's files. The
+    // tables were reset after the failure; nothing else of the first attempt is kept.
     const reason = importPrompt?.reason ?? ""
+    const preselected: ImportPreselection = {
+      imported: chosen,
+      stored: importPrompt?.stored ?? null,
+    }
     handledErrorRef.current = null
     reportDialog.newImport()
     setImportSelection(null)
+    setValidationSelection(null)
     setImportPrompt(null)
     setErrorMessage(null)
     setLoadingState(true)
     setUploadProgress(0)
     setUploadMessage(`Reading ${file.name}...`)
-    void checkAndImport(file, UPLOAD_BANDS, reason, normalized).catch((error) => {
+    void checkAndImport(file, UPLOAD_BANDS, reason, preselected).catch((error) => {
       logger.error("Validation error:", error)
       setErrorTitle(FILE_VALIDATION_ERROR_TITLE)
       setErrorMessage(error instanceof Error ? error.message : "Failed to prepare the import.")
@@ -330,6 +414,7 @@ export default function FileImporter() {
 
       setUploadMessage("Importing GTFS data from ZIP...")
       setUploadProgress((current) => Math.max(current, IMPORT_START))
+      throwTestImportOutOfMemory()
       const result = await importGTFSFromZip(conn, importedFile!, db, {
         selectedFiles: importSelection || undefined,
         validation: importValidationRef.current || undefined,
@@ -451,13 +536,13 @@ export default function FileImporter() {
   // the user chooses the files, then the validation of the files that are imported (a database of its
   // own, one progress bar for all), then the import. A zip that cannot be read, or without stops.txt,
   // is reported here and not imported; Skip validation goes on with the import, Cancel stops everything.
-  // `preselected`: the files already chosen (the prompt after an import ran out of memory): no prompt,
-  // the validation and the stored report are those of exactly these files.
+  // `preselected`: the files already chosen (the prompt after an import ran out of memory): no prompt
+  // and no validation; the stored report of the failed attempt is kept with the new import's files.
   const checkAndImport = async (
     file: File,
     bands: ProgressBands,
     promptReason: string,
-    preselected?: GTFSImportSelection,
+    preselected?: ImportPreselection,
   ) => {
     const cancelController = new AbortController()
     const skipController = new AbortController()
@@ -483,6 +568,7 @@ export default function FileImporter() {
         signal: cancelController.signal,
         skipSignal: skipController.signal,
         preselected,
+        mode: importModeRef.current,
         choose: (plan, check) =>
           new Promise((resolve) => {
             promptAnswerRef.current = resolve
@@ -510,9 +596,10 @@ export default function FileImporter() {
           clearValidationRunning()
           if (!isCancelledRef.current) setValidationStatus(value)
         },
-        onValidating: () => {
+        onValidating: ({ validationOnly }) => {
           markValidationRunning(file.name, localDate())
           setValidating(true)
+          setValidatingOnly(validationOnly)
           setUploadMessage(`Validating ${file.name}: Loading the validator`)
           setValidationAnnouncement(`Validating ${file.name}.`)
         },
@@ -530,6 +617,18 @@ export default function FileImporter() {
         failZipCheck(result.message)
         // The report opens by itself, with why the feed was not imported.
         if (result.stored) reportImportFailure(FILE_VALIDATION_ERROR_TITLE, result.message)
+        return
+      }
+      if (result.kind === "validated") {
+        // Validation only: nothing is imported; the report opens here and the landing page stays.
+        setLoadingState(false)
+        setUploadProgress(0)
+        setUploadMessage("")
+        setImportSelection(null)
+        setValidationAnnouncement(
+          `Validated without importing. ${validationStatusText(result.stored.outcome)}`,
+        )
+        reportDialog.setOpen(true)
         return
       }
       if (result.stored) {
@@ -974,6 +1073,7 @@ export default function FileImporter() {
             plan: analysis.plan,
             validation: analysis.validation,
             reason: memoryReason,
+            stored: getValidationStatus(),
           })
         } catch (planError) {
           logger.error("Failed to prepare reduced import options:", planError)
@@ -1008,39 +1108,35 @@ export default function FileImporter() {
         promptAvailableFiles,
       )
     : null
-  const promptSelectedEstimatedBytes = importPrompt
-    ? importPrompt.plan.sourceSizeBytes +
-      importPrompt.plan.files.reduce((total, file) => {
-        return total + (promptSelection?.[file.name] ? file.estimatedBytes : 0)
-      }, 0)
-    : 0
-  const promptSelectedFileCount = promptSelection
-    ? Object.values(promptSelection).filter(Boolean).length
-    : 0
-  const promptMissingRequired = promptSelection ? !promptSelection["stops.txt"] : false
-  const promptSelectionOverLimit = importPrompt
-    ? promptSelectedEstimatedBytes > importPrompt.plan.duckdbWasmLimitBytes
-    : false
-  const promptReducedFeatures =
-    importPrompt && promptSelection
-      ? importPrompt.plan.files.some((file) => file.available && !promptSelection[file.name])
-      : false
-  const promptHighMemoryFiles = importPrompt
-    ? [...importPrompt.plan.files]
-        .filter(
-          (file) =>
-            file.available &&
-            file.estimatedBytes + importPrompt.plan.sourceSizeBytes >
-              importPrompt.plan.duckdbWasmLimitBytes,
-        )
-        .sort((left, right) => right.estimatedBytes - left.estimatedBytes)
-        .slice(0, 3)
-    : []
+  const promptValidation = importPrompt
+    ? (validationSelection ?? importPrompt.plan.validation.recommendedSelection)
+    : null
 
-  const setPromptSelection = (selection: GTFSImportSelection) => {
-    setImportSelection(normalizeGTFSImportSelection(selection, promptAvailableFiles))
+  // Recommended: GTFS Viz to the import's recommended set, Validation to every file but those the
+  // validation budget cannot take (the prompt after an out-of-memory import keeps its validation).
+  const setRecommended = () => {
+    if (!importPrompt) return
+    setImportSelection(
+      normalizeGTFSImportSelection(importPrompt.plan.recommendedSelection, promptAvailableFiles),
+    )
+    // Recommended keeps the mode: Import only fills the GTFS Viz column only, Validate only the
+    // Validation column only (modePreset); the re-prompt's Validation column stays as validated.
+    const preset = modePreset(importPrompt.plan, importPrompt.mode)
+    if (importPrompt.mode === "validate" && importPrompt.stored === undefined) {
+      setImportSelection(preset.imported)
+    }
+    if (importPrompt.stored === undefined) setValidationSelection(preset.validated)
   }
 
+  const handleValidationFileChange = (fileName: GTFSImportFileName, checked: boolean) => {
+    setValidationSelection((current) => ({
+      ...(current ?? importPrompt?.plan.validation.recommendedSelection),
+      [fileName]: checked,
+    }))
+  }
+
+  // The GTFS Viz column keeps the importer's dependency rules: unticking stops.txt unticks
+  // everything (no import).
   const handlePromptFileChange = (fileName: GTFSImportFileName, checked: boolean) => {
     setImportSelection((current) =>
       updateGTFSImportSelection(
@@ -1154,170 +1250,26 @@ export default function FileImporter() {
             </Button>
           </div>
         )}
-      {importPrompt && promptSelection && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4">
-          <div className="w-full max-w-2xl max-h-[90vh] bg-yellow-50 dark:bg-yellow-900/20 border-2 border-yellow-400 shadow-lg rounded-lg text-left flex flex-col">
-            <div className="shrink-0 px-4 pt-4 pb-3 space-y-3 border-b border-yellow-300/40">
-              <div className="space-y-2">
-                <h2 className="font-semibold text-yellow-900 dark:text-yellow-100">
-                  Browser import limit
-                </h2>
-                <p className="text-sm text-yellow-800 dark:text-yellow-200">
-                  {importPrompt.reason} Use the recommended file set or choose fewer files. Need
-                  everything? Use the{" "}
-                  <a
-                    href={CLI_DOCS_URL}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="font-semibold underline"
-                  >
-                    gtfs-tools CLI
-                  </a>
-                  : <code className="font-mono">{CLI_INSTALL_COMMAND}</code>.
-                </p>
-                <p className="text-xs text-yellow-700 dark:text-yellow-300">
-                  Selected: {promptSelectedFileCount} files.
-                </p>
-                <p
-                  className="text-xs text-yellow-700 dark:text-yellow-300"
-                  data-testid="import-prompt-validation-note"
-                >
-                  Only the files you choose are validated.
-                </p>
-                {promptMissingRequired && (
-                  <p className="text-xs font-medium text-yellow-900 dark:text-yellow-100">
-                    GTFS Viz requires stops.txt in the browser importer. Removing it also removes
-                    dependent files.
-                  </p>
-                )}
-                {promptHighMemoryFiles.length > 0 && (
-                  <p className="text-xs font-medium text-yellow-900 dark:text-yellow-100">
-                    Try removing: {promptHighMemoryFiles.map((file) => file.name).join(", ")}.
-                  </p>
-                )}
-                {promptSelectionOverLimit && (
-                  <p className="text-xs font-medium text-yellow-900 dark:text-yellow-100">
-                    Selection is still too large. Remove routes, trips, stop_times, and shapes
-                    before importing.
-                  </p>
-                )}
-                {!promptMissingRequired && promptReducedFeatures && (
-                  <p className="text-xs text-yellow-700 dark:text-yellow-300">
-                    Reduced imports may disable route, trip, shape, service, or pathway features.
-                  </p>
-                )}
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setPromptSelection(importPrompt.plan.recommendedSelection)}
-                >
-                  Recommended
-                </Button>
-                <Button
-                  size="sm"
-                  onClick={() => startImportWithSelection(importPrompt.file, promptSelection)}
-                  disabled={promptMissingRequired || promptSelectionOverLimit}
-                >
-                  Import
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={async () => {
-                    answerPrompt(null)
-                    setImportPrompt(null)
-                    setImportSelection(null)
-                    await resetBeforeNewUpload()
-                  }}
-                >
-                  Cancel
-                </Button>
-              </div>
-            </div>
-            <div className="overflow-y-auto px-4 py-3">
-              <div className="grid gap-1.5">
-                {importPrompt.plan.files.map((file) => {
-                  const missingDependencies = file.dependencies.filter(
-                    (dependency) =>
-                      !importPrompt.plan.files.some(
-                        (candidate) => candidate.name === dependency && candidate.available,
-                      ),
-                  )
-                  const disabled = !file.available || missingDependencies.length > 0
-                  const detail = !file.available
-                    ? "Not in feed"
-                    : missingDependencies.length > 0
-                      ? `Requires ${missingDependencies.join(", ")}`
-                      : file.dependencies.length > 0
-                        ? `Requires ${file.dependencies.join(", ")}`
-                        : "Required for GTFS Viz"
-                  const checked = Boolean(promptSelection[file.name])
-
-                  const skipped = !checked && file.available
-                  const featureImpact = skipped
-                    ? file.name === "shapes.txt"
-                      ? "Route map shapes disabled"
-                      : file.name === "stop_times.txt"
-                        ? "Trip stop sequences disabled"
-                        : file.name === "trips.txt"
-                          ? "Route service & trips disabled"
-                          : file.name === "routes.txt"
-                            ? "Routes section disabled"
-                            : file.name === "calendar.txt"
-                              ? "Service calendar filtering disabled"
-                              : file.name === "calendar_dates.txt"
-                                ? "Service exceptions disabled"
-                                : file.name === "pathways.txt"
-                                  ? "Station pathways disabled"
-                                  : undefined
-                    : undefined
-
-                  return (
-                    <label
-                      key={file.name}
-                      className={`flex items-start gap-2.5 rounded-md border px-2.5 py-1.5 text-sm transition-colors ${
-                        !file.available
-                          ? "bg-muted/30 opacity-50"
-                          : skipped
-                            ? "bg-yellow-50/50 dark:bg-yellow-900/10 border-yellow-300/50"
-                            : "bg-background/70"
-                      }`}
-                    >
-                      <Checkbox
-                        checked={checked}
-                        disabled={disabled}
-                        onCheckedChange={(checked) =>
-                          handlePromptFileChange(file.name, checked === true)
-                        }
-                        className="mt-1"
-                      />
-                      <span className="min-w-0 flex-1">
-                        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                          <span
-                            className={`font-medium ${skipped ? "line-through text-muted-foreground" : "text-foreground"}`}
-                          >
-                            {file.label}
-                          </span>
-                          <span className="font-mono text-xs text-muted-foreground">
-                            {file.name}
-                          </span>
-                        </span>
-                        <span className="block text-xs text-muted-foreground">{detail}</span>
-                        {featureImpact && (
-                          <span className="block text-xs text-yellow-700 dark:text-yellow-400 mt-0.5">
-                            {featureImpact}
-                          </span>
-                        )}
-                      </span>
-                    </label>
-                  )
-                })}
-              </div>
-            </div>
-          </div>
-        </div>
+      {importPrompt && promptSelection && promptValidation && (
+        <ImportPrompt
+          plan={importPrompt.plan}
+          reason={importPrompt.reason}
+          imported={promptSelection}
+          validated={promptValidation}
+          validatedLocked={importPrompt.stored !== undefined}
+          cliInstallCommand={CLI_INSTALL_COMMAND}
+          onImportedChange={handlePromptFileChange}
+          onValidatedChange={handleValidationFileChange}
+          onRecommended={setRecommended}
+          onStart={() => startFromPrompt(importPrompt.file, promptSelection, promptValidation)}
+          onCancel={async () => {
+            answerPrompt(null)
+            setImportPrompt(null)
+            setImportSelection(null)
+            setValidationSelection(null)
+            await resetBeforeNewUpload()
+          }}
+        />
       )}
       {showUploadComponents && (
         <>
@@ -1342,6 +1294,7 @@ export default function FileImporter() {
               </Button>
             </div>
           )}
+          {!duckDB?.isCliLaunch && <ImportModeControl mode={importMode} onChange={setImportMode} />}
           <UploadFile handleFileUpload={handleFileUpload} uploadButtonRef={uploadButtonRef} />
           <ExampleDatasets handleExampleFileUpload={handleExampleFileUpload} />
         </>
@@ -1350,6 +1303,14 @@ export default function FileImporter() {
       {LoadingState && (
         <>
           <div className="w-full max-w-md space-y-2">
+            {!duckDB?.isCliLaunch && (
+              <div
+                className="px-4 text-xs text-muted-foreground"
+                data-testid="import-mode-progress"
+              >
+                Mode: {IMPORT_MODE_LABELS[importMode]}
+              </div>
+            )}
             <Progress className="m-4 w-auto" value={uploadProgress} max={100} />
             <div className="flex items-baseline justify-between gap-3 px-4">
               <p className="text-sm text-muted-foreground truncate" title={uploadMessage}>
@@ -1361,7 +1322,7 @@ export default function FileImporter() {
             </div>
           </div>
           <div className="mt-4 flex w-full max-w-xs gap-2">
-            {validating && (
+            {validating && !validatingOnly && (
               <Button variant="outline" onClick={skipValidation} className="flex-1">
                 Skip validation
               </Button>

@@ -8,7 +8,8 @@ import type {
   ValidationResult,
 } from "@/lib/gtfs-ingestion/client"
 import type { ValidationOutcome } from "./client"
-import { sortLeftOut } from "./leftOut"
+import { checkValidationMemory } from "./memory"
+import { fileSetFields, notValidatedFiles, sortLeftOut } from "./leftOut"
 import type { StoredValidation } from "./status"
 
 export const FILE_VALIDATION_ERROR_TITLE = "File Validation Error"
@@ -71,19 +72,26 @@ export type ValidateBeforeImportOptions = {
   validate: (args: {
     zipCheck: ValidationResult
     signal: AbortSignal
-    // The files the user left out of the import (not validated), none when everything is imported.
+    // The files left out of the validation (the Validation column's unticked files): not in the
+    // validated feed. None when every file is validated.
     leftOut: readonly string[]
   }) => Promise<ValidationOutcome>
-  // The files the user left out of a limited import: recorded in the stored validation.
+  // The files left out of the import (the GTFS Viz column's unticked files): recorded in the
+  // stored validation as `leftOut`.
   leftOut?: readonly string[]
+  // The files left out of the validation: passed to `validate` and recorded as `notValidated`.
+  notValidated?: readonly string[]
+  // Nothing is imported (the GTFS Viz column is empty): recorded as `validationOnly`.
+  validationOnly?: boolean
   // Cancel the import: nothing stored, nothing imported.
   signal?: AbortSignal
   // Skip validation: the validation stops, a skipped outcome is stored, the import goes on.
   skipSignal?: AbortSignal
   // Stores the validation (setValidationStatus).
   store: (value: StoredValidation) => void
-  // Called when the validation starts, after the zip check.
-  onValidating?: () => void
+  // Called when the validation starts, after the zip check; validationOnly: nothing is imported
+  // after it (Validate only), so there is no import to go on with.
+  onValidating?: (run: { validationOnly: boolean }) => void
   now?: () => string
 }
 
@@ -112,6 +120,8 @@ export async function validateBeforeImport({
   onValidating,
   now = today,
   leftOut = [],
+  notValidated = [],
+  validationOnly = false,
 }: ValidateBeforeImportOptions): Promise<ValidateBeforeImportResult> {
   const checked = await checkBeforeImport({ zipCheck, signal })
   if (checked.kind === "cancelled") return checked
@@ -125,10 +135,10 @@ export async function validateBeforeImport({
 
   let outcome: ValidationOutcome
   try {
-    if (!own.signal.aborted) onValidating?.()
+    if (!own.signal.aborted) onValidating?.({ validationOnly })
     outcome = own.signal.aborted
       ? { label: file.name, date: now(), status: "cancelled", message: "Validation cancelled." }
-      : await validate({ zipCheck: checked.zipCheck, signal: own.signal, leftOut })
+      : await validate({ zipCheck: checked.zipCheck, signal: own.signal, leftOut: notValidated })
   } catch (error) {
     outcome = {
       label: file.name,
@@ -149,7 +159,8 @@ export async function validateBeforeImport({
     label: file.name,
     outcome,
     ...(skipped ? { skipped: true } : {}),
-    ...(leftOut.length > 0 ? { leftOut: [...leftOut] } : {}),
+    ...fileSetFields(leftOut, notValidated),
+    ...(validationOnly ? { validationOnly: true } : {}),
   }
   store(stored)
   return checked.kind === "invalid"
@@ -157,26 +168,87 @@ export async function validateBeforeImport({
     : { kind: "import", zipCheck: checked.zipCheck, stored }
 }
 
+// ---------------------------------------------------------------- the landing page's mode
+
+// The mode chosen on `/` for every dataset picked afterwards (upload, URL, example).
+export type ImportMode = "both" | "import" | "validate"
+
+export const IMPORT_MODES: readonly ImportMode[] = ["both", "import", "validate"]
+
+export const IMPORT_MODE_LABELS: Record<ImportMode, string> = {
+  both: "Import and validate",
+  import: "Import only",
+  validate: "Validate only",
+}
+
+export const DEFAULT_IMPORT_MODE: ImportMode = "both"
+
+// The mode is the landing page's state only (not stored): "Import and validate" on every visit.
+export const isImportMode = (value: unknown): value is ImportMode =>
+  IMPORT_MODES.includes(value as ImportMode)
+
+// Whether the prompt shows for this mode: only when the mode's own work does not fit.
+export const modeNeedsPrompt = (plan: GTFSWebImportPlan, mode: ImportMode): boolean =>
+  mode === "import"
+    ? plan.shouldLimit
+    : mode === "validate"
+      ? plan.validation.shouldLimit
+      : plan.shouldLimit || plan.validation.shouldLimit
+
+// The prompt's columns as the mode starts them (still editable): Import only starts with the
+// Validation column empty, Validate only with the GTFS Viz column empty.
+export const modePreset = (plan: GTFSWebImportPlan, mode: ImportMode): ImportChoice => {
+  const none = Object.fromEntries(plan.files.map((item) => [item.name, false]))
+  return {
+    imported: mode === "validate" ? none : plan.recommendedSelection,
+    validated: mode === "import" ? none : plan.validation.recommendedSelection,
+  }
+}
+
+// What the mode does when no prompt is needed: every file to each column the mode uses.
+const modeDefault = (plan: GTFSWebImportPlan, mode: ImportMode): ImportChoice => {
+  const none = Object.fromEntries(plan.files.map((item) => [item.name, false]))
+  return {
+    imported: mode === "validate" ? none : plan.selection,
+    validated: mode === "import" ? none : everyFile(plan),
+  }
+}
+
+// What the "Browser memory limit" prompt answers: two independent file sets.
+export type ImportChoice = {
+  // The GTFS Viz column: the files imported (dependencies kept). None: nothing is imported.
+  imported: GTFSImportSelection
+  // The Validation column: the files validated, any subset. None: nothing is validated.
+  validated: GTFSImportSelection
+}
+
+// The prompt after an import ran out of memory: the files to import now, and the validation the
+// first attempt stored (not run again).
+export type ImportPreselection = {
+  imported: GTFSImportSelection
+  stored: StoredValidation | null
+}
+
 export type RunBrowserImportOptions = Omit<
   ValidateBeforeImportOptions,
-  "validate" | "leftOut" | "zipCheck"
+  "validate" | "leftOut" | "notValidated" | "validationOnly" | "zipCheck"
 > & {
   file: { name: string; size: number }
   zipCheck: ValidationResult | (() => Promise<ValidationResult>)
-  // The import plan of a zip (createGTFSWebImportPlan); `shouldLimit`: the feed does not fit the
-  // browser, and the user chooses which files to import.
+  // The import plan of a zip (createGTFSWebImportPlan). The prompt shows when the import does not
+  // fit (`shouldLimit`) or the validation does not (`validation.shouldLimit`).
   createPlan: (zipCheck: ValidationResult, sizeBytes: number) => GTFSWebImportPlan
-  // The "Browser import limit" prompt: resolves with the files the user chose (already normalized:
-  // dependencies kept), or null for Cancel. Called only for a limited import, before any validation.
-  choose: (
-    plan: GTFSWebImportPlan,
-    zipCheck: ValidationResult,
-  ) => Promise<GTFSImportSelection | null>
-  // The files already chosen (the prompt shown after an import ran out of memory): no prompt, the
-  // validation runs on them, whether or not the estimate says the feed fits.
-  preselected?: GTFSImportSelection
-  // Validates the feed made of the chosen files. Absent: the CLI dashboard, which never validates.
+  // The "Browser memory limit" prompt: resolves with the two columns' files, or null for Cancel.
+  // Called before any validation.
+  choose: (plan: GTFSWebImportPlan, zipCheck: ValidationResult) => Promise<ImportChoice | null>
+  // The prompt after an import ran out of memory was answered: no prompt and no validation; the
+  // stored validation is kept with the new import's files.
+  preselected?: ImportPreselection
+  // Validates the feed made of the chosen files. Absent: the gtfs-tools dashboard, which imports
+  // natively: no prompt, no browser limits, no validation.
   validate?: ValidateBeforeImportOptions["validate"]
+  // The landing page's mode (default: import and validate).
+  mode?: ImportMode
 }
 
 export type RunBrowserImportResult =
@@ -188,26 +260,52 @@ export type RunBrowserImportResult =
       message: string
       stored?: StoredValidation
     }
+  // Validation only: the report is stored, nothing is imported.
+  | {
+      kind: "validated"
+      zipCheck: ValidationResult
+      plan: GTFSWebImportPlan
+      stored: StoredValidation
+    }
   | {
       kind: "import"
       zipCheck: ValidationResult
       plan: GTFSWebImportPlan
-      // The files to import, and the available ones that are not (not validated either).
+      // The files to import, and the available ones the user left out of the import.
       selection: GTFSImportSelection
       leftOut: GTFSImportFileName[]
-      // The import is limited: the feed does not fit, or the user's files were chosen.
+      // The available files left out of the validation.
+      notValidated: GTFSImportFileName[]
+      // The import is limited: the prompt was answered.
       limited: boolean
       stored?: StoredValidation
     }
 
+const ticked = (plan: GTFSWebImportPlan, selection: GTFSImportSelection) =>
+  plan.files.filter((item) => item.available && selection[item.name]).map((item) => item.name)
+
+const unticked = (plan: GTFSWebImportPlan, selection: GTFSImportSelection) =>
+  sortLeftOut(
+    plan.files.filter((item) => item.available && !selection[item.name]).map((item) => item.name),
+  ) as GTFSImportFileName[]
+
+// Every available file, ticked.
+const everyFile = (plan: GTFSWebImportPlan): GTFSImportSelection =>
+  Object.fromEntries(plan.files.map((item) => [item.name, item.available]))
+
 // A browser import, in order:
 //   zip check        unreadable: stop
 //   no stops.txt     validated whole (its report says why) and not imported, no prompt
-//   plan             the feed fits: every file is validated, then imported (as before)
-//                    the feed must be limited: the prompt comes FIRST; the validation then runs on
-//                    the chosen files only (a left-out file is not in the feed); then the import
+//   plan             both fit: every file is validated, then imported (as before)
+//                    the import or the validation does not fit: the prompt comes FIRST, with a
+//                    GTFS Viz column (imported) and a Validation column (validated), independent
+//   validation       of the Validation column's files, in its own database, which is gone before
+//                    the import starts; none ticked: not run, stored as skipped
+//   import           of the GTFS Viz column's files; none ticked: validation only, nothing imported
 //   Cancel           in the prompt or later: nothing stored; Skip validation: stored skipped, import
-//   no validator     the CLI dashboard: never validates; a limited feed still prompts
+//   preselected      the prompt after an out-of-memory import: its stored validation is kept (not
+//                    run again) with the new import's files
+//   no validator     the gtfs-tools dashboard: no prompt, every file imported, never validated
 export async function runBrowserImport({
   file,
   zipCheck,
@@ -220,6 +318,7 @@ export async function runBrowserImport({
   store,
   onValidating,
   now,
+  mode = DEFAULT_IMPORT_MODE,
 }: RunBrowserImportOptions): Promise<RunBrowserImportResult> {
   const checked = await checkBeforeImport({ zipCheck, signal })
   if (checked.kind === "cancelled" || checked.kind === "unreadable") return checked
@@ -246,38 +345,104 @@ export async function runBrowserImport({
   }
 
   const plan = createPlan(checked.zipCheck, file.size)
-  let selection: GTFSImportSelection = plan.selection
-  const limited = plan.shouldLimit || Boolean(preselected)
+  // The gtfs-tools dashboard imports natively: no browser limit, nothing validated.
+  if (!validate) {
+    return {
+      kind: "import",
+      zipCheck: checked.zipCheck,
+      plan,
+      selection: plan.selection,
+      leftOut: [],
+      notValidated: [],
+      limited: false,
+    }
+  }
+
   if (preselected) {
-    selection = preselected
-  } else if (plan.shouldLimit) {
+    // The validation already ran on its files and is not run again; only the import's files change.
+    const leftOut = unticked(plan, preselected.imported)
+    let stored: StoredValidation | undefined
+    if (preselected.stored) {
+      const { leftOut: _old, notValidated: _was, ...rest } = preselected.stored
+      stored = { ...rest, ...fileSetFields(leftOut, notValidatedFiles(preselected.stored)) }
+      delete stored.importError
+      store(stored)
+    }
+    return {
+      kind: "import",
+      zipCheck: checked.zipCheck,
+      plan,
+      selection: preselected.imported,
+      leftOut,
+      notValidated: notValidatedFiles(
+        preselected.stored ?? { leftOut: [] },
+      ) as GTFSImportFileName[],
+      limited: true,
+      stored,
+    }
+  }
+
+  let choice = modeDefault(plan, mode)
+  const limited = modeNeedsPrompt(plan, mode)
+  if (limited) {
     const chosen = await untilAborted(choose(plan, checked.zipCheck), signal)
     if (!chosen || signal?.aborted) return { kind: "cancelled" }
-    selection = chosen
+    choice = chosen
   }
-  // Only what the user unticked in the limit prompt is left out. A file the import drops for a
-  // missing dependency (a zip without routes.txt) is still in the zip: it is validated, as before.
-  const leftOut = (
-    limited
-      ? sortLeftOut(
-          plan.files
-            .filter((item) => plan.selection[item.name] && !selection[item.name])
-            .map((item) => item.name),
-        )
-      : []
-  ) as GTFSImportFileName[]
+  const importing = ticked(plan, choice.imported).length > 0
+  const validating = ticked(plan, choice.validated).length > 0
+  if (!importing && !validating) return { kind: "cancelled" }
+  // Only what the user unticked is left out. A file the import drops for a missing dependency (a
+  // zip without routes.txt) is still in the zip: it is validated, as before.
+  const leftOut = limited ? unticked(plan, choice.imported) : []
+  const notValidated = limited ? unticked(plan, choice.validated) : []
 
-  if (!validate)
-    return { kind: "import", zipCheck: checked.zipCheck, plan, selection, leftOut, limited }
-  const result = await validateBeforeImport({ ...validateOptions, validate, leftOut })
+  if (!validating) {
+    // Import without validation: stored as skipped, as Skip validation does.
+    const stored: StoredValidation = {
+      version: 1,
+      label: file.name,
+      outcome: {
+        label: file.name,
+        date: (now ?? today)(),
+        status: "cancelled",
+        message: "Validation was not chosen.",
+      },
+      skipped: true,
+      ...fileSetFields(leftOut, notValidated),
+    }
+    store(stored)
+    return {
+      kind: "import",
+      zipCheck: checked.zipCheck,
+      plan,
+      selection: choice.imported,
+      leftOut,
+      notValidated,
+      limited,
+      stored,
+    }
+  }
+
+  const result = await validateBeforeImport({
+    ...validateOptions,
+    validate,
+    leftOut: importing ? leftOut : [],
+    notValidated,
+    validationOnly: !importing,
+  })
   if (result.kind === "cancelled") return result
   if (result.kind !== "import") return { kind: "cancelled" }
+  if (!importing) {
+    return { kind: "validated", zipCheck: result.zipCheck, plan, stored: result.stored }
+  }
   return {
     kind: "import",
     zipCheck: result.zipCheck,
     plan,
-    selection,
+    selection: choice.imported,
     leftOut,
+    notValidated,
     limited,
     stored: result.stored,
   }
@@ -356,5 +521,139 @@ export const createReportDialogState = (): ReportDialogState => {
         listeners.delete(listener)
       }
     },
+  }
+}
+
+// ---------------------------------------------------------------- the prompt's columns
+
+const BYTES_IN_GB = 1e9
+
+// "1.2 GB", "350 MB": the prompt's memory figures.
+export const formatMemory = (bytes: number): string =>
+  bytes >= BYTES_IN_GB
+    ? `${Number((bytes / BYTES_IN_GB).toFixed(1))} GB`
+    : `${Math.max(1, Math.round(bytes / 1e6))} MB`
+
+export type PromptAction =
+  | "import-and-validate"
+  | "import-only"
+  | "validate-only"
+  | "import-validated"
+
+export const PROMPT_ACTION_LABELS: Record<PromptAction, string> = {
+  "import-and-validate": "Import and validate",
+  "import-only": "Import only",
+  "validate-only": "Validate only",
+  // The prompt after an import ran out of memory: the files were validated by the first attempt.
+  "import-validated": "Import",
+}
+
+export type PromptState = {
+  imported: GTFSImportFileName[]
+  validated: GTFSImportFileName[]
+  // The GTFS Viz column's check: the import estimate of its ticked files and the import limit.
+  importEstimatedBytes: number
+  importLimitBytes: number
+  importFits: boolean
+  importCheck: string
+  // The Validation column's check: the validation estimate of its ticked files and the budget.
+  validationEstimatedBytes: number
+  validationBudgetBytes: number
+  validationFits: boolean
+  validationCheck: string
+  action: PromptAction | null
+  label: string
+  disabled: boolean
+  // Why the start button is disabled (null when it is not).
+  blocked: string | null
+}
+
+// The two columns' checks and the start button. `validatedLocked`: the Validation column shows what
+// an earlier attempt validated (the prompt after an import ran out of memory); it is not run again.
+export const promptState = (
+  plan: GTFSWebImportPlan,
+  imported: GTFSImportSelection,
+  validated: GTFSImportSelection,
+  validatedLocked = false,
+): PromptState => {
+  const importedFiles = ticked(plan, imported)
+  const validatedFiles = ticked(plan, validated)
+  const importEstimatedBytes =
+    importedFiles.length === 0
+      ? 0
+      : plan.sourceSizeBytes +
+        plan.files
+          .filter((item) => importedFiles.includes(item.name))
+          .reduce((total, item) => total + item.estimatedBytes, 0)
+  const importLimitBytes = plan.duckdbWasmLimitBytes
+  const importFits = importEstimatedBytes <= importLimitBytes
+  const check = checkValidationMemory(
+    plan.files
+      .filter((item) => validatedFiles.includes(item.name))
+      .map((item) => ({ name: item.name, sizeBytes: item.sizeBytes })),
+    plan.validation.budgetBytes,
+  )
+  const validationFits = validatedLocked || check.fits
+  const importCheck =
+    importedFiles.length === 0
+      ? "Nothing is imported."
+      : `About ${formatMemory(importEstimatedBytes)} of ${formatMemory(importLimitBytes)} estimated; ${
+          importFits ? "fits" : "too large"
+        }.`
+  const validationCheck = validatedLocked
+    ? validatedFiles.length === 0
+      ? "Not validated."
+      : "Already validated; not run again."
+    : validatedFiles.length === 0
+      ? "Nothing is validated."
+      : check.fits
+        ? `Enough memory to validate (about ${formatMemory(check.estimatedBytes)} of ${formatMemory(check.budgetBytes)}).`
+        : `Not enough memory to validate: untick ${
+            validatedFiles.includes("stop_times.txt") ? "stop_times.txt" : "the largest files"
+          } or use gtfs-tools validate.`
+
+  const importing = importedFiles.length > 0
+  const validating = validatedFiles.length > 0
+  // The prompt after an out-of-memory import: "Import" when the first attempt validated files,
+  // "Import only" when it validated none (an Import only run).
+  const action: PromptAction | null = validatedLocked
+    ? importing
+      ? validating
+        ? "import-validated"
+        : "import-only"
+      : null
+    : importing && validating
+      ? "import-and-validate"
+      : importing
+        ? "import-only"
+        : validating
+          ? "validate-only"
+          : null
+  const blocked = !action
+    ? validatedLocked
+      ? "Choose the files to import."
+      : "Choose files to import or to validate."
+    : importing && !importedFiles.includes("stops.txt")
+      ? "GTFS Viz needs stops.txt to import."
+      : importing && !importFits
+        ? "The GTFS Viz files are too large to import."
+        : validating && !validationFits
+          ? "The Validation files need more memory than the browser has for validation."
+          : null
+  return {
+    imported: importedFiles,
+    validated: validatedFiles,
+    importEstimatedBytes,
+    importLimitBytes,
+    importFits,
+    importCheck,
+    validationEstimatedBytes: check.estimatedBytes,
+    validationBudgetBytes: check.budgetBytes,
+    validationFits,
+    validationCheck,
+    action,
+    label: action ? PROMPT_ACTION_LABELS[action] : PROMPT_ACTION_LABELS["import-and-validate"],
+    disabled: blocked !== null,
+    blocked,
   }
 }
