@@ -40,10 +40,11 @@ export const VALIDATION_BASE_BYTES = 40 * 1000 * 1000
 // how much memory it can give the tab (no browser says), so the prompt words it as an estimate.
 export const VALIDATION_MEMORY_BUDGET_BYTES = 3500 * 1000 * 1000
 
-// navigator.deviceMemory (Device Memory API; Chromium only) is the device's RAM in GiB, rounded
-// down to a power of two and capped at 8 by the browser. A tab cannot use more than the device
-// has, so a smaller value lowers the budget to it; it never raises it. No share of it is taken off
-// for the system and other tabs: none was measured.
+// navigator.deviceMemory (Device Memory API; Chromium-based browsers only) is the device's RAM in
+// GiB, rounded to a power of two (the headless Chromium of the UI tests reported 16 on a 16 GiB Mac
+// mini; browsers may report less). A tab cannot use more than the device has, so a smaller value
+// lowers the budget to it; it never raises it. No share of it is taken off for the system and
+// other tabs: none was measured.
 const GIB = 1024 * 1024 * 1024
 
 const browserDeviceMemoryGiB = (): unknown =>
