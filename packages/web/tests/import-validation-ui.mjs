@@ -6,7 +6,7 @@
 // staged gtfs extension repository with validation and the broken-feed zips.
 //
 //   GTFS_VALIDATION_REPOSITORY=<staged repo> GTFS_STATUS_FEEDS=<dir with bart-*.zip> \
-//     [GTFS_VALIDATION_LARGE_ZIP=<zip with stop_times.txt over the 500 MB limit>] \
+//     [GTFS_VALIDATION_LARGE_ZIP=<zip too large to validate in the browser>] \
 //     [GTFS_VALIDATION_SCENARIOS=<numbers, e.g. 1,2: run only these; 2, 3, 4 and 12 import bart-ok.zip
 //       themselves when 1 did not run>] \
 //     [GTFS_CHROMIUM=<exe>] \
@@ -63,7 +63,7 @@
 //     downloads gtfs.zip again
 //   21 a failed export: "Export failed: ..." alert below the header, the overlay cleared
 //   22-28 a limited import (the page lowers the browser import limit to 12 MB, a test-only hook, so
-//     bart-ok.zip gets the "Browser import limit" prompt, which starts at the recommended files).
+//     bart-ok.zip gets the "Browser memory limit" prompt, which starts at the recommended files).
 //     Each run: nothing validated or stored before the answer; the chosen files validated (the bar
 //     never goes backwards), then imported; the stored report records leftOut and has no notice
 //     caused by a left-out file; the header's tabs and every list and map view open without a page
@@ -2695,7 +2695,7 @@ try {
 
   // ---- 22 - 28: a limited import ---------------------------------------------------------------
   // A page that LOWERS the browser import limit (a test-only hook; the production limit is 4 GiB), so
-  // bart-ok.zip (about 29 MB estimated) gets the "Browser import limit" prompt at 12 MB, which starts
+  // bart-ok.zip (about 29 MB estimated) gets the "Browser memory limit" prompt at 12 MB, which starts
   // at the recommended files (stop_times.txt left out). The Paris zip runs at the real limit.
   const BART_LIMIT = 12_000_000
   const openLimitedApp = async (limit) => {

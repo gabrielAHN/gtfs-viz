@@ -1,5 +1,5 @@
 // The browser validation checks only the files the user chose to import (TASK-S): when the import is
-// limited (the "Browser import limit" prompt) the prompt comes first, then the validation runs on the
+// limited (the "Browser memory limit" prompt) the prompt comes first, then the validation runs on the
 // chosen files, then the import. A file left out is not in the feed: the notices whose only cause is
 // that (the table in S/exclusion-notices.md, found by running the gtfs extension on feeds missing each
 // file) are not reported; the stored report records the left-out files; Validate again and the rechecks

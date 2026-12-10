@@ -1,5 +1,5 @@
 // runBrowserImport with the REAL createGTFSWebImportPlan (review int1, finding 1): `leftOut` is only
-// what the user unticked in the "Browser import limit" prompt. An import that fits validates every
+// what the user unticked in the "Browser memory limit" prompt. An import that fits validates every
 // file in the zip, also those the import drops for a missing dependency (zip without routes.txt),
 // exactly as before the selection-aware validation (40f5f07), and records no leftOut.
 import assert from "node:assert/strict"
