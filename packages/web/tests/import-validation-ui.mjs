@@ -4996,11 +4996,15 @@ try {
       await page.waitForTimeout(2000)
       const full = await storedFull(page)
       assert.deepEqual(full.leftOut, ["stop_times.txt"])
-      // The report has no notice about stop times (they were not validated). Add one the way a
-      // validation that covers stop_times.txt would, so the preview's fallback has a notice to read.
-      await page.evaluate(async () => {
+      assert.ok(!(full.notValidated ?? []).includes("stop_times.txt"), "stop_times.txt is validated, not imported")
+      // The Validation column starts with every file that fits the validation budget, so
+      // stop_times.txt is validated though it is not imported, and the report has the real notice.
+      // An older report without it (stop_times.txt not validated) gets one added the way a validation
+      // that covers stop_times.txt would, so the preview's fallback has a notice to read.
+      s.entry.data.noticeFrom = await page.evaluate(async () => {
         const status = await import("/lib/gtfs-validation/status.ts")
         const stored = status.getValidationStatus()
+        if (stored.outcome.notices.some((n) => n.code === "fast_travel_between_far_stops")) return "validation"
         const notice = {
           code: "fast_travel_between_far_stops",
           severity: "WARNING",
@@ -5037,6 +5041,7 @@ try {
             counts: { ...outcome.counts, warnings: outcome.counts.warnings + 1 },
           },
         })
+        return "added by the test"
       })
       current = page
       const { toggle, preview } = await openMap(page, "fast_travel_between_far_stops")
