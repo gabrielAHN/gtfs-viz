@@ -82,6 +82,17 @@
 //     column is first; GTFS Viz column labels (data-field keeps the validator's name); duplicate_trips and
 //     block_trips_with_overlapping_stop_times open the trips view comparing both trips; a duplicated trip
 //     id opens that trip alone with a note; the left Open column at 390 and 1280 px, light and dark
+//   42-46 the Map toggle on Validation rows whose problem is a place (helpers/map-feed.mjs):
+//   42 fast_travel_between_far_stops: the toggle (aria-expanded, "Show map of trip TF"), a full-width row
+//     under the notice row, the trip's map with the section highlighted: data-highlight-from/-to are the
+//     notice's two stop ids; clicking again removes it
+//   43 stops_too_close, stop_too_far_from_shape, stops_match_shape_out_of_order, decreasing_shape_distance
+//     and point_near_origin: the highlighted ids are the notice's own stops, stop or shape points
+//   44 opening a second row closes the first (one map at a time); no toggle on stop_without_stop_time
+//     or unused_shape
+//   45 stop_times.txt left out: the section is a straight line between its two stops with the note "Trip
+//     path not shown: stop_times.txt was not imported"; notices about stop-time rows have no toggle
+//   46 the previews at 390x844 and in the dark theme fit the viewport
 // Writes <out>/result.json, the screenshots and the downloaded report files.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
@@ -105,6 +116,7 @@ const { chromium } = await import("@playwright/test")
 const { createServer } = await import("vite")
 const { default: JSZip } = await import("jszip")
 const { linksFeedFiles, linksFeedZip } = await import("./helpers/links-feed.mjs")
+const { mapFeedFiles, mapFeedZip } = await import("./helpers/map-feed.mjs")
 
 const requests = []
 const repo = httpServer(async (req, res) => {
@@ -4709,6 +4721,451 @@ try {
       )
       await s.shot(failed.page, "41-importer-report")
       await failed.context.close()
+    },
+  )
+
+  // --- agent/notice-map scenarios ---
+  // The Map toggle on Validation rows whose problem is a place, on the small feed of
+  // helpers/map-feed.mjs (rows of the extension's own conformance fixtures). The preview container's
+  // data-highlight-from/-to are the ids the map highlights: a trip section's two stops, two stops or
+  // points, a stop (and the matched point's stop), shape points as <shape>#<shape_pt_sequence>.
+  const mapPreviewOf = (page, code) => noticeTable(page, code).getByTestId("notice-map-preview")
+  const mapTogglesOf = (page, code) => noticeTable(page, code).getByTestId("notice-map-toggle")
+  // The screenshot with the preview scrolled into the middle of the window.
+  const mapShot = async (s, page, code, file) => {
+    await mapPreviewOf(page, code).evaluate((el) => el.scrollIntoView({ block: "center" }))
+    await page.waitForTimeout(1500)
+    await s.shot(page, file, undefined, true)
+  }
+  // The trip section's orange line must end inside the map (both highlighted stops in view): the map's
+  // screenshot has orange pixels, and none in its first and last rows.
+  const assertSectionFitted = async (page, code, label) => {
+    const { PNG } = await import("pngjs")
+    const canvas = mapPreviewOf(page, code).locator("canvas").first()
+    const shotBytes = await canvas.screenshot()
+    await writeFile(join(outDir, `fitted-${label.replace(/\W+/g, "_")}.png`), shotBytes)
+    const png = PNG.sync.read(shotBytes)
+    const orange = (x, y) => {
+      const i = (png.width * y + x) * 4
+      const [r, g, b] = [png.data[i], png.data[i + 1], png.data[i + 2]]
+      return r > 220 && g > 80 && g < 150 && b < 70
+    }
+    const rowCount = (y) => {
+      let n = 0
+      for (let x = 0; x < png.width; x++) if (orange(x, y)) n++
+      return n
+    }
+    let total = 0
+    for (let y = 0; y < png.height; y++) total += rowCount(y)
+    const edge = rowCount(0) + rowCount(1) + rowCount(png.height - 2) + rowCount(png.height - 1)
+    assert.ok(total > 20, `${label}: the section is drawn (${total} orange pixels)`)
+    assert.equal(
+      edge,
+      0,
+      `${label}: the section ends inside the map (${edge} orange pixels on its top/bottom edge)`,
+    )
+    return { total, edge }
+  }
+  const readMapPreview = async (page, code) => {
+    const preview = mapPreviewOf(page, code)
+    await preview.waitFor({ timeout: 60_000 })
+    await page.waitForFunction(
+      (el) => el.getAttribute("data-preview-state") !== "loading",
+      await preview.elementHandle(),
+      { timeout: 60_000 },
+    )
+    return {
+      kind: await preview.getAttribute("data-preview-kind"),
+      state: await preview.getAttribute("data-preview-state"),
+      from: await preview.getAttribute("data-highlight-from"),
+      to: await preview.getAttribute("data-highlight-to"),
+      summary: await preview.getByTestId("notice-map-summary").textContent(),
+      notes: await preview.getByTestId("notice-map-note").allTextContents(),
+      legend: await preview
+        .getByTestId("notice-map-legend")
+        .textContent()
+        .catch(() => null),
+      canvases: await preview.locator("canvas").count(),
+    }
+  }
+  // Opens the code's n-th row's preview and returns what it shows.
+  const openMap = async (page, code, n = 0) => {
+    await validationPage(page, `?code=${code}`)
+    await noticeTable(page, code).waitFor({ timeout: 60_000 })
+    const toggle = mapTogglesOf(page, code).nth(n)
+    await toggle.waitFor({ timeout: 60_000 })
+    assert.equal(await toggle.getAttribute("aria-expanded"), "false", `${code}: closed at first`)
+    await toggle.click()
+    assert.equal(await toggle.getAttribute("aria-expanded"), "true")
+    return { toggle, preview: await readMapPreview(page, code) }
+  }
+
+  let mapShared
+  const mapSession = async (viewport) => {
+    if (mapShared) {
+      current = mapShared.page
+      return mapShared
+    }
+    const zip = join(outDir, "map-feed.zip")
+    await writeFile(zip, await mapFeedZip())
+    mapShared = await openApp(viewport)
+    await upload(mapShared.page, zip)
+    await waitForApp(mapShared.page)
+    return mapShared
+  }
+
+  await scenario(
+    "42 Map toggle on a trip section: fast_travel_between_far_stops highlights the section between its two stops",
+    async (s) => {
+      const { page } = await mapSession()
+      s.entry.data = {}
+      await validationPage(page)
+      await page.getByRole("list", { name: "Notices by severity" }).waitFor({ timeout: 120_000 })
+      const codes = (await codeRows(page)).map((row) => row[1])
+      s.entry.data.codes = codes
+      for (const code of [
+        "fast_travel_between_far_stops",
+        "stops_too_close",
+        "stop_too_far_from_shape",
+        "stops_match_shape_out_of_order",
+        "decreasing_shape_distance",
+        "point_near_origin",
+        "stop_without_stop_time",
+        "unused_shape",
+      ]) {
+        assert.ok(codes.includes(code), `the feed's report has ${code}`)
+      }
+      const { toggle, preview } = await openMap(page, "fast_travel_between_far_stops")
+      s.entry.data.far = preview
+      // The toggle's name says what it opens; it sits in the Open cell.
+      const name = await toggle.getAttribute("aria-label")
+      assert.equal(name, "Hide map of trip TF")
+      const controls = await toggle.getAttribute("aria-controls")
+      assert.ok(controls)
+      assert.equal(
+        await page.locator(`[id="${controls}"]`).count(),
+        1,
+        "aria-controls names the preview",
+      )
+      assert.equal(preview.kind, "trip-section")
+      assert.equal(preview.state, "ready")
+      assert.equal(preview.from, "F1")
+      assert.equal(preview.to, "F2")
+      assert.match(
+        preview.summary,
+        /^First Stop \(08:00\) → Second Stop \(08:10\), 84\.5 km at 461 km\/h$/,
+      )
+      assert.match(preview.legend, /Trip/)
+      assert.match(preview.legend, /Section with this notice/)
+      assert.ok(preview.canvases >= 1, "the map is drawn")
+      // The preview is a full-width row right under the notice's row.
+      const placement = await page.evaluate((id) => {
+        const panel = document.getElementById(id)
+        const row = panel.closest("tr")
+        const noticeRow = row.previousElementSibling
+        return {
+          cells: row.cells.length,
+          span: row.cells[0].colSpan,
+          noticeCells: noticeRow.cells.length,
+          below: noticeRow.contains(document.querySelector("[data-testid=notice-map-toggle]")),
+        }
+      }, controls)
+      s.entry.data.placement = placement
+      assert.equal(placement.cells, 1)
+      assert.equal(placement.span, placement.noticeCells)
+      assert.ok(placement.below, "the toggle is in the row above the preview")
+      await page.waitForTimeout(2500)
+      s.entry.data.fitted = await assertSectionFitted(page, "fast_travel_between_far_stops", "42")
+      await mapShot(s, page, "fast_travel_between_far_stops", "42-far-open")
+      // Clicking again removes the preview.
+      await toggle.click()
+      assert.equal(await toggle.getAttribute("aria-expanded"), "false")
+      assert.equal(await mapPreviewOf(page, "fast_travel_between_far_stops").count(), 0)
+      assert.equal(await toggle.getAttribute("aria-label"), "Show map of trip TF")
+    },
+  )
+
+  await scenario(
+    "43 Map toggle on stops, a stop and its shape, and shape points: the highlighted ids are the notice's own",
+    async (s) => {
+      const { page } = await mapSession()
+      s.entry.data = {}
+      const expected = [
+        // code, row, kind, from, to
+        ["stops_too_close", 0, "stops", "C1", "C2"],
+        ["stop_too_far_from_shape", 0, "stop-shape", "G3", "G3"],
+        ["stops_match_shape_out_of_order", 0, "stop-shape", "G1", "G4"],
+        ["decreasing_shape_distance", 0, "shape-points", "SHD#1", "SHD#2"],
+        ["point_near_origin", 0, "stops", "PO", "PO"],
+      ]
+      for (const [code, n, kind, from, to] of expected) {
+        const { toggle, preview } = await openMap(page, code, n)
+        s.entry.data[code] = preview
+        assert.equal(preview.kind, kind, code)
+        assert.equal(preview.state, "ready", code)
+        assert.equal(preview.from, from, `${code} from`)
+        assert.equal(preview.to, to, `${code} to`)
+        assert.ok(preview.canvases >= 1, `${code}: the map is drawn`)
+        if (kind === "stop-shape") assert.match(preview.legend, /Shape/)
+        await page.waitForTimeout(2500)
+        await mapShot(s, page, code, `43-${code}`)
+        await toggle.click()
+        assert.equal(await mapPreviewOf(page, code).count(), 0)
+      }
+    },
+  )
+
+  await scenario(
+    "44 one preview open per table at a time; no toggle on a notice without a place",
+    async (s) => {
+      const { page } = await mapSession()
+      s.entry.data = {}
+      const code = "stop_too_far_from_shape"
+      await validationPage(page, `?code=${code}`)
+      await noticeTable(page, code).waitFor({ timeout: 60_000 })
+      const toggles = mapTogglesOf(page, code)
+      await toggles.nth(1).waitFor({ timeout: 60_000 })
+      assert.equal(await toggles.count(), 3, "TA1 (G3 against SA) and TB1 (G1, G2 against SB)")
+      await toggles.nth(0).click()
+      await readMapPreview(page, code)
+      assert.equal(await toggles.nth(0).getAttribute("aria-expanded"), "true")
+      await toggles.nth(1).click()
+      await readMapPreview(page, code)
+      s.entry.data.afterSecond = {
+        first: await toggles.nth(0).getAttribute("aria-expanded"),
+        second: await toggles.nth(1).getAttribute("aria-expanded"),
+        previews: await mapPreviewOf(page, code).count(),
+        canvases: await noticeTable(page, code).locator("canvas").count(),
+      }
+      assert.deepEqual(
+        [s.entry.data.afterSecond.first, s.entry.data.afterSecond.second],
+        ["false", "true"],
+      )
+      assert.equal(s.entry.data.afterSecond.previews, 1, "one preview open")
+      // The open preview sits under the second row, not the first.
+      const under = await page.evaluate(() => {
+        const panel = document.querySelector("[data-testid=notice-map-preview]")
+        const rows = [...panel.closest("tbody").rows]
+        const at = rows.indexOf(panel.closest("tr"))
+        return rows[at - 1]
+          .querySelector("[data-testid=notice-map-toggle]")
+          .getAttribute("aria-expanded")
+      })
+      assert.equal(under, "true")
+      // A code without a place has no toggle, and neither has its summary row.
+      for (const noPlace of ["stop_without_stop_time", "unused_shape"]) {
+        await validationPage(page, `?code=${noPlace}`)
+        if (!(await noticeTable(page, noPlace).count())) continue
+        await noticeTable(page, noPlace).waitFor({ timeout: 60_000 })
+        await page.waitForTimeout(1500)
+        s.entry.data[`${noPlace}Toggles`] = await mapTogglesOf(page, noPlace).count()
+        assert.equal(s.entry.data[`${noPlace}Toggles`], 0, `${noPlace} has no Map toggle`)
+        assert.ok((await noticeTable(page, noPlace).locator("tbody tr").count()) > 0)
+      }
+    },
+  )
+
+  await scenario(
+    "45 stop_times.txt left out: a trip section is a straight line between its two stops with a note; a stop-time-row notice has no toggle",
+    async (s) => {
+      s.entry.data = {}
+      const files = mapFeedFiles()
+      const multiplier = {
+        "stops.txt": 4,
+        "routes.txt": 3,
+        "trips.txt": 4,
+        "stop_times.txt": 5,
+        "shapes.txt": 4,
+        "calendar.txt": 3,
+      }
+      const weight = (name) => Buffer.byteLength(files[name]) * multiplier[name]
+      const zipPath = join(outDir, "map-feed-45.zip")
+      await writeFile(zipPath, await mapFeedZip())
+      const total =
+        (await readFile(zipPath)).length +
+        Object.keys(multiplier).reduce((sum, name) => sum + weight(name), 0)
+      // The budget fits everything but stop_times.txt: the prompt starts at the recommended set.
+      const { context, page } = await openLimitedApp(total - weight("stop_times.txt"))
+      await upload(page, zipPath)
+      await promptHeading(page).waitFor({ timeout: 120_000 })
+      s.entry.data.ticked = await ticked(page)
+      assert.ok(!s.entry.data.ticked.includes("stop_times.txt"), "stop_times.txt starts left out")
+      await page.getByRole("button", { name: "Import", exact: true }).click()
+      await waitForStoredReport(page)
+      await waitForAppOrFailure(page)
+      await page.waitForTimeout(2000)
+      const full = await storedFull(page)
+      assert.deepEqual(full.leftOut, ["stop_times.txt"])
+      // The report has no notice about stop times (they were not validated). Add one the way a
+      // validation that covers stop_times.txt would, so the preview's fallback has a notice to read.
+      await page.evaluate(async () => {
+        const status = await import("/lib/gtfs-validation/status.ts")
+        const stored = status.getValidationStatus()
+        const notice = {
+          code: "fast_travel_between_far_stops",
+          severity: "WARNING",
+          filename: null,
+          csvRowNumber: null,
+          notice: JSON.stringify({
+            arrivalTime2: "08:10:00",
+            csvRowNumber1: 2,
+            csvRowNumber2: 3,
+            departureTime1: "08:00:00",
+            distanceKm: 84.48646162037338,
+            routeId: "R1",
+            speedKph: 460.8352452020366,
+            stopId1: "F1",
+            stopId2: "F2",
+            stopName1: "First Stop",
+            stopName2: "Second Stop",
+            stopSequence1: 1,
+            stopSequence2: 10,
+            tripCsvRowNumber: 2,
+            tripId: "TF",
+          }),
+        }
+        const outcome = stored.outcome
+        status.setValidationStatus({
+          ...stored,
+          outcome: {
+            ...outcome,
+            notices: [...outcome.notices, notice],
+            summary: [
+              ...outcome.summary,
+              { severity: "WARNING", code: notice.code, totalNotices: 1 },
+            ],
+            counts: { ...outcome.counts, warnings: outcome.counts.warnings + 1 },
+          },
+        })
+      })
+      current = page
+      const { toggle, preview } = await openMap(page, "fast_travel_between_far_stops")
+      s.entry.data.fallback = preview
+      assert.equal(preview.state, "ready")
+      assert.equal(preview.kind, "trip-section")
+      assert.equal(preview.from, "F1")
+      assert.equal(preview.to, "F2")
+      assert.deepEqual(preview.notes, ["Trip path not shown: stop_times.txt was not imported"])
+      await page.waitForTimeout(2500)
+      s.entry.data.fitted = await assertSectionFitted(page, "fast_travel_between_far_stops", "45")
+      await mapShot(s, page, "fast_travel_between_far_stops", "45-fallback")
+      await toggle.click()
+      // Other places are still there: stops from stops.txt and the shape from shapes.txt.
+      const { toggle: closeToggle, preview: stopsPreview } = await openMap(page, "stops_too_close")
+      assert.equal(stopsPreview.from, "C1")
+      assert.equal(stopsPreview.to, "C2")
+      await closeToggle.click()
+      // A notice that names rows of stop_times.txt cannot be drawn without it: no toggle.
+      await page.evaluate(async () => {
+        const status = await import("/lib/gtfs-validation/status.ts")
+        const stored = status.getValidationStatus()
+        const notice = {
+          code: "stop_time_with_arrival_before_previous_departure_time",
+          severity: "ERROR",
+          filename: "stop_times.txt",
+          csvRowNumber: 4,
+          notice: JSON.stringify({
+            arrivalTime: "08:20:00",
+            csvRowNumber: 4,
+            departureTime: "08:30:00",
+            prevCsvRowNumber: 5,
+            tripId: "TF",
+          }),
+        }
+        const outcome = stored.outcome
+        status.setValidationStatus({
+          ...stored,
+          outcome: {
+            ...outcome,
+            notices: [...outcome.notices, notice],
+            summary: [
+              ...outcome.summary,
+              { severity: "ERROR", code: notice.code, totalNotices: 1 },
+            ],
+            counts: { ...outcome.counts, errors: outcome.counts.errors + 1 },
+          },
+        })
+      })
+      const rowsCode = "stop_time_with_arrival_before_previous_departure_time"
+      await validationPage(page, `?code=${rowsCode}`)
+      await noticeTable(page, rowsCode).waitFor({ timeout: 60_000 })
+      await page.waitForTimeout(2000)
+      s.entry.data.rowsToggles = await mapTogglesOf(page, rowsCode).count()
+      assert.equal(s.entry.data.rowsToggles, 0)
+      await context.close()
+    },
+  )
+
+  await scenario("46 previews at 390x844 and in the dark theme", async (s) => {
+    const { page, context } = await openApp({ width: 390, height: 844 })
+    s.entry.data = {}
+    const zip = join(outDir, "map-feed-46.zip")
+    await writeFile(zip, await mapFeedZip())
+    await upload(page, zip)
+    await waitForApp(page)
+    const overflow = () =>
+      page.evaluate(() => ({
+        page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        panel: (() => {
+          const panel = document.querySelector("[data-testid=notice-map-preview]")
+          if (!panel) return null
+          const box = panel.getBoundingClientRect()
+          return { left: Math.round(box.left), right: Math.round(box.right) }
+        })(),
+      }))
+    for (const [theme, dark] of [
+      ["light", false],
+      ["dark", true],
+    ]) {
+      await validationPage(page, "?code=fast_travel_between_far_stops")
+      await setTheme(page, dark)
+      const { toggle, preview } = await openMap(page, "fast_travel_between_far_stops")
+      assert.equal(preview.state, "ready")
+      assert.equal(preview.from, "F1")
+      await page.waitForTimeout(2500)
+      const box = await overflow()
+      s.entry.data[`far-${theme}`] = { ...preview, ...box }
+      assert.ok(box.panel.right <= 390 && box.panel.left >= 0, `the ${theme} preview fits 390 px`)
+      s.entry.data[`fitted-${theme}`] = await assertSectionFitted(
+        page,
+        "fast_travel_between_far_stops",
+        `46 ${theme}`,
+      )
+      await mapShot(s, page, "fast_travel_between_far_stops", `46-far-${theme}`)
+      await toggle.click()
+      const second = await openMap(page, "stop_too_far_from_shape")
+      assert.equal(second.preview.from, "G3")
+      await page.waitForTimeout(2500)
+      await mapShot(s, page, "stop_too_far_from_shape", `46-shape-${theme}`)
+      await second.toggle.click()
+    }
+    await setTheme(page, false)
+    await context.close()
+  })
+
+  // TripMap is shared with the Trips page and the Edits compare view: its change (a cancelled fit is
+  // tried again; an optional fitTo) must leave their maps as they were.
+  await scenario(
+    "47 TripMap regression: the Trips page's map view still fits the trip and draws its stops",
+    async (s) => {
+      const { page } = await bartSession()
+      s.entry.data = {}
+      await nav(page, "/trips/table?selectedTripId=%221965216%22&view=map")
+      const canvas = page.locator("canvas").first()
+      await canvas.waitFor({ timeout: 60_000 })
+      await page.waitForTimeout(4000)
+      s.entry.data.noStopTimes = await page.getByText("No stop times available").count()
+      assert.equal(s.entry.data.noStopTimes, 0)
+      const { PNG } = await import("pngjs")
+      const png = PNG.sync.read(await canvas.screenshot())
+      let coloured = 0
+      for (let i = 0; i < png.data.length; i += 4) {
+        const [r, g, b] = [png.data[i], png.data[i + 1], png.data[i + 2]]
+        if (Math.max(r, g, b) - Math.min(r, g, b) > 90) coloured++
+      }
+      s.entry.data.colouredPixels = coloured
+      assert.ok(coloured > 200, `the trip's line and stops are drawn (${coloured} coloured pixels)`)
+      await s.shot(page, "47-trips-map", undefined, true)
     },
   )
 } catch (error) {

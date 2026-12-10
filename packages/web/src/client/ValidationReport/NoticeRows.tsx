@@ -1,6 +1,6 @@
 // The troubled rows of one notice code: each notice with the entity it is about, its fields and,
 // on the Validation page, a link to the view in GTFS Viz that best shows it.
-import { useMemo, useState } from "react"
+import { Fragment, useMemo, useState } from "react"
 import { Link } from "@tanstack/react-router"
 import { useQuery } from "@tanstack/react-query"
 import { Badge } from "@/components/ui/badge"
@@ -17,6 +17,7 @@ import {
   type LinkLookup,
 } from "@/lib/gtfs-validation/links"
 import type { NoticeRow } from "@/lib/gtfs-validation/report"
+import { useNoticePreviews } from "./NoticeMapPreview"
 
 export const NOTICE_PAGE_SIZE = 25
 
@@ -69,6 +70,7 @@ const plural = (count: number) => count.toLocaleString()
 function NoticeTable({ id, code, visible, total, onShowMore, lookup }: NoticeTableProps) {
   const columns = useMemo(() => noticeColumns(visible), [visible])
   const showLinks = lookup !== undefined
+  const preview = useNoticePreviews(code, visible, showLinks)
 
   return (
     <div id={id} className="flex flex-col gap-2 p-2" data-testid={`notices-${code}`}>
@@ -104,56 +106,60 @@ function NoticeTable({ id, code, visible, total, onShowMore, lookup }: NoticeTab
               const fields = noticeFields(row)
               const link = lookup ? noticeLink(row.code, noticeSubjects(row), lookup, fields) : null
               return (
-                <tr key={index} className="border-b last:border-0 align-top">
-                  {showLinks && (
-                    <td className="whitespace-nowrap px-2 py-1.5" data-testid="notice-open-cell">
-                      {link ? (
-                        <>
-                          <Link
-                            to={link.target.to as string}
-                            params={link.target.params as never}
-                            search={link.target.search as never}
-                            aria-label={link.label}
-                            className="font-medium text-foreground underline decoration-primary decoration-2 underline-offset-4 hover:decoration-foreground"
-                          >
-                            Open
-                          </Link>
-                          {link.target.note && (
-                            <span className="ml-2 text-muted-foreground" data-testid="link-note">
-                              {link.target.note}
-                            </span>
-                          )}
-                        </>
-                      ) : lookup === null && subject ? (
-                        <span aria-hidden="true" className="text-muted-foreground">
-                          …
-                        </span>
-                      ) : null}
-                    </td>
-                  )}
-                  <td className="whitespace-nowrap px-2 py-1.5">
-                    {subject ? subjectLabel(subject) : "—"}
-                    {row.origin === "edit" && (
-                      <Badge variant="secondary" className="ml-2 px-1.5 py-0 text-[10px]">
-                        Edited
-                      </Badge>
-                    )}
-                  </td>
-                  {columns.map((column) => {
-                    const full = valueText(fields[column])
-                    const text =
-                      full.length > MAX_VALUE_CHARS ? `${full.slice(0, MAX_VALUE_CHARS)}…` : full
-                    return (
-                      <td
-                        key={column}
-                        title={full.length > MAX_VALUE_CHARS ? full : undefined}
-                        className="whitespace-nowrap px-2 py-1.5 font-mono"
-                      >
-                        {text}
+                <Fragment key={index}>
+                  <tr className="border-b last:border-0 align-top">
+                    {showLinks && (
+                      <td className="whitespace-nowrap px-2 py-1.5" data-testid="notice-open-cell">
+                        {link ? (
+                          <>
+                            <Link
+                              to={link.target.to as string}
+                              params={link.target.params as never}
+                              search={link.target.search as never}
+                              aria-label={link.label}
+                              className="font-medium text-foreground underline decoration-primary decoration-2 underline-offset-4 hover:decoration-foreground"
+                            >
+                              Open
+                            </Link>
+                            {link.target.note && (
+                              <span className="ml-2 text-muted-foreground" data-testid="link-note">
+                                {link.target.note}
+                              </span>
+                            )}
+                          </>
+                        ) : lookup === null && subject ? (
+                          <span aria-hidden="true" className="text-muted-foreground">
+                            …
+                          </span>
+                        ) : null}
+                        {preview.toggle(row, index)}
                       </td>
-                    )
-                  })}
-                </tr>
+                    )}
+                    <td className="whitespace-nowrap px-2 py-1.5">
+                      {subject ? subjectLabel(subject) : "—"}
+                      {row.origin === "edit" && (
+                        <Badge variant="secondary" className="ml-2 px-1.5 py-0 text-[10px]">
+                          Edited
+                        </Badge>
+                      )}
+                    </td>
+                    {columns.map((column) => {
+                      const full = valueText(fields[column])
+                      const text =
+                        full.length > MAX_VALUE_CHARS ? `${full.slice(0, MAX_VALUE_CHARS)}…` : full
+                      return (
+                        <td
+                          key={column}
+                          title={full.length > MAX_VALUE_CHARS ? full : undefined}
+                          className="whitespace-nowrap px-2 py-1.5 font-mono"
+                        >
+                          {text}
+                        </td>
+                      )
+                    })}
+                  </tr>
+                  {preview.panel(index, columns.length + 2)}
+                </Fragment>
               )
             })}
           </tbody>

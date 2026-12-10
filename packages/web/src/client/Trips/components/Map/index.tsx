@@ -14,6 +14,7 @@ export function TripMap({
   heightClassName = "h-[50vh]",
   highlightedSegmentRange,
   highlightedSegmentColor,
+  fitTo,
   editable = false,
   onDeleteStop: _onDeleteStop,
   onRestoreStop: _onRestoreStop,
@@ -234,13 +235,16 @@ export function TripMap({
 
     if (!boundsFittedRef.current) {
       boundsFittedRef.current = true
+      if (fitTo) return // the first render already shows it (below)
       let cancelled = false
+      let fitted = false
       const tripId = trips[0]?.trip?.trip_id
       const fetchBounds = async () => {
         try {
           if (tripId) {
             const fit = await fetchTripMapBounds(conn, tripId)
             if (!cancelled && fit) {
+              fitted = true
               setViewState(fit.viewState)
               setBoundBox(fit.boundBox as [number[], number[]])
               setFitZoom(fit.viewState.zoom)
@@ -252,6 +256,7 @@ export function TripMap({
         }
         const fit = await fitBoundsToPoints(conn, allPoints)
         if (cancelled || !fit) return
+        fitted = true
         setViewState({ ...fit.viewState, transitionDuration: 0 })
         setBoundBox(fit.boundBox as [number[], number[]])
         setFitZoom(fit.viewState.zoom)
@@ -259,6 +264,9 @@ export function TripMap({
       fetchBounds()
       return () => {
         cancelled = true
+        // A fit that was cancelled before it finished (the effect ran again, as it does twice on
+        // mount under StrictMode) must be tried again: nothing else would fit the map.
+        if (!fitted) boundsFittedRef.current = false
       }
     }
 
@@ -321,20 +329,22 @@ export function TripMap({
         if (p.lon < minLon) minLon = p.lon
         if (p.lon > maxLon) maxLon = p.lon
       }
-      const fallbackView = {
+      // A caller's own fit is the first view: the map's own change of view on mount would otherwise
+      // replace one set later.
+      const fallbackView = fitTo?.viewState ?? {
         longitude: (minLon + maxLon) / 2,
         latitude: (minLat + maxLat) / 2,
         zoom: 12,
         pitch: 0,
         bearing: 0,
       }
-      const fallbackBox: [number[], number[]] = [
+      const fallbackBox: [number[], number[]] = fitTo?.boundBox ?? [
         [minLon, minLat],
         [maxLon, maxLat],
       ]
       setViewState(fallbackView)
       setBoundBox(fallbackBox)
-      setFitZoom(12)
+      setFitZoom(fallbackView.zoom)
     }
     return <div className={`${heightClassName} rounded-md border animate-pulse bg-muted`} />
   }
