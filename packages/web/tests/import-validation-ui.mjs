@@ -4392,6 +4392,111 @@ try {
       }
     },
   )
+  await scenario(
+    "49 stop_times.txt validated but not imported: an edit keeps stop_without_stop_time and marks it may be out of date",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const { context, page } = await openHookedApp({ importLimit: BART_LIMIT })
+      try {
+        await upload(page, BART)
+        await promptHeading(page).waitFor({ timeout: 300_000 })
+        await page.getByRole("button", { name: "Recommended", exact: true }).click()
+        await setColumn(page, "validate", BART_FILES)
+        d.columns = {
+          import: await columnTicked(page, "import"),
+          validate: await columnTicked(page, "validate"),
+        }
+        assert.ok(!d.columns.import.includes("stop_times.txt"), "stop_times.txt not imported")
+        assert.ok(d.columns.validate.includes("stop_times.txt"), "stop_times.txt validated")
+        await page.getByTestId("import-prompt-start").click()
+        await waitForAppOrFailure(page)
+        await page.waitForURL("**/routes/map", { timeout: 120_000 })
+        const withoutStopTime = async () =>
+          (await storedFull(page)).outcome.notices
+            .filter((row) => row.code === "stop_without_stop_time")
+            .map((row) => JSON.parse(row.notice).stopId)
+            .sort()
+        const first = await storedFull(page)
+        const firstRaw = await page.evaluate(() => sessionStorage.getItem("gtfs_validation_status"))
+        d.stored = { leftOut: first.leftOut, notValidated: first.notValidated }
+        assert.deepEqual(first.leftOut, ["stop_times.txt"])
+        assert.deepEqual(first.notValidated, [])
+        d.before = await withoutStopTime()
+        assert.deepEqual(d.before, ["E30-1", "Y10-3"])
+
+        // Move Antioch's platform E30-1 (named by stop_without_stop_time) a little, and save.
+        // The app may route to the map once more after the import settles: try again.
+        await page.getByText("Click a route to view details").waitFor({ timeout: 60_000 })
+        try {
+          for (let attempt = 1; ; attempt++) {
+            try {
+              await nav(page, "/stations/parts/table?selectedStationId=ANTC")
+              const row = page.locator("tbody tr", { hasText: "E30-1" }).first()
+              await row.waitFor({ timeout: 20_000 })
+              await row.click()
+              break
+            } catch (error) {
+              if (attempt === 3) throw error
+            }
+          }
+        } catch (error) {
+          d.partsPage = {
+            url: page.url(),
+            text: (
+              await page
+                .locator("body")
+                .innerText()
+                .catch(() => "")
+            ).slice(0, 1500),
+          }
+          await s.shot(page, "49-parts-failed")
+          throw error
+        }
+        await page.getByRole("button", { name: "Edit", exact: true }).first().click()
+        const dialog = page.getByRole("dialog")
+        await dialog.waitFor()
+        await dialog.getByPlaceholder("eg. 48.865").fill("37.995400")
+        await dialog.getByPlaceholder("eg. 2.321").fill("-121.780373")
+        await dialog.getByRole("button", { name: "Edit", exact: true }).click()
+        await dialog.waitFor({ state: "detached", timeout: 120_000 })
+        // The recheck has stored its result: the stored report changed.
+        await page.waitForFunction(
+          (before) => sessionStorage.getItem("gtfs_validation_status") !== before,
+          firstRaw,
+          { timeout: 120_000 },
+        )
+        const after = await storedFull(page)
+        d.after = await withoutStopTime()
+        d.notRechecked = after.notRechecked
+        assert.deepEqual(d.after, ["E30-1", "Y10-3"], "the notices are still there")
+        assert.deepEqual(after.notRechecked, { files: ["stop_times.txt"] })
+
+        await validationPage(page)
+        await page.getByRole("list", { name: "Notices by severity" }).waitFor({ timeout: 120_000 })
+        d.note = await page.getByTestId("validation-not-rechecked").innerText()
+        assert.equal(
+          d.note,
+          "This report may be out of date: notices that need stop_times.txt, which was validated at import but not imported, were not rechecked after your edits.",
+        )
+        d.marked = await page
+          .locator("tr[data-code]")
+          .evaluateAll((rows) =>
+            rows
+              .filter((row) => row.querySelector('[data-testid="code-not-rechecked"]'))
+              .map((row) => row.getAttribute("data-code")),
+          )
+        assert.ok(d.marked.includes("stop_without_stop_time"), `marked: ${d.marked}`)
+        assert.ok(!d.marked.includes("stops_too_close"), "stops_too_close was rechecked")
+        d.markText = await page
+          .locator('tr[data-code="stop_without_stop_time"] [data-testid="code-not-rechecked"]')
+          .innerText()
+        assert.equal(d.markText, "(may be out of date)")
+        await s.shot(page, "49-validation-not-rechecked")
+      } finally {
+        await context.close()
+      }
+    },
+  )
 } catch (error) {
   result.failure = String(error?.stack || error)
 } finally {

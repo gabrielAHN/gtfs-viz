@@ -17,8 +17,9 @@ const result = await build({
       export * from "./importFlow"
       export * from "./leftOut"
       export * from "./memory"
+      export * from "./noticeFiles"
       export { keepingValidatedNotImported } from "./recheck"
-      export { isStoredValidation } from "./status"
+      export { isStoredValidation, statusBadge, OUTDATED_LABEL } from "./status"
       export { createGTFSWebImportPlan, normalizeGTFSImportSelection } from "@/lib/gtfs-ingestion/client"
     `,
     resolveDir: `${src}/lib/gtfs-validation`,
@@ -537,5 +538,144 @@ test("notices about files validated but not imported are kept as stored, not rec
   assert.deepEqual(
     next.outcome.summary.map((row) => [row.code, row.totalNotices]),
     [["unused_shape", 1]],
+  )
+})
+
+// ---- review round 1, M1: notices that need a file validated but not imported
+
+const ruleNotice = (code, fields, filename = null) => ({
+  code,
+  severity: "WARNING",
+  filename,
+  csvRowNumber: fields.csvRowNumber ?? null,
+  notice: JSON.stringify(fields),
+})
+const storedWith = (notices, leftOut) => ({
+  version: 1,
+  label: "feed.zip",
+  leftOut,
+  notValidated: [],
+  outcome: {
+    label: "feed.zip",
+    date: "2026-12-09",
+    status: "complete",
+    mode: "rows",
+    summary: [],
+    counts: { errors: 0, warnings: notices.length, infos: 0 },
+    notices,
+  },
+})
+
+test("the files each rule's notices need come from the extension's rules (spot checks)", () => {
+  // The reviewer's subset probe (review/probe/subset-probe.md): these go when the file is absent.
+  for (const [code, file] of [
+    ["stop_without_stop_time", "stop_times.txt"],
+    ["trip_headsign_matches_intermediate_stop", "stop_times.txt"],
+    ["pathway_unreachable_location", "pathways.txt"],
+    ["fast_travel_between_consecutive_stops", "stops.txt"],
+    ["fast_travel_between_far_stops", "stop_times.txt"],
+    ["unused_shape", "trips.txt"],
+  ]) {
+    assert.ok(m.RULE_NOTICE_FILES[code]?.includes(file), `${code} needs ${file}`)
+  }
+  for (const files of Object.values(m.RULE_NOTICE_FILES)) {
+    for (const file of files) assert.ok(FILES.includes(file), file)
+  }
+  // Codes about the files their notice names.
+  assert.deepEqual(
+    m.noticeFiles(
+      ruleNotice("foreign_key_violation", {
+        childFilename: "trips.txt",
+        parentFilename: "calendar.txt or calendar_dates.txt",
+        csvRowNumber: 3,
+      }),
+    ),
+    ["trips.txt", "calendar.txt", "calendar_dates.txt"],
+  )
+  assert.deepEqual(
+    m.noticeFiles(ruleNotice("invalid_float", { filename: "shapes.txt" }, "shapes.txt")),
+    ["shapes.txt"],
+  )
+})
+
+// For every code a rule emits and every file it needs: a recheck without that file (validated at
+// import, not imported) keeps the stored notice, drops what the recheck says for that code, and
+// marks the report.
+for (const [code, files] of Object.entries(m.RULE_NOTICE_FILES ?? {})) {
+  for (const file of files) {
+    test(`a recheck without ${file} keeps ${code} and marks it`, () => {
+      const stored = ruleNotice(code, { csvRowNumber: 7, stopId: "S1" })
+      const other =
+        code === "stops_too_close"
+          ? ruleNotice("duplicate_route_name", { routeId1: "R1" }, "routes.txt")
+          : ruleNotice("stops_too_close", { stopId1: "S1", stopId2: "S2" }, "stops.txt")
+      const start = storedWith([stored, other], [file])
+      let seen = null
+      const next = m.keepingValidatedNotImported(start, (value) => {
+        seen = value.outcome.notices
+        // The recheck's sub-feed (without the file) says the opposite: no stored notice of the
+        // code, and an invented one.
+        const invented = ruleNotice(code, { csvRowNumber: 9, stopId: "S9" })
+        return {
+          ...value,
+          outcome: { ...value.outcome, notices: [...value.outcome.notices, invented] },
+        }
+      })
+      assert.ok(!seen.includes(stored), "the merge never sees the kept notice")
+      assert.equal(
+        seen.includes(other),
+        !m.RULE_NOTICE_FILES[other.code].includes(file),
+        "a notice that does not need the file is rechecked",
+      )
+      const ofCode = next.outcome.notices.filter((row) => row.code === code)
+      assert.deepEqual(ofCode, [stored], "kept as stored, nothing invented")
+      assert.deepEqual(next.notRechecked, { files: [file] })
+    })
+  }
+}
+
+test("a recheck with every validated file imported keeps nothing apart and marks nothing", () => {
+  const stored = ruleNotice("stop_without_stop_time", { csvRowNumber: 7, stopId: "S1" })
+  const start = storedWith([stored], [])
+  const next = m.keepingValidatedNotImported(start, (value) => ({
+    ...value,
+    outcome: { ...value.outcome, notices: [] },
+  }))
+  assert.deepEqual(next.outcome.notices, [])
+  assert.equal(next.notRechecked, undefined)
+})
+
+test("notices that do not need the missing file are rechecked as before", () => {
+  const close = ruleNotice("stops_too_close", { stopId1: "S1", stopId2: "S2" }, "stops.txt")
+  const start = storedWith([close], ["stop_times.txt"])
+  const next = m.keepingValidatedNotImported(start, (value) => ({
+    ...value,
+    outcome: { ...value.outcome, notices: [] },
+  }))
+  assert.deepEqual(next.outcome.notices, [], "stops_too_close is the recheck's to drop")
+  assert.deepEqual(next.notRechecked, { files: ["stop_times.txt"] })
+})
+
+test("the report says which notices were not rechecked, and the status says out of date", () => {
+  const start = storedWith(
+    [ruleNotice("stop_without_stop_time", { stopId: "S1" })],
+    ["stop_times.txt"],
+  )
+  const marked = { ...start, notRechecked: { files: ["stop_times.txt"] } }
+  assert.equal(m.isStoredValidation(marked), true)
+  assert.equal(m.isStoredValidation({ ...start, notRechecked: { files: "x" } }), false)
+  assert.ok(m.statusBadge(marked).label.endsWith(m.OUTDATED_LABEL))
+  assert.ok(!m.statusBadge(start).label.endsWith(m.OUTDATED_LABEL))
+  assert.equal(
+    m.notRecheckedNote(["stop_times.txt"]),
+    "This report may be out of date: notices that need stop_times.txt, which was validated at import but not imported, were not rechecked after your edits.",
+  )
+  assert.equal(
+    m.notRecheckedNote(["pathways.txt", "stop_times.txt"]),
+    "This report may be out of date: notices that need pathways.txt or stop_times.txt, which were validated at import but not imported, were not rechecked after your edits.",
+  )
+  assert.deepEqual(
+    [...m.notRecheckedCodes(marked.outcome.notices, marked.notRechecked)],
+    ["stop_without_stop_time"],
   )
 })

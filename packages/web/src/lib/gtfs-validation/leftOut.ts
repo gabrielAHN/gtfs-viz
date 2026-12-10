@@ -5,6 +5,8 @@
 // is pinned by tests/validation-selection.test.mjs. Notices about the files that are validated stay.
 // The Validation column has no dependency rules, so its file sets are any subset: a notice whose
 // parent file was not validated is dropped by the same foreign-key rule.
+import { noticeFilename } from "./entities"
+import { RULE_NOTICE_FILES } from "./noticeFiles"
 import type { NoticeRow } from "./report"
 
 // The files the validator checks, in the importer's order.
@@ -44,6 +46,58 @@ export const recheckLeftOut = (stored: {
   leftOut?: readonly string[]
   notValidated?: readonly string[]
 }): string[] => sortLeftOut([...(stored.leftOut ?? []), ...notValidatedFiles(stored)])
+
+// The files a notice needs: the files its rule reads (RULE_NOTICE_FILES, from the extension's
+// SQL), else the files the notice names (filename, childFilename, parentFilename; "calendar.txt
+// or calendar_dates.txt" names both), else its row's file.
+export const noticeFiles = (row: NoticeRow): string[] => {
+  const rule = RULE_NOTICE_FILES[row.code]
+  if (rule) return [...rule]
+  const named = new Set<string>()
+  if (row.filename) named.add(row.filename)
+  let fields: unknown = null
+  try {
+    fields = JSON.parse(row.notice)
+  } catch {}
+  if (typeof fields === "object" && fields !== null) {
+    for (const key of ["filename", "childFilename", "parentFilename"]) {
+      const value = (fields as Record<string, unknown>)[key]
+      if (typeof value === "string") {
+        for (const name of value.match(/[a-z_]+\.txt/g) ?? []) named.add(name)
+      }
+    }
+  }
+  if (named.size === 0) {
+    const filename = noticeFilename(row)
+    if (filename) named.add(filename)
+  }
+  return [...named]
+}
+
+// The codes of the notices that need a file a recheck could not read (StoredValidation
+// notRechecked): kept as stored, so they may be out of date.
+export const notRecheckedCodes = (
+  notices: readonly NoticeRow[] | null | undefined,
+  notRechecked: { files: readonly string[] } | undefined,
+): Set<string> => {
+  const files = new Set(notRechecked?.files ?? [])
+  const codes = new Set<string>()
+  if (files.size === 0) return codes
+  for (const row of notices ?? []) {
+    if (noticeFiles(row).some((file) => files.has(file))) codes.add(row.code)
+  }
+  return codes
+}
+
+const orList = (names: readonly string[]) =>
+  names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} or ${names.at(-1)}`
+
+// What the report says when edits were rechecked without files validated at import but not
+// imported (StoredValidation notRechecked).
+export const notRecheckedNote = (files: readonly string[]): string =>
+  `This report may be out of date: notices that need ${orList(sortLeftOut(files))}, which ${
+    files.length === 1 ? "was" : "were"
+  } validated at import but not imported, were not rechecked after your edits.`
 
 // Files validated at import but not imported: their stored notices stay as they are.
 export const validatedNotImported = (stored: {

@@ -30,6 +30,10 @@ export type StoredValidation = {
   // not kept after a reload), so notices about it may be stale. Cleared by a validation of the
   // whole edited feed (Validate again on the Validation page) or by the next import.
   outdated?: { reason: string }
+  // Edits were rechecked without these files (validated at import, not imported): the notices
+  // that need them are kept as stored and may be out of date (recheck.ts
+  // keepingValidatedNotImported). Cleared by the next import.
+  notRechecked?: { files: string[] }
 }
 
 export const VALIDATION_STATUS_STORAGE_KEY = "gtfs_validation_status"
@@ -87,6 +91,17 @@ export const isStoredValidation = (value: unknown): value is StoredValidation =>
   if (value.validationOnly !== undefined && typeof value.validationOnly !== "boolean") return false
   const outdated = value.outdated
   if (outdated !== undefined && !(isObject(outdated) && typeof outdated.reason === "string")) {
+    return false
+  }
+  const notRechecked = value.notRechecked
+  if (
+    notRechecked !== undefined &&
+    !(
+      isObject(notRechecked) &&
+      Array.isArray(notRechecked.files) &&
+      notRechecked.files.every((name) => typeof name === "string")
+    )
+  ) {
     return false
   }
   const importError = value.importError
@@ -314,7 +329,7 @@ export const statusBadge = (value: StoredValidation | null, running = false): St
     return { variant: null, text: null, label: PROBLEM_LABELS[outcome.status] }
   }
   const { errors, warnings } = outcome.counts
-  const stale = value.outdated ? OUTDATED_LABEL : ""
+  const stale = value.outdated || value.notRechecked ? OUTDATED_LABEL : ""
   if (errors === 0 && warnings === 0) {
     return { variant: "outline", text: "OK", label: `Validation: no errors or warnings${stale}` }
   }
