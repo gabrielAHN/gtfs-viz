@@ -355,8 +355,11 @@ test(
             const macrosAdded = (await macroCount()) - macrosBefore
             const macroNamesAdded = (await macroNames()).filter((n) => !macrosBeforeNames.has(n))
 
+            // A memory trace measures the validation, not this harness's report files: a feed with
+            // millions of notices (Paris) would otherwise end the page while the report and the
+            // CSV are built and sent back.
             const report =
-              outcome.status === "complete"
+              outcome.status === "complete" && !trace
                 ? validation.buildReport(
                     outcome.summary,
                     outcome.notices,
@@ -365,7 +368,7 @@ test(
                   )
                 : null
             const csv =
-              outcome.status === "complete"
+              outcome.status === "complete" && !trace
                 ? validation.renderNoticesCsv(outcome.summary, outcome.notices)
                 : null
             return {
@@ -374,7 +377,7 @@ test(
               seconds,
               outcome: { ...outcome, notices: undefined },
               noticeCount: outcome.notices?.length ?? null,
-              rowKeyed: (outcome.notices ?? [])
+              rowKeyed: (trace ? [] : (outcome.notices ?? []))
                 .filter((n) => n.rowKey)
                 .map(({ code, filename, csvRowNumber, rowKey }) => ({
                   code,
