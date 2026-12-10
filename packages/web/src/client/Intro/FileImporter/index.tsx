@@ -1130,7 +1130,7 @@ export default function FileImporter() {
 
   const handleValidationFileChange = (fileName: GTFSImportFileName, checked: boolean) => {
     setValidationSelection((current) => ({
-      ...(current ?? importPrompt?.plan.validation.recommendedSelection ?? {}),
+      ...(current ?? importPrompt?.plan.validation.recommendedSelection),
       [fileName]: checked,
     }))
   }
@@ -1304,9 +1304,12 @@ export default function FileImporter() {
         <>
           <div className="w-full max-w-md space-y-2">
             {!duckDB?.isCliLaunch && (
-              <p className="px-4 text-xs text-muted-foreground" data-testid="import-mode-progress">
+              <div
+                className="px-4 text-xs text-muted-foreground"
+                data-testid="import-mode-progress"
+              >
                 Mode: {IMPORT_MODE_LABELS[importMode]}
-              </p>
+              </div>
             )}
             <Progress className="m-4 w-auto" value={uploadProgress} max={100} />
             <div className="flex items-baseline justify-between gap-3 px-4">

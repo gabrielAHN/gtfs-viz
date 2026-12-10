@@ -3851,7 +3851,17 @@ try {
     await page.waitForURL("**/routes/map", { timeout: 120_000 })
     await page.getByText("Click a route to view details").waitFor({ timeout: 60_000 })
     try {
-      await validationPage(page)
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await nav(page, "/validation")
+          await page
+            .getByRole("heading", { name: "Validation", exact: true })
+            .waitFor({ timeout: 20_000 })
+          break
+        } catch (error) {
+          if (attempt === 3) throw error
+        }
+      }
     } catch (error) {
       s.entry.data.failedPage = {
         url: page.url(),
