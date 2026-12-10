@@ -4990,7 +4990,7 @@ try {
       await promptHeading(page).waitFor({ timeout: 120_000 })
       s.entry.data.ticked = await ticked(page)
       assert.ok(!s.entry.data.ticked.includes("stop_times.txt"), "stop_times.txt starts left out")
-      await page.getByRole("button", { name: "Import", exact: true }).click()
+      await page.getByTestId("import-prompt-start").click()
       await waitForStoredReport(page)
       await waitForAppOrFailure(page)
       await page.waitForTimeout(2000)
