@@ -183,37 +183,9 @@ export const IMPORT_MODE_LABELS: Record<ImportMode, string> = {
 
 export const DEFAULT_IMPORT_MODE: ImportMode = "both"
 
-const IMPORT_MODE_KEY = "gtfs_import_mode"
-
+// The mode is the landing page's state only (not stored): "Import and validate" on every visit.
 export const isImportMode = (value: unknown): value is ImportMode =>
   IMPORT_MODES.includes(value as ImportMode)
-
-// The mode kept for the session (sessionStorage); the default when none or unreadable.
-export const readImportMode = (storage: Pick<Storage, "getItem"> | null = sessionStore()) => {
-  try {
-    const value = storage?.getItem(IMPORT_MODE_KEY)
-    return isImportMode(value) ? value : DEFAULT_IMPORT_MODE
-  } catch {
-    return DEFAULT_IMPORT_MODE
-  }
-}
-
-export const writeImportMode = (
-  mode: ImportMode,
-  storage: Pick<Storage, "setItem"> | null = sessionStore(),
-) => {
-  try {
-    storage?.setItem(IMPORT_MODE_KEY, mode)
-  } catch {}
-}
-
-function sessionStore(): Storage | null {
-  try {
-    return typeof sessionStorage === "undefined" ? null : sessionStorage
-  } catch {
-    return null
-  }
-}
 
 // Whether the prompt shows for this mode: only when the mode's own work does not fit.
 export const modeNeedsPrompt = (plan: GTFSWebImportPlan, mode: ImportMode): boolean =>
@@ -570,7 +542,7 @@ export type PromptAction =
 
 export const PROMPT_ACTION_LABELS: Record<PromptAction, string> = {
   "import-and-validate": "Import and validate",
-  "import-only": "Import without validation",
+  "import-only": "Import only",
   "validate-only": "Validate only",
   // The prompt after an import ran out of memory: the files were validated by the first attempt.
   "import-validated": "Import",
@@ -642,9 +614,13 @@ export const promptState = (
 
   const importing = importedFiles.length > 0
   const validating = validatedFiles.length > 0
+  // The prompt after an out-of-memory import: "Import" when the first attempt validated files,
+  // "Import only" when it validated none (an Import only run).
   const action: PromptAction | null = validatedLocked
     ? importing
-      ? "import-validated"
+      ? validating
+        ? "import-validated"
+        : "import-only"
       : null
     : importing && validating
       ? "import-and-validate"

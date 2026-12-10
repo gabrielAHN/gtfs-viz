@@ -160,7 +160,7 @@ test("the start button names what happens and is disabled when it cannot start",
   assert.match(both.validationCheck, /^Enough memory to validate \(about .+ of .+\)\.$/)
 
   const importOnly = m.promptState(plan, recommended, none)
-  assert.equal(importOnly.label, "Import without validation")
+  assert.equal(importOnly.label, "Import only")
   assert.equal(importOnly.disabled, false)
   assert.equal(importOnly.validationCheck, "Nothing is validated.")
 
@@ -370,20 +370,33 @@ test("the gtfs-tools dashboard (no validator): no prompt, every file imported", 
 
 // ---------------------------------------------------------------- the landing page's mode
 
-test("the mode: labels, default, kept for the session", () => {
+test("the mode: labels and default; not persisted (Import and validate on every visit)", () => {
   assert.deepEqual(
     m.IMPORT_MODES.map((mode) => m.IMPORT_MODE_LABELS[mode]),
     ["Import and validate", "Import only", "Validate only"],
   )
   assert.equal(m.DEFAULT_IMPORT_MODE, "both")
-  const store = new Map()
-  const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) }
-  assert.equal(m.readImportMode(storage), "both")
-  m.writeImportMode("validate", storage)
-  assert.equal(m.readImportMode(storage), "validate")
-  store.set("gtfs_import_mode", "nonsense")
-  assert.equal(m.readImportMode(storage), "both")
-  assert.equal(m.readImportMode(null), "both")
+  // The choice is the landing page's state only: nothing reads or writes it in storage.
+  assert.equal(m.readImportMode, undefined)
+  assert.equal(m.writeImportMode, undefined)
+})
+
+test("the start button's labels match the mode toggle", () => {
+  assert.deepEqual(
+    ["import-and-validate", "import-only", "validate-only"].map(
+      (action) => m.PROMPT_ACTION_LABELS[action],
+    ),
+    m.IMPORT_MODES.map((mode) => m.IMPORT_MODE_LABELS[mode]),
+  )
+})
+
+test("the prompt after an out-of-memory Import only run: nothing marked validated, Import only", () => {
+  const paris = m.createGTFSWebImportPlan(zipCheckOf(PARIS), 0)
+  const none = only([])
+  const state = m.promptState(paris, paris.recommendedSelection, none, true)
+  assert.equal(state.validationCheck, "Not validated.")
+  assert.equal(state.label, "Import only")
+  assert.equal(state.disabled, false)
 })
 
 test("the mode decides whether the prompt shows and presets its columns", () => {
@@ -414,10 +427,7 @@ test("the mode decides whether the prompt shows and presets its columns", () => 
   const importOnly = m.modePreset(paris, "import")
   assert.deepEqual(importOnly.imported, paris.recommendedSelection)
   assert.deepEqual(tickedOf(importOnly.validated), [])
-  assert.equal(
-    m.promptState(paris, importOnly.imported, importOnly.validated).label,
-    "Import without validation",
-  )
+  assert.equal(m.promptState(paris, importOnly.imported, importOnly.validated).label, "Import only")
   const validateOnly = m.modePreset(paris, "validate")
   assert.deepEqual(tickedOf(validateOnly.imported), [])
   assert.deepEqual(validateOnly.validated, paris.validation.recommendedSelection)

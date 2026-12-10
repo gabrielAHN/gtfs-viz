@@ -38,10 +38,9 @@ import {
   FILE_VALIDATION_ERROR_TITLE,
   createReportDialogState,
   IMPORT_MODE_LABELS,
+  DEFAULT_IMPORT_MODE,
   modePreset,
-  readImportMode,
   runBrowserImport,
-  writeImportMode,
   type ImportChoice,
   type ImportMode,
   type ImportPreselection,
@@ -114,6 +113,8 @@ type ImportPromptState = {
   reason: string
   // The prompt after an import ran out of memory: the stored validation of the failed attempt.
   stored?: StoredValidation | null
+  // The landing page's mode when the prompt opened (Recommended keeps it).
+  mode: ImportMode
 }
 
 // The Validation column of the prompt after an import ran out of memory: the files the failed
@@ -194,12 +195,12 @@ export default function FileImporter() {
   const [importSelection, setImportSelection] = useState<GTFSImportSelection | null>(null)
   // The prompt's Validation column.
   const [validationSelection, setValidationSelection] = useState<GTFSImportSelection | null>(null)
-  // The landing page's mode, for every dataset picked afterwards; kept for the session.
-  const [importMode, setImportModeState] = useState<ImportMode>(() => readImportMode())
+  // The landing page's mode, for every dataset picked afterwards: component state, so it stays
+  // while the page is open and is "Import and validate" again on a reload or a new visit.
+  const [importMode, setImportModeState] = useState<ImportMode>(DEFAULT_IMPORT_MODE)
   const importModeRef = useRef(importMode)
   const setImportMode = (mode: ImportMode) => {
     importModeRef.current = mode
-    writeImportMode(mode)
     setImportModeState(mode)
   }
   const storedValidation = useValidationStatus()
@@ -265,7 +266,7 @@ export default function FileImporter() {
   ) => {
     setImportedFile(null)
     importValidationRef.current = validation
-    setImportPrompt({ file, plan, reason, stored })
+    setImportPrompt({ file, plan, reason, stored, mode: importModeRef.current })
     // The mode presets the columns (still editable); after an out-of-memory import the Validation
     // column shows what was validated.
     const preset = modePreset(plan, stored !== undefined ? "both" : importModeRef.current)
@@ -1118,9 +1119,13 @@ export default function FileImporter() {
     setImportSelection(
       normalizeGTFSImportSelection(importPrompt.plan.recommendedSelection, promptAvailableFiles),
     )
-    if (importPrompt.stored === undefined) {
-      setValidationSelection(importPrompt.plan.validation.recommendedSelection)
+    // Recommended keeps the mode: Import only fills the GTFS Viz column only, Validate only the
+    // Validation column only (modePreset); the re-prompt's Validation column stays as validated.
+    const preset = modePreset(importPrompt.plan, importPrompt.mode)
+    if (importPrompt.mode === "validate" && importPrompt.stored === undefined) {
+      setImportSelection(preset.imported)
     }
+    if (importPrompt.stored === undefined) setValidationSelection(preset.validated)
   }
 
   const handleValidationFileChange = (fileName: GTFSImportFileName, checked: boolean) => {

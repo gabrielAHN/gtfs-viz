@@ -3866,12 +3866,40 @@ try {
       throw error
     }
   }
-  const modeRadio = (page, name) => page.getByRole("radio", { name, exact: true })
-  // The radio inputs are visually hidden (a segmented control): choose by clicking the label.
+  // The landing page's toggle: a radiogroup named "What to do with the feed"; read aria-checked.
+  const modeGroup = (page) => page.getByRole("radiogroup", { name: "What to do with the feed" })
+  const modeRadio = (page, name) => modeGroup(page).getByRole("radio", { name, exact: true })
+  const modeChecked = (page) =>
+    modeGroup(page)
+      .getByRole("radio")
+      .evaluateAll((radios) =>
+        radios.filter((r) => r.getAttribute("aria-checked") === "true").map((r) => r.textContent),
+      )
   const chooseMode = async (page, name) => {
-    await page.getByTestId("import-mode").getByText(name, { exact: true }).click()
-    assert.equal(await modeRadio(page, name).isChecked(), true, `${name} chosen`)
+    await modeRadio(page, name).click()
+    assert.deepEqual(await modeChecked(page), [name], `${name} chosen`)
   }
+  // The toggle, the Upload button and the Example Datasets select: their boxes.
+  const landingBoxes = (page) =>
+    page.evaluate(() => {
+      const box = (el) => {
+        const r = el.getBoundingClientRect()
+        return { left: Math.round(r.left), right: Math.round(r.right), width: Math.round(r.width) }
+      }
+      const group = document.querySelector('[role="radiogroup"]')
+      const upload = [...document.querySelectorAll("button")].find((b) =>
+        b.textContent.includes("Upload GTFS Zip File"),
+      )
+      const select = [...document.querySelectorAll('button[role="combobox"]')][0]
+      return {
+        viewport: window.innerWidth,
+        scroll: document.documentElement.scrollWidth,
+        group: box(group),
+        upload: box(upload),
+        select: select ? box(select) : null,
+        groupAbove: group.getBoundingClientRect().bottom <= upload.getBoundingClientRect().top,
+      }
+    })
   const ENOUGH =
     /^Enough memory to validate \(about \d+(\.\d+)? (MB|GB) of \d+(\.\d+)? (MB|GB)\)\.$/
   const FITS = /^About \d+(\.\d+)? (MB|GB) of \d+(\.\d+)? (MB|GB) estimated; fits\.$/
@@ -3944,7 +3972,7 @@ try {
         // An empty column: no validation, or no import; both empty: nothing to start.
         await setColumn(page, "validate", [])
         d.importOnly = await promptChecks(page)
-        assert.equal(d.importOnly.label, "Import without validation")
+        assert.equal(d.importOnly.label, "Import only")
         assert.equal(d.importOnly.validationCheck, "Nothing is validated.")
         assert.equal(d.importOnly.disabled, false)
         await setColumn(page, "import", [])
@@ -3974,34 +4002,46 @@ try {
   )
 
   await scenario(
-    "33 mode Validate only: kept for the session, no prompt when it fits, report dialog, nothing imported; preset when it does not fit",
+    "33 mode Validate only: default Import and validate, not kept on reload; over the import limit but fits validation: no prompt, report dialog, nothing imported, toggle stays; preset when it does not fit",
     async (s) => {
       const d = (s.entry.data = {})
-      const { context, page } = await openHookedApp({})
+      // bart-ok.zip over the (lowered) import limit: Validate only does not need the import.
+      const { context, page } = await openHookedApp({ importLimit: BART_LIMIT })
       try {
-        // The mode: a radio group, Import and validate by default, kept across a reload.
-        d.radios = await page
-          .getByRole("radiogroup")
-          .or(page.getByRole("group", { name: "What to do with the dataset you pick" }))
-          .count()
-        assert.equal(await modeRadio(page, "Import and validate").isChecked(), true)
+        // The toggle: Import and validate checked by default; the same width as Upload and the
+        // select, above them, nothing wider than the screen.
+        d.radios = await modeGroup(page).getByRole("radio").count()
+        assert.equal(d.radios, 3)
+        assert.deepEqual(await modeChecked(page), ["Import and validate"])
+        d.landing1280 = await landingBoxes(page)
         await s.shot(page, "33-landing-mode")
         await page.setViewportSize({ width: 390, height: 844 })
         await page.waitForTimeout(300)
-        d.landing390 = await page.evaluate(() => {
-          const box = document.querySelector('[data-testid="import-mode"]').getBoundingClientRect()
-          return { left: box.left, right: box.right, fits: box.right <= window.innerWidth }
-        })
-        assert.equal(d.landing390.fits, true)
+        d.landing390 = await landingBoxes(page)
         await s.shot(page, "33-landing-mode-390")
         await page.setViewportSize({ width: 1280, height: 900 })
+        for (const at of [d.landing1280, d.landing390]) {
+          assert.ok(at.scroll <= at.viewport, "no horizontal scroll")
+          assert.ok(at.groupAbove, "the toggle comes before the dataset choices")
+          assert.ok(Math.abs(at.group.width - at.upload.width) <= 2, "toggle width = Upload")
+          assert.ok(Math.abs(at.group.width - at.select.width) <= 2, "toggle width = select")
+          assert.ok(at.group.right <= at.viewport)
+        }
+        // The arrow keys move the choice.
+        await modeRadio(page, "Import and validate").focus()
+        await page.keyboard.press("ArrowRight")
+        assert.deepEqual(await modeChecked(page), ["Import only"])
+        await page.keyboard.press("ArrowLeft")
+        assert.deepEqual(await modeChecked(page), ["Import and validate"])
+        // Not persisted: a reload is a new visit, back to Import and validate.
         await chooseMode(page, "Validate only")
         await page.reload()
         await page
           .getByRole("button", { name: "Upload GTFS Zip File" })
           .waitFor({ timeout: 180_000 })
         await page.waitForTimeout(1500)
-        assert.equal(await modeRadio(page, "Validate only").isChecked(), true, "kept on reload")
+        assert.deepEqual(await modeChecked(page), ["Import and validate"], "reset on reload")
+        await chooseMode(page, "Validate only")
 
         await upload(page, BART)
         await page.getByTestId("import-mode-progress").waitFor({ timeout: 120_000 })
@@ -4041,6 +4081,9 @@ try {
         assert.ok(d.stopsRows === 0 || d.stopsRows === "no table", `stops: ${d.stopsRows}`)
         await page.keyboard.press("Escape")
         await page.getByRole("button", { name: "Upload GTFS Zip File" }).waitFor()
+        // The landing page stays, the toggle still on Validate only.
+        d.afterReport = await modeChecked(page)
+        assert.deepEqual(d.afterReport, ["Validate only"])
       } finally {
         await context.close()
       }
@@ -4093,8 +4136,16 @@ try {
         }
         assert.deepEqual(d.preset.validate, [])
         assert.ok(!d.preset.import.includes("stop_times.txt"))
-        assert.equal(d.preset.label, "Import without validation")
+        assert.equal(d.preset.label, "Import only")
         assert.equal(d.preset.validationCheck, "Nothing is validated.")
+        // Recommended keeps the mode: it fills the GTFS Viz column only.
+        await page.getByRole("button", { name: "Recommended", exact: true }).click()
+        d.recommended = {
+          import: await columnTicked(page, "import"),
+          validate: await columnTicked(page, "validate"),
+        }
+        assert.deepEqual(d.recommended.validate, [])
+        assert.deepEqual(d.recommended.import, d.preset.import)
         await s.shot(page, "34-prompt-dark")
         await page.setViewportSize({ width: 390, height: 844 })
         await page.waitForTimeout(300)
@@ -4296,6 +4347,36 @@ try {
         await page.getByRole("list", { name: "Notices by severity" }).waitFor({ timeout: 120_000 })
         assert.equal(await page.getByTestId("validation-left-out").count(), 0)
         await s.shot(page, "36-validation")
+      } finally {
+        await context.close()
+      }
+    },
+  )
+  await scenario(
+    "48 the default mode needs no extra click: a picked dataset imports and validates, no prompt",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const { context, page } = await openHookedApp({})
+      try {
+        assert.deepEqual(await modeChecked(page), ["Import and validate"])
+        let prompts = 0
+        const watch = setInterval(async () => {
+          prompts += await promptHeading(page)
+            .count()
+            .catch(() => 0)
+        }, 250)
+        try {
+          await upload(page, BART)
+          await waitForAppOrFailure(page)
+        } finally {
+          clearInterval(watch)
+        }
+        d.prompts = prompts
+        assert.equal(prompts, 0, "no prompt")
+        const full = await storedFull(page)
+        d.stored = { status: full.outcome.status, skipped: full.skipped ?? false }
+        assert.equal(full.outcome.status, "complete")
+        assert.equal(full.skipped ?? false, false)
       } finally {
         await context.close()
       }
