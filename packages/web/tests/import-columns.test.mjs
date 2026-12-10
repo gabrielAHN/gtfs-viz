@@ -8,6 +8,7 @@ import { readFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 import test from "node:test"
 import { build } from "esbuild"
+import { NEVER_EMITTED } from "../../../scripts/notice-files.mjs"
 
 const src = fileURLToPath(new URL("../src", import.meta.url))
 
@@ -19,6 +20,8 @@ const result = await build({
       export * from "./memory"
       export * from "./noticeFiles"
       export { keepingValidatedNotImported } from "./recheck"
+      export { replaceAllNotices } from "./recheckMerge"
+      export { NOTICE_SUBJECTS } from "./entities"
       export { isStoredValidation, statusBadge, OUTDATED_LABEL } from "./status"
       export { createGTFSWebImportPlan, normalizeGTFSImportSelection } from "@/lib/gtfs-ingestion/client"
     `,
@@ -665,7 +668,7 @@ for (const [code, files] of Object.entries(m.RULE_NOTICE_FILES ?? {})) {
       assert.ok(!seen.includes(stored), "the merge never sees the kept notice")
       assert.equal(
         seen.includes(other),
-        !m.RULE_NOTICE_FILES[other.code].includes(file),
+        !m.noticeFiles(other).includes(file),
         "a notice that does not need the file is rechecked",
       )
       const ofCode = next.outcome.notices.filter((row) => row.code === code)
@@ -772,4 +775,88 @@ test("no stops.txt, Import and validate: validated whole, stored, not imported (
   assert.equal(seen.validations, 1)
   assert.equal(stored.length, 1)
   assert.equal(stored[0].validationOnly, undefined)
+})
+
+// ---- review round 2, N1: a rule code that is also a per-file load notice keeps its own file
+
+// A stored notice about `file` (its filename, as load-time notices carry it).
+const fileNotice = (code, file, fields = {}) => ({
+  code,
+  severity: "ERROR",
+  filename: file,
+  csvRowNumber: fields.csvRowNumber ?? 2,
+  notice: JSON.stringify({ filename: file, csvRowNumber: 2, ...fields }),
+})
+// Validate again, or an edit that changes parsing: the whole feed, validated without `file`, says
+// nothing about it.
+const recheckWholeFeedWithout = (stored, file) =>
+  m.keepingValidatedNotImported(storedWith([stored], [file]), (value) =>
+    m.replaceAllNotices(value, []),
+  )
+
+test("a notice's own file counts with its rule's files", () => {
+  assert.deepEqual(
+    m.noticeFiles(fileNotice("missing_required_field", "shapes.txt")).sort(),
+    [...m.RULE_NOTICE_FILES.missing_required_field, "shapes.txt"].sort(),
+  )
+  assert.ok(
+    m.noticeFiles(fileNotice("missing_recommended_field", "trips.txt")).includes("trips.txt"),
+  )
+  // Not counted twice.
+  const stops = m.noticeFiles(fileNotice("stops_too_close", "stops.txt"))
+  assert.equal(stops.filter((name) => name === "stops.txt").length, 1)
+})
+
+// The reviewer's repro (review/r2/probe/m1b.mjs): load-time notices of codes a rule also emits.
+for (const [code, file, fields] of [
+  ["missing_required_field", "shapes.txt", { csvRowNumber: 5, fieldName: "shape_pt_lon" }],
+  ["missing_required_field", "calendar.txt", { csvRowNumber: 2, fieldName: "monday" }],
+  ["missing_required_field", "pathways.txt", { csvRowNumber: 3, fieldName: "is_bidirectional" }],
+  ["missing_recommended_field", "trips.txt", { csvRowNumber: 4, fieldName: "shape_id" }],
+  ["invalid_float", "shapes.txt", { csvRowNumber: 6, fieldName: "shape_pt_lat" }],
+]) {
+  test(`Validate again without ${file} keeps ${code} in ${file} and marks it`, () => {
+    const stored = fileNotice(code, file, fields)
+    const next = recheckWholeFeedWithout(stored, file)
+    assert.deepEqual(next.outcome.notices, [stored])
+    assert.deepEqual(next.notRechecked, { files: [file] })
+  })
+}
+
+// Every rule code, carrying each file its rule does not read as its own filename.
+for (const [code, ruleFiles] of Object.entries(m.RULE_NOTICE_FILES ?? {})) {
+  test(`${code} about a file its rule does not read is kept when that file is not imported`, () => {
+    const others = FILES.filter((file) => !ruleFiles.includes(file))
+    for (const file of others) {
+      const stored = fileNotice(code, file)
+      const next = recheckWholeFeedWithout(stored, file)
+      assert.deepEqual(next.outcome.notices, [stored], `${code} in ${file}`)
+      assert.deepEqual(next.notRechecked, { files: [file] }, `${code} in ${file}`)
+    }
+  })
+}
+
+// ---- review round 2, N2: noticeFiles.ts accounts for every notice code the app knows
+
+test("noticeFiles.ts accounts for every notice code (NOTICE_SUBJECTS), and only for those", () => {
+  const codes = Object.keys(m.NOTICE_SUBJECTS)
+  const listed = new Set([
+    ...Object.keys(m.RULE_NOTICE_FILES),
+    ...m.PER_NOTICE_FILE_CODES,
+    ...(m.LOAD_NOTICE_CODES ?? []),
+  ])
+  // Every code is emitted by a rule (its files listed), a generated rule or a load check (about the
+  // files its notices name), or is one the extension never emits.
+  assert.deepEqual(
+    codes.filter((code) => !listed.has(code) && !NEVER_EMITTED.has(code)),
+    [],
+  )
+  assert.deepEqual(
+    [...listed].filter((code) => !(code in m.NOTICE_SUBJECTS)),
+    [],
+  )
+  for (const [code, files] of Object.entries(m.RULE_NOTICE_FILES)) {
+    assert.ok(files.length > 0, code)
+    for (const file of files) assert.ok(FILES.includes(file), `${code}: ${file}`)
+  }
 })
