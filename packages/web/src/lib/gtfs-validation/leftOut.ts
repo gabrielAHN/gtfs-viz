@@ -1,9 +1,10 @@
-// A limited browser import validates only the files the user chose to import. A file left out is
-// treated as not in the feed, so the notices whose ONLY cause is that the file is absent are not
-// reported: the validator would say them about files that are never imported. The list was found by
-// running the gtfs extension on feeds missing each file and each combination of files (the importer
-// only offers selections that keep each file's dependencies), and is pinned by
-// tests/validation-selection.test.mjs. Notices about the files that are validated stay.
+// A browser import validates only the files of the prompt's Validation column. A file left out of
+// the validation is treated as not in the feed, so the notices whose ONLY cause is that the file is
+// absent are not reported: the validator would say them about a file it never read. The list was
+// found by running the gtfs extension on feeds missing each file and each combination of files, and
+// is pinned by tests/validation-selection.test.mjs. Notices about the files that are validated stay.
+// The Validation column has no dependency rules, so its file sets are any subset: a notice whose
+// parent file was not validated is dropped by the same foreign-key rule.
 import type { NoticeRow } from "./report"
 
 // The files the validator checks, in the importer's order.
@@ -29,9 +30,48 @@ const orderOf = (name: string) => {
 export const sortLeftOut = (files: readonly string[]): string[] =>
   [...new Set(files)].sort((a, b) => orderOf(a) - orderOf(b) || (a < b ? -1 : a > b ? 1 : 0))
 
-export const leftOutNote = (leftOut: readonly string[] | undefined): string | null =>
-  leftOut && leftOut.length > 0
-    ? `Not validated (left out of the import): ${sortLeftOut(leftOut).join(", ")}`
+// The files a stored validation did not validate. Reports made before the prompt had two columns
+// have only `leftOut`, which then meant both "not imported" and "not validated".
+export const notValidatedFiles = (stored: {
+  leftOut?: readonly string[]
+  notValidated?: readonly string[]
+}): string[] => sortLeftOut(stored.notValidated ?? stored.leftOut ?? [])
+
+// The files a recheck validates without: those not validated at import (their notices were never
+// found) and those not imported (not in the dataset). Notices about files validated at import but
+// not imported are kept as stored and never rechecked (recheck.ts).
+export const recheckLeftOut = (stored: {
+  leftOut?: readonly string[]
+  notValidated?: readonly string[]
+}): string[] => sortLeftOut([...(stored.leftOut ?? []), ...notValidatedFiles(stored)])
+
+// Files validated at import but not imported: their stored notices stay as they are.
+export const validatedNotImported = (stored: {
+  leftOut?: readonly string[]
+  notValidated?: readonly string[]
+}): string[] => {
+  const notValidated = new Set(notValidatedFiles(stored))
+  return sortLeftOut((stored.leftOut ?? []).filter((name) => !notValidated.has(name)))
+}
+
+// The file sets a stored validation records. `leftOut` (not imported) and `notValidated` (not
+// validated) are kept apart; `notValidated` is written whenever either is not empty, so a report
+// whose files were all validated is told apart from a report made before the two columns, where
+// `leftOut` meant both (notValidatedFiles).
+export const fileSetFields = (
+  leftOut: readonly string[],
+  notValidated: readonly string[],
+): { leftOut?: string[]; notValidated?: string[] } => ({
+  ...(leftOut.length > 0 ? { leftOut: sortLeftOut(leftOut) } : {}),
+  ...(leftOut.length > 0 || notValidated.length > 0
+    ? { notValidated: sortLeftOut(notValidated) }
+    : {}),
+})
+
+// The report's list of the files that were not validated.
+export const leftOutNote = (notValidated: readonly string[] | undefined): string | null =>
+  notValidated && notValidated.length > 0
+    ? `Not validated (left out of the validation): ${sortLeftOut(notValidated).join(", ")}`
     : null
 
 // The Export page's note: the zip does not hold the files that were left out of the import.

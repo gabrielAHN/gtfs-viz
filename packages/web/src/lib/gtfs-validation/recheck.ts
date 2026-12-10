@@ -27,11 +27,11 @@ import {
   type EntityKind,
   type EntityRef,
 } from "./entities"
-import { dropLeftOutNotices } from "./leftOut"
+import { dropLeftOutNotices, fileSetFields, recheckLeftOut, validatedNotImported } from "./leftOut"
 import { applyRecheck, replaceAllNotices } from "./recheckMerge"
 import type { RecheckRunner } from "./recheckRunner"
 import { recheckFinished, recheckStarted } from "./recheckState"
-import type { NoticeRow } from "./report"
+import { countNotices, summarize, type NoticeRow } from "./report"
 import { getValidationStatus, setValidationStatus, type StoredValidation } from "./status"
 
 // ---------------------------------------------------------------- scope
@@ -71,6 +71,8 @@ export type PendingRecheck = {
   epoch: number | null
   // Validate again (revalidateAll): the whole edited feed, not the affected parts
   full?: boolean
+  // Validation on request (validateImported) of a dataset imported without validation
+  request?: boolean
 }
 
 const KEYS = ["stops", "trips", "routes", "services", "shapes", "pathways"] as const
@@ -756,6 +758,40 @@ export const canRecheck = (value: StoredValidation | null): value is StoredValid
 export const canRevalidate = (value: StoredValidation | null): value is StoredValidation =>
   Boolean(value && !value.skipped && value.outcome.status === "complete")
 
+// Validation on request: a dataset imported without validation (Skip validation, or no file in the
+// prompt's Validation column).
+export const canValidateOnRequest = (value: StoredValidation | null): value is StoredValidation =>
+  Boolean(value && value.skipped && !value.validationOnly)
+
+// ---------------------------------------------------------------- file sets
+//
+// A recheck validates the files that were both validated and imported (recheckLeftOut leaves the
+// others out of its feed and drops the notices that only say they are absent). Notices about files
+// that were validated at import but not imported (validatedNotImported) are kept as stored and
+// never rechecked: the dataset holds no rows of those files to check them against.
+export const keepingValidatedNotImported = (
+  start: StoredValidation,
+  merge: (stored: StoredValidation) => StoredValidation,
+): StoredValidation => {
+  const keep = new Set(validatedNotImported(start))
+  const outcome = start.outcome
+  if (keep.size === 0 || outcome.status !== "complete" || !outcome.notices) return merge(start)
+  const isKept = (row: NoticeRow) => {
+    const filename = noticeFilename(row)
+    return filename !== null && keep.has(filename)
+  }
+  const kept = outcome.notices.filter(isKept)
+  if (kept.length === 0) return merge(start)
+  const next = merge({
+    ...start,
+    outcome: { ...outcome, notices: outcome.notices.filter((row) => !isKept(row)) },
+  })
+  if (next.outcome.status !== "complete") return next
+  const notices = [...(next.outcome.notices ?? []), ...kept]
+  const summary = summarize(notices)
+  return { ...next, outcome: { ...next.outcome, notices, summary, counts: countNotices(summary) } }
+}
+
 // A stored validation and the ones rechecks made from it share an epoch; a new import or a reset
 // starts a new one, and rechecks begun in an older epoch are discarded.
 const epochs = new WeakMap<object, number>()
@@ -824,9 +860,11 @@ const validateWholeFeed = async (
   signal: AbortSignal,
 ): Promise<StoredValidation> => {
   stats.fallback = true
-  const leftOut = start.leftOut ?? []
+  const leftOut = recheckLeftOut(start)
   const all = await buildFeed(conn, null, sources, leftOut)
   for (const file of all) stats.files[file.name] = file.rows
+  // The runner checks the feed against the validation's memory budget before it loads anything
+  // (client.ts checkValidationMemory): a feed over it is refused with the too-large message.
   const whole = await (
     await getRunner()
   )(start.label, all, start.outcome.date, {
@@ -839,7 +877,42 @@ const validateWholeFeed = async (
       whole.status === "complete" ? "The validation returned no notices" : whole.message,
     )
   }
-  return replaceAllNotices(start, dropLeftOutNotices(whole.notices, leftOut))
+  const rows = dropLeftOutNotices(whole.notices, leftOut)
+  return keepingValidatedNotImported(start, (stored) => replaceAllNotices(stored, rows))
+}
+
+// Validation on request of a dataset imported without validation: the imported files, with the
+// same memory check as Validate again. The result replaces the skipped report; the files that were
+// not imported are not validated.
+const validateImportedFeed = async (
+  conn: any,
+  start: StoredValidation,
+  sources: Record<string, ExportSource>,
+  stats: RecheckStats,
+  signal: AbortSignal,
+): Promise<StoredValidation> => {
+  stats.fallback = true
+  const leftOut = start.leftOut ?? []
+  const all = await buildFeed(conn, null, sources, leftOut)
+  for (const file of all) stats.files[file.name] = file.rows
+  const whole = await (
+    await getRunner()
+  )(start.label, all, start.outcome.date, { signal, resolveRowKeys: true, leftOut })
+  if (whole.status === "cancelled") throw new Error(whole.message)
+  const outcome: ValidationOutcome =
+    whole.status === "complete" && whole.notices
+      ? (() => {
+          const notices = dropLeftOutNotices(whole.notices, leftOut)
+          const summary = summarize(notices)
+          return { ...whole, notices, summary, counts: countNotices(summary) }
+        })()
+      : whole
+  return {
+    version: 1,
+    label: start.label,
+    outcome,
+    ...fileSetFields(leftOut, leftOut),
+  }
 }
 
 // The running batch's stop (stopRechecks).
@@ -851,7 +924,11 @@ const runBatch = async (items: Queued[]) => {
     ? items.filter(
         (item) =>
           item.pending.epoch === epochOf(start) &&
-          (item.pending.full ? canRevalidate(start) : canRecheck(start)),
+          (item.pending.request
+            ? canValidateOnRequest(start)
+            : item.pending.full
+              ? canRevalidate(start)
+              : canRecheck(start)),
       )
     : []
   const discarded = items.filter((item) => !live.includes(item))
@@ -873,17 +950,28 @@ const runBatch = async (items: Queued[]) => {
     error: null,
   }
   const full = live.some((item) => item.pending.full)
+  const request = live.some((item) => item.pending.request)
   const controller = new AbortController()
   current = controller
   try {
     const conn = live[live.length - 1].pending.conn
     const scope = mergeScopes(live.map((item) => item.pending))
-    // The files the user left out of the import are not in the feed, whatever tables exist.
-    const leftOut = start.leftOut ?? []
-    const sources = await exportSources(conn, leftOut)
+    // The files left out of the import are not in the dataset, whatever tables exist; those left
+    // out of the validation are not in the rechecked feed either (recheckLeftOut).
+    const sources = await exportSources(conn, start.leftOut ?? [])
+    const leftOut = recheckLeftOut(start)
     const t1 = performance.now()
     let next: StoredValidation
-    if (full) {
+    if (request) {
+      next = await validateImportedFeed(conn, start, sources, stats, controller.signal)
+      stats.ms = {
+        snapshot: t1 - t0,
+        expand: 0,
+        build: 0,
+        validate: performance.now() - t1,
+        total: 0,
+      }
+    } else if (full) {
       // Validate again: the saves batched with it are covered by the whole feed's validation.
       next = await validateWholeFeed(conn, start, sources, stats, controller.signal)
       stats.ms = {
@@ -916,7 +1004,7 @@ const runBatch = async (items: Queued[]) => {
       const affected = affectedRefs(context.affected)
       const storedRows = start.outcome.status === "complete" ? (start.outcome.notices ?? []) : []
       if (parseGateHolds(storedRows, rows, affected)) {
-        next = applyRecheck(start, affected, rows)
+        next = keepingValidatedNotImported(start, (stored) => applyRecheck(stored, affected, rows))
       } else {
         // Whether a file parses changed (or differs between the sub-feed and the feed): the rules
         // that read it turn off or on for the whole feed, so validate all of it.
@@ -941,7 +1029,20 @@ const runBatch = async (items: Queued[]) => {
         failure,
       )
     }
-    if (getValidationStatus() === start) {
+    if (getValidationStatus() === start && request && !stopped) {
+      // Validation on request: the report says why it could not validate (a feed over the memory
+      // budget gets the too-large message); the dataset stays as it was imported.
+      storeSuccessor(start, {
+        ...start,
+        outcome: {
+          label: start.label,
+          date: start.outcome.date,
+          status: "failed",
+          message: error,
+          detail: error,
+        },
+      })
+    } else if (getValidationStatus() === start && !request) {
       markOutdated(
         start,
         stopped
@@ -1038,6 +1139,23 @@ export const revalidateAll = (conn: any): Promise<void> => {
       scope: { seeds: normalizeSeeds({}), before: null },
       epoch: epochOf(stored),
       full: true,
+    },
+    null,
+  )
+}
+
+// Validation on request (the Validation page, for a dataset imported without validation): the
+// imported files, in the recheck queue. Resolves when it is stored.
+export const validateImported = (conn: any): Promise<void> => {
+  const stored = getValidationStatus()
+  if (!conn || !canValidateOnRequest(stored)) return Promise.resolve()
+  return enqueue(
+    {
+      conn,
+      scope: { seeds: normalizeSeeds({}), before: null },
+      epoch: epochOf(stored),
+      full: true,
+      request: true,
     },
     null,
   )

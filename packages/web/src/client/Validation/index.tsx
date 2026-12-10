@@ -6,7 +6,11 @@ import { Link } from "@tanstack/react-router"
 import { Button } from "@/components/ui/button"
 import { useDuckDB } from "@/context/duckdb.client"
 import { parseEntityKey, subjectLabel } from "@/lib/gtfs-validation/entities"
-import { revalidateAll } from "@/lib/gtfs-validation/recheck"
+import {
+  canValidateOnRequest,
+  revalidateAll,
+  validateImported,
+} from "@/lib/gtfs-validation/recheck"
 import { useRecheckState } from "@/lib/gtfs-validation/recheckState"
 import { useValidationStatus } from "@/lib/gtfs-validation/status"
 import ValidationReportView from "@/client/ValidationReport/ValidationReportView"
@@ -107,6 +111,27 @@ function Validation({ code, subject }: ValidationProps) {
                 Show all
               </Link>
             </p>
+          )}
+          {canValidateOnRequest(validation) && (
+            // Imported without validation (Skip validation, or no file in the prompt's Validation
+            // column): validate the imported files on request, with the same memory check.
+            <div
+              role="status"
+              data-testid="validation-on-request"
+              className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-sm"
+            >
+              <p className="min-w-0 flex-1 break-words">
+                This dataset was imported without validation. Validate the imported files now.
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={running > 0 || !duckDB?.conn}
+                onClick={() => void validateImported(duckDB?.conn)}
+              >
+                {running > 0 ? "Validating…" : "Validate"}
+              </Button>
+            </div>
           )}
           <ValidationReportView validation={validation} links subject={subject} code={code} />
         </>

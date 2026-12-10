@@ -4,6 +4,11 @@ import { AsyncDuckDB, AsyncDuckDBConnection, DuckDBDataProtocol } from "@duckdb/
 import { logger } from "@/lib/logger"
 import { getExtensionRepository } from "@/lib/extensions"
 import { importGtfs } from "@gtfs-viz/duckdb-client"
+import {
+  checkValidationMemory,
+  getValidationMemoryBudgetBytes,
+  recommendedValidationFiles,
+} from "@/lib/gtfs-validation/memory"
 import type { SqlExecutor } from "@gtfs-viz/duckdb-client"
 import { fetchGTFSDataAvailability } from "./availability"
 import { isLikelyDuckDBMemoryError } from "./memory"
@@ -84,6 +89,17 @@ export interface GTFSImportFilePlan {
   dependents: GTFSImportFileName[]
 }
 
+// The prompt's Validation column: the validation memory check (gtfs-validation/memory.ts).
+export interface GTFSValidationPlan {
+  // Every available file validated: its estimate, and whether it fits the budget.
+  estimatedBytes: number
+  budgetBytes: number
+  shouldLimit: boolean
+  // Every available file, minus the validation removal order until the rest fits.
+  recommendedSelection: GTFSImportSelection
+  recommendedEstimatedBytes: number
+}
+
 export interface GTFSWebImportPlan {
   files: GTFSImportFilePlan[]
   selection: NormalizedGTFSImportSelection
@@ -94,6 +110,7 @@ export interface GTFSWebImportPlan {
   selectedEstimatedBytes: number
   recommendedEstimatedBytes: number
   duckdbWasmLimitBytes: number
+  validation: GTFSValidationPlan
 }
 
 export const GTFS_IMPORT_FILE_LABELS: Record<GTFSImportFileName, string> = {
@@ -388,7 +405,7 @@ class BrowserGTFSZipSource implements GTFSZipSource {
 
 // Tests only: a page can LOWER the limit (never raise it) with
 // `window.__GTFS_VIZ_TEST_IMPORT_LIMIT_BYTES__ = <bytes>` before the app starts, so a small feed
-// reaches the "Browser import limit" prompt. Without it the limit is DUCKDB_WASM_IMPORT_LIMIT_BYTES.
+// reaches the "Browser memory limit" prompt. Without it the limit is DUCKDB_WASM_IMPORT_LIMIT_BYTES.
 // Compiled out of production builds (import.meta.env.DEV is false there).
 const testImportLimitBytes = (): number | null => {
   if (!import.meta.env.DEV) return null
@@ -500,10 +517,31 @@ export const createGTFSWebImportPlan = (
     }
   })
 
+  // The Validation column: no dependency rules, its own memory check.
+  const validatedFiles = files
+    .filter((file) => file.available)
+    .map((file) => ({ name: file.name, sizeBytes: file.sizeBytes }))
+  const budgetBytes = getValidationMemoryBudgetBytes()
+  const everything = checkValidationMemory(validatedFiles, budgetBytes)
+  const recommendedValidation = new Set(recommendedValidationFiles(validatedFiles, budgetBytes))
+  const validationPlan: GTFSValidationPlan = {
+    estimatedBytes: everything.estimatedBytes,
+    budgetBytes,
+    shouldLimit: !everything.fits,
+    recommendedSelection: Object.fromEntries(
+      files.map((file) => [file.name, recommendedValidation.has(file.name)]),
+    ),
+    recommendedEstimatedBytes: checkValidationMemory(
+      validatedFiles.filter((file) => recommendedValidation.has(file.name)),
+      budgetBytes,
+    ).estimatedBytes,
+  }
+
   return {
     files,
     selection,
     recommendedSelection: normalizedRecommended,
+    validation: validationPlan,
     shouldLimit: selectedSizes.selectedEstimatedBytes > duckdbWasmLimitBytes,
     sourceSizeBytes,
     selectedSizeBytes: selectedSizes.selectedSizeBytes,

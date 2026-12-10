@@ -1426,7 +1426,7 @@ try {
     async (s) => {
       const { context, page } = await openApp()
       await upload(page, env.GTFS_VALIDATION_LARGE_ZIP)
-      const prompt = page.getByRole("heading", { name: "Browser import limit" })
+      const prompt = page.getByRole("heading", { name: "Browser memory limit" })
       const dialog = page.getByRole("dialog", { name: "Validation report" })
       const next = (timeout) =>
         Promise.race([
@@ -1437,7 +1437,7 @@ try {
       const steps = [await next(900_000)]
       await s.shot(page, "11-first")
       if (steps[0] === "selection prompt") {
-        await page.getByRole("button", { name: "Import", exact: true }).click()
+        await page.getByTestId("import-prompt-start").click()
         await page.waitForTimeout(1000)
         steps.push(
           await Promise.race([
@@ -2707,25 +2707,31 @@ try {
     await page.waitForTimeout(1500)
     return { context, page }
   }
-  const promptHeading = (page) => page.getByRole("heading", { name: "Browser import limit" })
-  const tick = (page, name) =>
-    page.locator("label").filter({ hasText: name }).getByRole("checkbox").click()
+  const promptHeading = (page) => page.getByRole("heading", { name: "Browser memory limit" })
+  // The prompt's GTFS Viz column (imported files).
+  const tick = (page, name) => page.getByRole("checkbox", { name: `Import ${name}` }).click()
   const ticked = (page) =>
     page
-      .locator("label")
-      .evaluateAll((labels) =>
-        labels
-          .filter(
-            (label) => label.querySelector('button[role="checkbox"]')?.dataset.state === "checked",
-          )
-          .map((label) => label.querySelector(".font-mono")?.textContent),
+      .locator('button[role="checkbox"][data-column="import"]')
+      .evaluateAll((boxes) =>
+        boxes.filter((box) => box.dataset.state === "checked").map((box) => box.dataset.file),
       )
+  // The Validation column made the same as the GTFS Viz column: these scenarios validate exactly the
+  // files they import.
+  const matchValidation = async (page) => {
+    const imported = await ticked(page)
+    for (const box of await page.locator('button[role="checkbox"][data-column="validate"]').all()) {
+      if (await box.isDisabled()) continue
+      const on = (await box.getAttribute("data-state")) === "checked"
+      if (on !== imported.includes(await box.getAttribute("data-file"))) await box.click()
+    }
+  }
   const storedFull = (page) =>
     page.evaluate(() => {
       const text = sessionStorage.getItem("gtfs_validation_status")
       return text ? JSON.parse(text) : null
     })
-  const LEFT_OUT_NOTE = (files) => `Not validated (left out of the import): ${files.join(", ")}`
+  const LEFT_OUT_NOTE = (files) => `Not validated (left out of the validation): ${files.join(", ")}`
   // The stored report keeps every notice of a small feed; a large one (Paris) keeps the summary only.
   const codesOf = (full) =>
     [...new Set((full.outcome.notices ?? full.outcome.summary).map((notice) => notice.code))].sort()
@@ -2871,8 +2877,9 @@ try {
       }
       for (const name of o.untick ?? []) await tick(page, name)
       d.selected = await ticked(page)
+      await matchValidation(page)
       const importClicked = Date.now()
-      await page.getByRole("button", { name: "Import", exact: true }).click()
+      await page.getByTestId("import-prompt-start").click()
       await page
         .getByText(new RegExp(`^Validating ${o.label.replace(/\./g, "\\.")}: `))
         .waitFor({ timeout: 600_000 })
@@ -3469,7 +3476,7 @@ try {
   )
 
   // ---- 30 ------------------------------------------------------------------------------------
-  // Files left out at the "Browser import limit" prompt (the budget is lowered by the test hook
+  // Files left out at the "Browser memory limit" prompt (the budget is lowered by the test hook
   // window.__GTFS_VIZ_TEST_IMPORT_LIMIT_BYTES__ of lib/gtfs-ingestion/client.ts). The import completes
   // with the left-out files' tables empty, the validation covers only the files imported, and a notice
   // link never points into a view whose table is empty: the others still land with the subject selected.
@@ -3534,7 +3541,8 @@ try {
           `${label}: the selection`,
         )
         await s.shot(page, `30-${label}-prompt`)
-        await page.getByRole("button", { name: "Import", exact: true }).click()
+        await matchValidation(page)
+        await page.getByTestId("import-prompt-start").click()
         await waitForAppOrFailure(page)
 
         // The left-out tables exist and are empty (not missing): the others have rows.
@@ -3763,6 +3771,466 @@ try {
       await context.close()
     },
     { skip: env.GTFS_LINKS_PARIS_ZIP ? false : "GTFS_LINKS_PARIS_ZIP is not set" },
+  )
+
+  // --- agent/import-columns scenarios ---
+  // The "Browser memory limit" prompt's two columns (GTFS Viz: imported; Validation: validated),
+  // each with its memory check, and the landing page's mode. Test-only hooks (dev server only):
+  // __GTFS_VIZ_TEST_IMPORT_LIMIT_BYTES__ lowers the import limit, __GTFS_VIZ_TEST_VALIDATION_BUDGET_BYTES__
+  // the validation budget (bart-ok.zip: about 124 MB estimated with every file, 48 MB without
+  // stop_times.txt), __GTFS_VIZ_TEST_IMPORT_OUT_OF_MEMORY__ makes the next import fail as an
+  // out-of-memory import does. Checkbox states and the column checks are read, not page text.
+  const BART_VALIDATION_BUDGET = 100_000_000
+  const openHookedApp = async ({ importLimit, validationBudget, outOfMemory, viewport } = {}) => {
+    const context = await browser.newContext({
+      viewport: viewport ?? { width: 1280, height: 900 },
+      acceptDownloads: true,
+    })
+    await context.addInitScript(
+      ({ importLimit, validationBudget, outOfMemory }) => {
+        if (importLimit) window.__GTFS_VIZ_TEST_IMPORT_LIMIT_BYTES__ = importLimit
+        if (validationBudget) window.__GTFS_VIZ_TEST_VALIDATION_BUDGET_BYTES__ = validationBudget
+        // Once per page load (a reload in the scenario must not fail its import again).
+        if (outOfMemory && !sessionStorage.getItem("test_oom_armed")) {
+          sessionStorage.setItem("test_oom_armed", "1")
+          window.__GTFS_VIZ_TEST_IMPORT_OUT_OF_MEMORY__ = true
+        }
+      },
+      { importLimit, validationBudget, outOfMemory },
+    )
+    const page = await context.newPage()
+    current = page
+    page.on("pageerror", (error) => result.errors.push(String(error)))
+    page.on("console", (message) => {
+      if (message.type() === "error") result.console.push(message.text().slice(0, 500))
+    })
+    await page.clock.setFixedTime(DAY)
+    const seen = requests.length
+    await page.goto(app)
+    await page.getByRole("button", { name: "Upload GTFS Zip File" }).waitFor({ timeout: 180_000 })
+    for (let waited = 0; !requests.slice(seen).some((url) => url.includes("gtfs.duckdb")); ) {
+      if ((waited += 250) > 180_000) throw new Error("the app never loaded the gtfs extension")
+      await page.waitForTimeout(250)
+    }
+    await page.waitForTimeout(1500)
+    return { context, page }
+  }
+  const columnTicked = (page, column) =>
+    page
+      .locator(`button[role="checkbox"][data-column="${column}"]`)
+      .evaluateAll((boxes) =>
+        boxes.filter((box) => box.dataset.state === "checked").map((box) => box.dataset.file),
+      )
+  const columnDisabled = (page, column) =>
+    page
+      .locator(`button[role="checkbox"][data-column="${column}"]`)
+      .evaluateAll((boxes) => boxes.filter((box) => box.disabled).map((box) => box.dataset.file))
+  const promptChecks = async (page) => ({
+    importCheck: await page.getByTestId("import-check-text").textContent(),
+    importFits: await page.getByTestId("import-check").getAttribute("data-fits"),
+    validationCheck: await page.getByTestId("validation-check-text").textContent(),
+    validationFits: await page.getByTestId("validation-check").getAttribute("data-fits"),
+    label: await page.getByTestId("import-prompt-start").textContent(),
+    disabled: await page.getByTestId("import-prompt-start").isDisabled(),
+    blocked: (await page.getByTestId("import-prompt-blocked").count())
+      ? await page.getByTestId("import-prompt-blocked").textContent()
+      : null,
+  })
+  const setColumn = async (page, column, wanted) => {
+    const verb = column === "import" ? "Import" : "Validate"
+    for (const name of FILE_ORDER) {
+      const box = page.getByRole("checkbox", { name: `${verb} ${name}`, exact: true })
+      if (!(await box.count()) || (await box.isDisabled())) continue
+      const on = (await box.getAttribute("data-state")) === "checked"
+      if (on !== wanted.includes(name)) await box.click()
+    }
+  }
+  const modeRadio = (page, name) => page.getByRole("radio", { name, exact: true })
+  const ENOUGH =
+    /^Enough memory to validate \(about \d+(\.\d+)? (MB|GB) of \d+(\.\d+)? (MB|GB)\)\.$/
+  const FITS = /^About \d+(\.\d+)? (MB|GB) of \d+(\.\d+)? (MB|GB) estimated; fits\.$/
+  const NOT_ENOUGH =
+    "Not enough memory to validate: untick stop_times.txt or use gtfs-tools validate."
+  // BART_FILES (above): bart-ok.zip's files.
+  const noOverflow = (page) =>
+    page.evaluate(() => {
+      const dialog = document.querySelector('[aria-labelledby="import-prompt-heading"]')
+      const wide = [...(dialog?.querySelectorAll("*") ?? [])].filter(
+        (el) => el.getBoundingClientRect().right > window.innerWidth + 0.5,
+      )
+      return {
+        page: document.documentElement.scrollWidth <= window.innerWidth,
+        dialog: dialog ? dialog.scrollWidth <= dialog.clientWidth : null,
+        outside: wide.length,
+      }
+    })
+
+  await scenario(
+    "32 two columns, each with its memory check; Recommended; the start button's label and rules; 390 px",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const { context, page } = await openHookedApp({
+        importLimit: BART_LIMIT,
+        validationBudget: BART_VALIDATION_BUDGET,
+      })
+      try {
+        await upload(page, BART)
+        await promptHeading(page).waitFor({ timeout: 300_000 })
+        await page.waitForTimeout(500)
+        d.recommended = {
+          import: await columnTicked(page, "import"),
+          validate: await columnTicked(page, "validate"),
+          ...(await promptChecks(page)),
+        }
+        const everyButStopTimes = BART_FILES.filter((name) => name !== "stop_times.txt")
+        assert.deepEqual(d.recommended.import.sort(), [...everyButStopTimes].sort())
+        assert.deepEqual(d.recommended.validate.sort(), [...everyButStopTimes].sort())
+        assert.match(d.recommended.importCheck, FITS)
+        assert.match(d.recommended.validationCheck, ENOUGH)
+        assert.match(d.recommended.validationCheck, / of 100 MB\)\.$/)
+        assert.equal(d.recommended.label, "Import and validate")
+        assert.equal(d.recommended.disabled, false)
+        assert.equal(await stored(page), null, "nothing validated before the answer")
+        await s.shot(page, "32-prompt")
+
+        // Validation of every file is over the (lowered) budget: said in text, the button disabled.
+        await page.getByRole("checkbox", { name: "Validate stop_times.txt", exact: true }).click()
+        d.validateAll = await promptChecks(page)
+        assert.equal(d.validateAll.validationCheck, NOT_ENOUGH)
+        assert.equal(d.validateAll.validationFits, "false")
+        assert.equal(d.validateAll.disabled, true)
+        // The import of every file is over the (lowered) import limit.
+        await page.getByRole("checkbox", { name: "Import stop_times.txt", exact: true }).click()
+        d.importAll = await promptChecks(page)
+        assert.match(d.importAll.importCheck, /; too large\.$/)
+        assert.equal(d.importAll.importFits, "false")
+        assert.equal(d.importAll.disabled, true)
+        await s.shot(page, "32-too-large")
+
+        // Recommended sets both columns back.
+        await page.getByRole("button", { name: "Recommended", exact: true }).click()
+        assert.deepEqual(
+          (await columnTicked(page, "validate")).sort(),
+          [...everyButStopTimes].sort(),
+        )
+        assert.deepEqual((await columnTicked(page, "import")).sort(), [...everyButStopTimes].sort())
+
+        // An empty column: no validation, or no import; both empty: nothing to start.
+        await setColumn(page, "validate", [])
+        d.importOnly = await promptChecks(page)
+        assert.equal(d.importOnly.label, "Import without validation")
+        assert.equal(d.importOnly.validationCheck, "Nothing is validated.")
+        assert.equal(d.importOnly.disabled, false)
+        await setColumn(page, "import", [])
+        d.nothing = await promptChecks(page)
+        assert.equal(d.nothing.disabled, true)
+        assert.equal(d.nothing.importCheck, "Nothing is imported.")
+        await setColumn(page, "validate", ["stop_times.txt"])
+        d.validateOnly = await promptChecks(page)
+        assert.equal(d.validateOnly.label, "Validate only")
+        assert.match(d.validateOnly.validationCheck, ENOUGH)
+        assert.equal(d.validateOnly.disabled, false)
+
+        // 390 px: nothing wider than the screen.
+        await page.getByRole("button", { name: "Recommended", exact: true }).click()
+        await page.setViewportSize({ width: 390, height: 844 })
+        await page.waitForTimeout(500)
+        d.overflow390 = await noOverflow(page)
+        assert.deepEqual(d.overflow390, { page: true, dialog: true, outside: 0 })
+        await s.shot(page, "32-prompt-390")
+        await page.getByRole("button", { name: "Cancel", exact: true }).click()
+        await page.getByRole("button", { name: "Upload GTFS Zip File" }).waitFor()
+        assert.equal(await stored(page), null)
+      } finally {
+        await context.close()
+      }
+    },
+  )
+
+  await scenario(
+    "33 mode Validate only: kept for the session, no prompt when it fits, report dialog, nothing imported; preset when it does not fit",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const { context, page } = await openHookedApp({})
+      try {
+        // The mode: a radio group, Import and validate by default, kept across a reload.
+        d.radios = await page
+          .getByRole("radiogroup")
+          .or(page.getByRole("group", { name: "What to do with the dataset you pick" }))
+          .count()
+        assert.equal(await modeRadio(page, "Import and validate").isChecked(), true)
+        await s.shot(page, "33-landing-mode")
+        await modeRadio(page, "Validate only").check()
+        await page.reload()
+        await page
+          .getByRole("button", { name: "Upload GTFS Zip File" })
+          .waitFor({ timeout: 180_000 })
+        await page.waitForTimeout(1500)
+        assert.equal(await modeRadio(page, "Validate only").isChecked(), true, "kept on reload")
+
+        await upload(page, BART)
+        await page.getByTestId("import-mode-progress").waitFor({ timeout: 120_000 })
+        d.progressMode = await page.getByTestId("import-mode-progress").textContent()
+        assert.equal(d.progressMode, "Mode: Validate only")
+        const report = page.getByRole("dialog", { name: "Validation report" })
+        await report.waitFor({ timeout: 600_000 })
+        await page.waitForTimeout(1000)
+        d.prompts = await promptHeading(page).count()
+        assert.equal(d.prompts, 0, "every file fits: no prompt")
+        const full = await storedFull(page)
+        d.stored = {
+          validationOnly: full.validationOnly,
+          leftOut: full.leftOut ?? null,
+          notValidated: full.notValidated ?? null,
+          status: full.outcome.status,
+          counts: full.outcome.counts,
+        }
+        assert.equal(full.validationOnly, true)
+        assert.equal(full.outcome.status, "complete")
+        assert.equal(full.leftOut, undefined)
+        assert.equal(full.notValidated, undefined, "every file was validated")
+        await s.shot(page, "33-report")
+        // Nothing imported: the landing page stays.
+        assert.equal(new URL(page.url()).pathname, "/")
+        d.stopsRows = await page.evaluate(async () => {
+          const { default: DuckDB } = await import("/context/duckdbConfig.tsx")
+          const { conn } = await DuckDB()
+          try {
+            const r = await conn.query("SELECT COUNT(*) AS n FROM StopsView")
+            return Number(r.toArray()[0].n)
+          } catch {
+            return "no table"
+          }
+        })
+        assert.ok(d.stopsRows === 0 || d.stopsRows === "no table", `stops: ${d.stopsRows}`)
+        await page.keyboard.press("Escape")
+        await page.getByRole("button", { name: "Upload GTFS Zip File" }).waitFor()
+      } finally {
+        await context.close()
+      }
+
+      // Validation that does not fit: the prompt, its GTFS Viz column empty, Validation recommended.
+      const second = await openHookedApp({ validationBudget: BART_VALIDATION_BUDGET })
+      try {
+        await modeRadio(second.page, "Validate only").check()
+        await upload(second.page, BART)
+        await promptHeading(second.page).waitFor({ timeout: 300_000 })
+        d.preset = {
+          import: await columnTicked(second.page, "import"),
+          validate: await columnTicked(second.page, "validate"),
+          ...(await promptChecks(second.page)),
+        }
+        assert.deepEqual(d.preset.import, [])
+        assert.ok(!d.preset.validate.includes("stop_times.txt"))
+        assert.ok(d.preset.validate.includes("stops.txt"))
+        assert.equal(d.preset.label, "Validate only")
+        assert.equal(d.preset.disabled, false)
+        await s.shot(second.page, "33-prompt-validate-only")
+        await second.page.getByRole("button", { name: "Cancel", exact: true }).click()
+      } finally {
+        await second.context.close()
+      }
+    },
+  )
+
+  await scenario(
+    "34 mode Import only: the prompt starts with no validation, imports, stored skipped, no validation ran; validate on request",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const { context, page } = await openHookedApp({ importLimit: BART_LIMIT })
+      try {
+        await modeRadio(page, "Import only").check()
+        await upload(page, BART)
+        await promptHeading(page).waitFor({ timeout: 300_000 })
+        d.preset = {
+          import: await columnTicked(page, "import"),
+          validate: await columnTicked(page, "validate"),
+          ...(await promptChecks(page)),
+        }
+        assert.deepEqual(d.preset.validate, [])
+        assert.ok(!d.preset.import.includes("stop_times.txt"))
+        assert.equal(d.preset.label, "Import without validation")
+        assert.equal(d.preset.validationCheck, "Nothing is validated.")
+        await s.shot(page, "34-prompt")
+        let validatingSeen = 0
+        const watch = setInterval(async () => {
+          validatingSeen += await page
+            .getByText(/^Validating /)
+            .count()
+            .catch(() => 0)
+        }, 250)
+        try {
+          await page.getByTestId("import-prompt-start").click()
+          await waitForAppOrFailure(page)
+        } finally {
+          clearInterval(watch)
+        }
+        d.validatingSeen = validatingSeen
+        assert.equal(validatingSeen, 0, "no validation ran")
+        const full = await storedFull(page)
+        d.stored = { skipped: full.skipped, leftOut: full.leftOut, status: full.outcome.status }
+        assert.equal(full.skipped, true)
+        assert.deepEqual(full.leftOut, ["stop_times.txt"])
+        await validationPage(page)
+        await page.getByTestId("validation-on-request").waitFor({ timeout: 60_000 })
+        d.onRequest = await page.getByTestId("validation-on-request").textContent()
+        await s.shot(page, "34-validation-page")
+      } finally {
+        await context.close()
+      }
+    },
+  )
+
+  await scenario(
+    "35 a file GTFS Viz leaves out is validated: its notices are reported, no Open link into its empty view",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const files = linksFeedFiles()
+      const multiplier = {
+        "stops.txt": 4,
+        "pathways.txt": 3,
+        "routes.txt": 3,
+        "trips.txt": 4,
+        "stop_times.txt": 5,
+        "shapes.txt": 4,
+        "calendar.txt": 3,
+        "calendar_dates.txt": 3,
+      }
+      const weight = (name) => Buffer.byteLength(files[name]) * multiplier[name]
+      const zipPath = join(outDir, "links35.zip")
+      await writeFile(zipPath, await linksFeedZip())
+      const full =
+        (await readFile(zipPath)).length +
+        Object.keys(multiplier).reduce((sum, name) => sum + weight(name), 0)
+      const { context, page } = await openHookedApp({ importLimit: full - weight("pathways.txt") })
+      try {
+        await upload(page, zipPath)
+        await promptHeading(page).waitFor({ timeout: 300_000 })
+        const all = Object.keys(multiplier)
+        await setColumn(
+          page,
+          "import",
+          all.filter((name) => name !== "pathways.txt"),
+        )
+        await setColumn(page, "validate", all)
+        d.columns = {
+          import: await columnTicked(page, "import"),
+          validate: await columnTicked(page, "validate"),
+          ...(await promptChecks(page)),
+        }
+        assert.ok(!d.columns.import.includes("pathways.txt"))
+        assert.ok(d.columns.validate.includes("pathways.txt"))
+        assert.equal(d.columns.label, "Import and validate")
+        await s.shot(page, "35-prompt")
+        await page.getByTestId("import-prompt-start").click()
+        await waitForAppOrFailure(page)
+        await page.waitForTimeout(1500)
+        const stored35 = await storedFull(page)
+        d.stored = { leftOut: stored35.leftOut, notValidated: stored35.notValidated }
+        assert.deepEqual(stored35.leftOut, ["pathways.txt"])
+        assert.deepEqual(stored35.notValidated, [])
+        const pathwayNotices = (stored35.outcome.notices ?? []).filter(
+          (notice) => notice.filename === "pathways.txt",
+        )
+        d.pathwayCodes = [...new Set(pathwayNotices.map((notice) => notice.code))]
+        assert.ok(pathwayNotices.length > 0, "the validated pathways.txt has its notices")
+
+        await validationPage(page)
+        await page.getByRole("list", { name: "Notices by severity" }).waitFor({ timeout: 120_000 })
+        assert.equal(await page.getByTestId("validation-left-out").count(), 0, "all validated")
+        await s.shot(page, "35-validation")
+        const links = {}
+        for (const cells of await codeRows(page)) {
+          const code = cells[1]
+          await validationPage(page, `?code=${code}`)
+          await noticeTable(page, code).waitFor({ timeout: 60_000 })
+          await page.waitForTimeout(1500)
+          links[code] = await openLinks(page, code).evaluateAll((as) =>
+            as.map((a) => a.getAttribute("href")),
+          )
+        }
+        d.links = links
+        const intoPathways = Object.values(links)
+          .flat()
+          .filter((href) => href?.startsWith("/stations/pathways"))
+        assert.deepEqual(intoPathways, [], "no link into the pathways view, which has no data")
+        assert.ok(Object.values(links).flat().length > 0, "the other links are there")
+      } finally {
+        await context.close()
+      }
+    },
+  )
+
+  await scenario(
+    "36 after an out-of-memory import the prompt keeps the validated files, read-only, and does not validate again",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const { context, page } = await openHookedApp({ importLimit: BART_LIMIT, outOfMemory: true })
+      try {
+        await upload(page, BART)
+        await promptHeading(page).waitFor({ timeout: 300_000 })
+        await setColumn(page, "validate", BART_FILES)
+        d.first = {
+          import: await columnTicked(page, "import"),
+          validate: await columnTicked(page, "validate"),
+        }
+        assert.ok(d.first.validate.includes("stop_times.txt"), "stop_times.txt validated")
+        assert.ok(!d.first.import.includes("stop_times.txt"))
+        await page.getByTestId("import-prompt-start").click()
+        await waitForStoredReport(page)
+        const first = await storedFull(page)
+        // The import fails (out of memory): the report opens by itself, and the prompt comes back.
+        await promptHeading(page).waitFor({ state: "attached", timeout: 300_000 })
+        await page.waitForTimeout(1000)
+        const report = page.getByRole("dialog", { name: "Validation report" })
+        d.reportOpened = (await report.count()) > 0
+        if (d.reportOpened) await report.getByRole("button", { name: "Close" }).first().click()
+        await promptHeading(page).waitFor({ timeout: 120_000 })
+        await page.waitForTimeout(500)
+        d.again = {
+          import: await columnTicked(page, "import"),
+          validate: await columnTicked(page, "validate"),
+          validateDisabled: await columnDisabled(page, "validate"),
+          ...(await promptChecks(page)),
+        }
+        assert.deepEqual(d.again.validate.sort(), [...BART_FILES].sort(), "the validated files")
+        assert.deepEqual(d.again.validateDisabled.sort(), [...BART_FILES].sort(), "read-only")
+        assert.equal(d.again.validationCheck, "Already validated; not run again.")
+        assert.equal(d.again.label, "Import")
+        await s.shot(page, "36-prompt-again")
+        let validatingSeen = 0
+        const watch = setInterval(async () => {
+          validatingSeen += await page
+            .getByText(/^Validating /)
+            .count()
+            .catch(() => 0)
+        }, 250)
+        try {
+          await page.getByTestId("import-prompt-start").click()
+          await waitForAppOrFailure(page)
+        } finally {
+          clearInterval(watch)
+        }
+        d.validatingSeen = validatingSeen
+        assert.equal(validatingSeen, 0, "not validated again")
+        const after = await storedFull(page)
+        d.stored = {
+          leftOut: after.leftOut,
+          notValidated: after.notValidated ?? null,
+          importError: after.importError ?? null,
+          counts: after.outcome.counts,
+        }
+        assert.deepEqual(after.outcome.counts, first.outcome.counts)
+        assert.deepEqual(after.notValidated ?? [], [])
+        assert.equal(after.importError, undefined)
+        await validationPage(page)
+        await page.getByRole("list", { name: "Notices by severity" }).waitFor({ timeout: 120_000 })
+        assert.equal(await page.getByTestId("validation-left-out").count(), 0)
+        await s.shot(page, "36-validation")
+      } finally {
+        await context.close()
+      }
+    },
   )
 } catch (error) {
   result.failure = String(error?.stack || error)

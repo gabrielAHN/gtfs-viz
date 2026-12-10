@@ -13,11 +13,11 @@ import {
   type Severity,
   type SummaryRow,
 } from "./report"
+import { checkValidationMemory, getValidationMemoryBudgetBytes } from "./memory"
 
-// The largest stop_times.txt (uncompressed) validated in the browser. DuckDB-WASM cannot spill to
-// disk. In a database of its own with a 3500MB limit, feeds with 362 and 380 MB stop_times.txt
-// (CTA, Budapest) validated in Chromium; an 809 MB one (Paris) is for gtfs-tools.
-export const VALIDATION_STOP_TIMES_LIMIT_BYTES = 500 * 1000 * 1000
+// Whether the browser has the memory to validate a feed is the measured check of memory.ts (every
+// validated file's size, not stop_times.txt alone): a feed over it is refused before anything is
+// registered, and again if the bytes read are larger than the zip listed.
 
 // The files PRAGMA gtfs_import reads, which are the files the validator checks.
 export const VALIDATED_FILES = [
@@ -99,6 +99,10 @@ export interface ValidationOptions {
   prepare?: () => Promise<void>
   // Directory the feed's files are registered under; must be new and free of * ? [ characters.
   prefix?: string
+  // The validation memory budget (memory.ts; default: getValidationMemoryBudgetBytes()). The
+  // measurement harness lifts it.
+  memoryBudgetBytes?: number
+  // An extra hard limit on stop_times.txt alone (tests); none by default.
   stopTimesLimitBytes?: number
   // Files of the feed the user left out of the import. `feed.files` does not list them (they are
   // not in the feed); the notices that only say they are absent are left out of the outcome, and its
@@ -149,6 +153,13 @@ export const tooLargeMessage = (
   label: string,
 ) =>
   `${fileName} is ${megabytes(sizeBytes)}, over the ${megabytes(limitBytes)} limit for validating in the browser. Validate this feed with gtfs-tools instead: ${gtfsToolsCommand(label)}`
+
+const memoryText = (bytes: number) =>
+  bytes >= 1e9 ? `${Number((bytes / 1e9).toFixed(1))} GB` : megabytes(bytes)
+
+// The validation memory check said no (memory.ts).
+export const memoryTooLargeMessage = (estimatedBytes: number, budgetBytes: number, label: string) =>
+  `Validating these files needs about ${memoryText(estimatedBytes)} of memory, over the ${memoryText(budgetBytes)} the browser has for validation. Validate this feed with gtfs-tools instead: ${gtfsToolsCommand(label)}`
 
 export const outOfMemoryMessage = (label: string) =>
   `The browser ran out of memory while validating ${label}. Validate this feed with gtfs-tools instead: ${gtfsToolsCommand(label)}`
@@ -487,13 +498,38 @@ export async function validateGTFSFeed(
   const date = options.date ?? localDate()
   const base = { label, date }
   const { signal, onProgress } = options
-  const limitBytes = options.stopTimesLimitBytes ?? VALIDATION_STOP_TIMES_LIMIT_BYTES
+  const limitBytes = options.stopTimesLimitBytes ?? Number.POSITIVE_INFINITY
+  const budgetBytes = options.memoryBudgetBytes ?? getValidationMemoryBudgetBytes()
+  // The memory check on the validated files' sizes: the zip's listed sizes, then the bytes read.
+  const sizes = new Map(
+    feed.files
+      .filter((file) => (VALIDATED_FILES as readonly string[]).includes(file.name))
+      .map((file) => [file.name, file.sizeBytes]),
+  )
+  const overMemory = (): ValidationOutcome | null => {
+    const check = checkValidationMemory(
+      [...sizes].map(([name, sizeBytes]) => ({ name, sizeBytes })),
+      budgetBytes,
+    )
+    if (check.fits) return null
+    const largest = [...sizes].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "stop_times.txt"
+    return {
+      ...base,
+      status: "too-large",
+      message: memoryTooLargeMessage(check.estimatedBytes, budgetBytes, label),
+      fileName: sizes.has("stop_times.txt") ? "stop_times.txt" : largest,
+      sizeBytes: check.estimatedBytes,
+      limitBytes: budgetBytes,
+    }
+  }
 
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
     return { ...base, status: "failed", message: `Not a YYYY-MM-DD date: ${date}`, detail: date }
   }
 
-  // The size guard runs before anything is registered or loaded.
+  // The size guards run before anything is registered or loaded.
+  const tooMuch = overMemory()
+  if (tooMuch) return tooMuch
   const stopTimes = feed.files.find((file) => file.name === "stop_times.txt")
   if (stopTimes && stopTimes.sizeBytes > limitBytes) {
     return {
@@ -573,6 +609,9 @@ export async function validateGTFSFeed(
           limitBytes,
         }
       }
+      sizes.set(name, Math.max(sizes.get(name) ?? 0, sizeBytes))
+      const readTooMuch = overMemory()
+      if (readTooMuch) return readTooMuch
       const path = `${prefix}/${name}`
       registered.push(path)
       if (data instanceof Blob) await db.registerFileBlob!(path, data)

@@ -13,6 +13,8 @@
 //   GTFS_VALIDATION_STOP_TIMES_LIMIT_BYTES  the size guard's limit (default: the app's), to measure bigger feeds
 //   GTFS_VALIDATION_OUT       a new directory for result.json, report.json, notices.csv, samples.csv
 //   GTFS_CHROMIUM             Chromium executable (default: Playwright's)
+//   GTFS_VALIDATION_MEMORY_BUDGET_BYTES  the validation memory check's budget (default: the app's), to
+//                             measure sets over it
 //   GTFS_VALIDATION_MEMORY_TRACE  "1": after every query of the validation connection, read
 //                             DuckDB's buffer memory (sum of duckdb_memory()) and record its peak
 //                             and the statement at the peak (result.json `memoryTrace`), to measure
@@ -74,6 +76,9 @@ test(
       ? Number(env.GTFS_VALIDATION_STOP_TIMES_LIMIT_BYTES)
       : null
     const trace = env.GTFS_VALIDATION_MEMORY_TRACE === "1"
+    const budget = env.GTFS_VALIDATION_MEMORY_BUDGET_BYTES
+      ? Number(env.GTFS_VALIDATION_MEMORY_BUDGET_BYTES)
+      : null
     const outDir = env.GTFS_VALIDATION_OUT ? resolve(env.GTFS_VALIDATION_OUT) : null
     if (outDir) await mkdir(outDir, { recursive: false })
 
@@ -186,7 +191,7 @@ test(
       })
       await page.goto(origin)
       const evaluated = page.evaluate(
-        async ({ variant, repository, files, date, limit, trace }) => {
+        async ({ variant, repository, files, date, limit, trace, budget }) => {
           const duckdb = await import("/duckdb/duckdb-browser.mjs")
           const validation = await import("/client.mjs")
           const worker = new Worker(`/duckdb/duckdb-browser-${variant}.worker.js`)
@@ -252,7 +257,14 @@ test(
             const registeredNames = []
             const dropped = []
             // GTFS_VALIDATION_MEMORY_TRACE: DuckDB's buffer memory after each of the run's queries.
-            const memoryTrace = { queries: 0, peakBytes: 0, peakAt: null, peakTags: null }
+            const memoryTrace = {
+              queries: 0,
+              peakBytes: 0,
+              peakAt: null,
+              peakTags: null,
+              failedAt: null,
+              usedAfterFailure: null,
+            }
             const traceQuery = async (sql) => {
               const used = await memory()
               memoryTrace.queries++
@@ -272,7 +284,15 @@ test(
                 if (trace) {
                   const query = c.query.bind(c)
                   c.query = async (sql) => {
-                    const result = await query(sql)
+                    let result
+                    try {
+                      result = await query(sql)
+                    } catch (error) {
+                      // The statement that failed (out of memory) and the memory right after it failed.
+                      memoryTrace.failedAt ??= String(sql).replace(/\s+/g, " ").slice(0, 300)
+                      memoryTrace.usedAfterFailure ??= await memory().catch(() => null)
+                      throw error
+                    }
                     await traceQuery(sql)
                     return result
                   }
@@ -325,6 +345,7 @@ test(
               resolveRowKeys: true,
               warn: (message, detail) => console.log(`WARN:${message} ${detail ?? ""}`),
               ...(limit ? { stopTimesLimitBytes: limit } : {}),
+              ...(budget ? { memoryBudgetBytes: budget } : {}),
               onProgress: (p) => {
                 console.log(`PROGRESS:${JSON.stringify(p)}`)
                 if (p.stage === "validate" && !during) {
@@ -409,7 +430,7 @@ test(
             worker.terminate()
           }
         },
-        { variant, repository, files, date, limit, trace },
+        { variant, repository, files, date, limit, trace, budget },
       )
       // A tab that runs out of WebAssembly memory ends the evaluation: the run is still recorded
       // (its peak memory and the error), and fails below.
@@ -538,7 +559,10 @@ test(
 
     // Progress: registration, then validation, then notices.
     assert.deepEqual(summary.progressStages, ["prepare", "register", "validate", "notices"])
-    assert.match(out.csv.split("\r\n")[0], /^code,severity,filename,csv_row_number,notice$/)
-    assert.equal(out.csv.split("\r\n").length - 2, out.noticeCount)
+    // A traced run builds no report files (see trace above).
+    if (out.csv !== null) {
+      assert.match(out.csv.split("\r\n")[0], /^code,severity,filename,csv_row_number,notice$/)
+      assert.equal(out.csv.split("\r\n").length - 2, out.noticeCount)
+    }
   },
 )
