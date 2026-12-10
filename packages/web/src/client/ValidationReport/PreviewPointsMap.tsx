@@ -21,7 +21,11 @@ const MAP_WIDTH = 560
 const MAP_HEIGHT = 380
 
 // The view that fits the points: the centre of their box and the zoom at which the box fills the map.
-const fitView = (points: ReadonlyArray<{ lat: number; lon: number }>) => {
+export const fitView = (
+  points: ReadonlyArray<{ lat: number; lon: number }>,
+  width = MAP_WIDTH,
+  height = MAP_HEIGHT,
+) => {
   let minLat = Infinity
   let maxLat = -Infinity
   let minLon = Infinity
@@ -35,10 +39,9 @@ const fitView = (points: ReadonlyArray<{ lat: number; lon: number }>) => {
   const dLon = Math.max(maxLon - minLon, 1e-9)
   const dLat = Math.max(maxLat - minLat, 1e-9)
   const centreLat = (minLat + maxLat) / 2
-  const zoomLon = Math.log2((MAP_WIDTH / 512) * (360 / dLon))
+  const zoomLon = Math.log2((width / 512) * (360 / dLon))
   const zoomLat = Math.log2(
-    ((MAP_HEIGHT / 512) * (180 / dLat)) /
-      (1 / Math.max(Math.cos((centreLat * Math.PI) / 180), 0.05)),
+    ((height / 512) * (180 / dLat)) / (1 / Math.max(Math.cos((centreLat * Math.PI) / 180), 0.05)),
   )
   // One point, or points a metre apart: a street-level view, never a blank basemap.
   const zoom = Math.min(17, Math.max(2, Math.min(zoomLon, zoomLat) - 0.6))

@@ -20,12 +20,16 @@ import {
   type NoticeGeometry,
 } from "@/lib/gtfs-validation/noticeGeometry"
 import type { NoticeRow } from "@/lib/gtfs-validation/report"
-import PreviewPointsMap from "./PreviewPointsMap"
+import PreviewPointsMap, { fitView } from "./PreviewPointsMap"
 
 const subjectOf = (row: NoticeRow, index: number): string => {
   const subject = noticeSubjects(row)[0]
   return subject ? subjectLabel(subject) : `notice ${index + 1}`
 }
+
+// One empty set for every map: TripMap's default is a new Set per render, which recomputes its points
+// (and cancels its fit to the trip) on every render.
+const NO_DELETED_STOPS: ReadonlySet<number> = new Set()
 
 type TripSection = Extract<ResolvedPreview, { kind: "trip-section" }>
 
@@ -40,6 +44,16 @@ function TripSectionMap({ preview, tripId }: { preview: TripSection; tripId: str
     () => ({ fromStopIdx: preview.fromIdx, toStopIdx: preview.toIdx }),
     [preview.fromIdx, preview.toIdx],
   )
+  // The map fits the section's own stops, for the smallest map it is drawn in (h-72 by a phone's width):
+  // the trip map's own fit is for the whole trip and leaves a long section running off the map.
+  const fitTo = useMemo(() => {
+    const ends = [preview.fromIdx, preview.toIdx].sort((a, b) => a - b)
+    const points = preview.stops
+      .slice(ends[0], ends[1] + 1)
+      .map((stop) => ({ lat: Number(stop.stop_lat), lon: Number(stop.stop_lon) }))
+      .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lon))
+    return points.length > 0 ? fitView(points, 330, 288) : undefined
+  }, [preview.stops, preview.fromIdx, preview.toIdx])
   return (
     <div className="space-y-2">
       <div
@@ -55,7 +69,13 @@ function TripSectionMap({ preview, tripId }: { preview: TripSection; tripId: str
           Section with this notice
         </span>
       </div>
-      <TripMap trips={trips} heightClassName="h-72 sm:h-96" highlightedSegmentRange={range} />
+      <TripMap
+        trips={trips}
+        heightClassName="h-72 sm:h-96"
+        highlightedSegmentRange={range}
+        fitTo={fitTo}
+        deletedStopIndices={NO_DELETED_STOPS as Set<number>}
+      />
     </div>
   )
 }
