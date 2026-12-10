@@ -104,7 +104,7 @@ test("the validation estimate: base plus a multiplier per file, nothing for no f
   assert.equal(m.getValidationMemoryBudgetBytes(), m.VALIDATION_MEMORY_BUDGET_BYTES)
 })
 
-test("the recommended Validation column drops stop_times.txt first, then the largest files", () => {
+test("the recommended Validation column drops files in a fixed order until the rest fits", () => {
   assert.equal(m.VALIDATION_REMOVAL_ORDER[0], "stop_times.txt")
   const sizes = MODEL.feeds.paris
   const files = Object.entries(sizes).map(([name, sizeBytes]) => ({ name, sizeBytes }))
@@ -113,6 +113,17 @@ test("the recommended Validation column drops stop_times.txt first, then the lar
     kept,
     FILES.filter((name) => name !== "stop_times.txt" && sizes[name] !== undefined),
   )
+  // The order is fixed, not by size: shapes.txt goes before a larger trips.txt.
+  const order = [
+    { name: "stops.txt", sizeBytes: MB },
+    { name: "trips.txt", sizeBytes: 100 * MB },
+    { name: "shapes.txt", sizeBytes: 10 * MB },
+  ]
+  const all = m.estimateValidationBytes(order)
+  const withoutShapes = m.estimateValidationBytes(order.filter((f) => f.name !== "shapes.txt"))
+  assert.ok(withoutShapes < all)
+  assert.deepEqual(m.recommendedValidationFiles(order, withoutShapes), ["stops.txt", "trips.txt"])
+  assert.deepEqual(m.recommendedValidationFiles(order, withoutShapes - 1), ["stops.txt"])
   // A small feed keeps every file.
   const small = [{ name: "stops.txt", sizeBytes: MB }]
   assert.deepEqual(m.recommendedValidationFiles(small, m.VALIDATION_MEMORY_BUDGET_BYTES), [

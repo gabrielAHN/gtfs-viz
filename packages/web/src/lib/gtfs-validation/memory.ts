@@ -39,8 +39,10 @@ export const VALIDATION_BASE_BYTES = 40 * 1000 * 1000
 // stopped ("Out of Memory Error ... 3.2 GiB/3.2 GiB used").
 export const VALIDATION_MEMORY_BUDGET_BYTES = 3500 * 1000 * 1000
 
-// Recommended Validation column: every file, then files dropped largest-memory first until the
-// set fits (stop_times.txt first: it is the largest by far in every measured feed).
+// Recommended Validation column: every file, then files dropped in this FIXED order until the
+// estimate fits (not a search for the largest set that fits). stop_times.txt first: it is the
+// largest by far in every measured feed, and with shapes.txt it is where every measured
+// out-of-memory run ran out; the rest roughly by size in the measured feeds.
 export const VALIDATION_REMOVAL_ORDER = [
   "stop_times.txt",
   "shapes.txt",
@@ -100,8 +102,8 @@ export const checkValidationMemory = (
   return { estimatedBytes, budgetBytes, fits: estimatedBytes <= budgetBytes }
 }
 
-// The files to validate by default: every file, minus files in VALIDATION_REMOVAL_ORDER until the
-// rest fits.
+// The files to validate by default: every file, minus files in VALIDATION_REMOVAL_ORDER, one at a
+// time in that order, until the rest fits.
 export const recommendedValidationFiles = (
   files: readonly ValidationMemoryFile[],
   budgetBytes: number = getValidationMemoryBudgetBytes(),
