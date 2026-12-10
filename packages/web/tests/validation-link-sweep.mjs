@@ -140,7 +140,7 @@ const bodyText = (page) =>
 const importFeed = async (page, path) => {
   await page.locator('input[type="file"]').setInputFiles(path)
   const dialog = page.getByRole("dialog", { name: "Validation report" })
-  const prompt = page.getByText("Browser import limit")
+  const prompt = page.getByText("Browser memory limit")
   const limit = 25 * 60_000
   const started = Date.now()
   while (Date.now() - started < limit) {
@@ -163,7 +163,7 @@ const importFeed = async (page, path) => {
     }
     if (env.GTFS_SWEEP_RECOMMENDED && (await prompt.isVisible().catch(() => false))) {
       // The prompt starts at the recommended files: continue with them.
-      await page.getByRole("button", { name: "Import", exact: true }).click()
+      await page.getByTestId("import-prompt-start").click()
       await page.waitForTimeout(1500)
     }
     await page.waitForTimeout(500)
