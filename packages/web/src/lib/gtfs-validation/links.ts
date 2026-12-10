@@ -186,7 +186,12 @@ export const noticeLinkTarget = (
     }
     case "shape": {
       const tripId = lookup.shapeTrips.get(ref.id)
-      return tripId === undefined ? null : tripTarget(tripId, lookup)
+      const target = tripId === undefined ? null : tripTarget(tripId, lookup)
+      // The trips view has no shape page and its selection status lists the trip's own notices, not
+      // the shape's: the notice opens a trip that uses the shape, and says so.
+      return target
+        ? { ...target, note: `Shape ${ref.id} has no page: a trip that uses it is opened` }
+        : null
     }
     case "pathway": {
       const pathway = lookup.pathways.get(ref.id)

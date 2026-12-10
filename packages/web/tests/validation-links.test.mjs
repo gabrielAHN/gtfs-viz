@@ -192,10 +192,11 @@ test("a service links to the service view of a route that uses it", () => {
   })
 })
 
-test("a shape links to the trip link of a trip that uses it", () => {
+test("a shape links to the trip link of a trip that uses it, with a note", () => {
   assert.deepEqual(l.noticeLinkTarget(ref("shape", "SH1"), data), {
     to: "/trips/table",
     search: { selectedTripId: "T2" },
+    note: "Shape SH1 has no page: a trip that uses it is opened",
   })
 })
 

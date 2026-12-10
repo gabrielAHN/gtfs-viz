@@ -204,7 +204,9 @@ const selectionProbe = async (page, landed, ids) => {
     found.compareChips = chips
     // A feed without stop_times.txt has no Timetable tab ("stop_times.txt not imported"): the trip's
     // header with its id is then the selection.
-    const noStopTimes = text.includes("stop_times.txt not imported")
+    // A trip with no stop times shows "No stop times available" instead of the timetable.
+    const noStopTimes =
+      text.includes("stop_times.txt not imported") || text.includes("No stop times available")
     selected =
       (has(`trip ${first}`, new RegExp(`${idRe(first)} .*Timetable`)) ||
         (noStopTimes && has(`trip ${first}`, new RegExp(`${idRe(first)}\\b`)))) &&
@@ -349,6 +351,8 @@ const sweepFeed = async (entry, feedOut) => {
         ]
           .map((name) => params.get(name))
           .find(Boolean)
+          // The URL keeps a numeric-looking id as a JSON string ("1965216"): the view shows it bare.
+          ?.replace(/^"(.*)"$/, "$1")
         const ids = params.get("compareTripIds")
           ? [params.get("selectedTripId"), ...params.get("compareTripIds").split(",")]
           : [selectedParam]
@@ -386,7 +390,7 @@ const sweepFeed = async (entry, feedOut) => {
         } else if (!probe.selected) {
           row.verdict = "WRONG"
           row.reason = `the view does not show ${wanted.join(", ")} selected`
-        } else if (status.present && !status.lists) {
+        } else if (status.present && !status.lists && !row.note) {
           row.verdict = "WRONG"
           row.reason = "the selection status does not list this notice"
         } else if (row.note) {
