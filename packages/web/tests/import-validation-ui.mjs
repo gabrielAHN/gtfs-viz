@@ -4122,7 +4122,7 @@ try {
       const link = noticeTable(page, "duplicate_trips")
         .getByRole("link", { name: /^Open / })
         .first()
-      assert.equal(await link.innerText(), "Open trip T1")
+      assert.equal(await link.getAttribute("aria-label"), "Open trip T1")
       const cell = link.locator('xpath=ancestor::td[@data-testid="notice-open-cell"]')
       const note = await cell.getByTestId("link-note").innerText()
       assert.equal(

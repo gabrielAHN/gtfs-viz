@@ -111,12 +111,17 @@ test("the empty tables of left-out files (they exist, with no rows) give no link
 
 test("stop times are imported when StopTimesView has rows; a missing or empty table is not", async () => {
   const withRows = connection({
+    StopsView: () => [],
     TripsView: () => [{ trip_id: "T1" }],
     StopTimesView: () => [{ trip_id: "T1" }],
   })
   assert.equal((await f.fetchValidationLinks(withRows.conn, ids)).stopTimesImported, true)
-  const empty = connection({ TripsView: () => [{ trip_id: "T1" }], StopTimesView: () => [] })
+  const empty = connection({
+    StopsView: () => [],
+    TripsView: () => [{ trip_id: "T1" }],
+    StopTimesView: () => [],
+  })
   assert.equal((await f.fetchValidationLinks(empty.conn, ids)).stopTimesImported, false)
-  const missing = connection({ TripsView: () => [{ trip_id: "T1" }] })
+  const missing = connection({ StopsView: () => [], TripsView: () => [{ trip_id: "T1" }] })
   assert.equal((await f.fetchValidationLinks(missing.conn, ids)).stopTimesImported, false)
 })
