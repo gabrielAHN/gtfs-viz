@@ -163,10 +163,7 @@ const importFeed = async (page, path) => {
     }
     if (env.GTFS_SWEEP_RECOMMENDED && (await prompt.isVisible().catch(() => false))) {
       // The prompt starts at the recommended files: continue with them.
-      await page
-        .getByRole("button", { name: /Import|Continue|Validate/ })
-        .first()
-        .click()
+      await page.getByRole("button", { name: "Import", exact: true }).click()
       await page.waitForTimeout(1500)
     }
     await page.waitForTimeout(500)
