@@ -3,8 +3,8 @@
 // the export does), a stop's location type and parents, which trip uses a service or a shape, and
 // a pathway's two ends. One query per kind for the ids on screen.
 //
-// A table left out of the import (the "Browser import limit" prompt lets the user untick files)
-// has no entities: its query finds nothing, so no link points into a view whose data is not there,
+// A table left out of the import (the "Browser memory limit" prompt's GTFS Viz column lets the user
+// untick files) has no entities: its query finds nothing, so no link points into a view whose data is not there,
 // and the other links stay.
 import { escapeSql, executeQuery } from "../QueryHelper"
 import {
