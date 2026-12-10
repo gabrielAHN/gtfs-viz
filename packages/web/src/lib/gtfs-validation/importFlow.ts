@@ -332,8 +332,11 @@ export async function runBrowserImport({
     onValidating,
     now,
   }
-  if (checked.kind === "invalid") {
-    if (!validate) return checked
+  // No stops.txt. Import only: the import fails, nothing is validated or stored. Validate only:
+  // nothing is imported anyway, so it is a validate-only run like any other (below). Import and
+  // validate: validated whole, stored, not imported.
+  if (checked.kind === "invalid" && (!validate || mode === "import")) return checked
+  if (checked.kind === "invalid" && validate && mode !== "validate") {
     const result = await validateBeforeImport({ ...validateOptions, validate })
     if (result.kind === "cancelled" || result.kind === "unreadable") return result
     return {
@@ -392,6 +395,8 @@ export async function runBrowserImport({
   const importing = ticked(plan, choice.imported).length > 0
   const validating = ticked(plan, choice.validated).length > 0
   if (!importing && !validating) return { kind: "cancelled" }
+  // Without stops.txt the prompt cannot start an import (its start check); never import one.
+  if (checked.kind === "invalid" && importing) return checked
   // Only what the user unticked is left out. A file the import drops for a missing dependency (a
   // zip without routes.txt) is still in the zip: it is validated, as before.
   const leftOut = limited ? unticked(plan, choice.imported) : []
@@ -432,7 +437,7 @@ export async function runBrowserImport({
     validationOnly: !importing,
   })
   if (result.kind === "cancelled") return result
-  if (result.kind !== "import") return { kind: "cancelled" }
+  if (result.kind === "unreadable") return { kind: "cancelled" }
   if (!importing) {
     return { kind: "validated", zipCheck: result.zipCheck, plan, stored: result.stored }
   }

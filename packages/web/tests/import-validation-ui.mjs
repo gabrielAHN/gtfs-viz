@@ -4497,6 +4497,68 @@ try {
       }
     },
   )
+  await scenario(
+    "50 bart-no-stops.zip follows the mode: Validate only opens its report, Import only validates nothing",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const NO_STOPS = feed("bart-no-stops.zip")
+      const first = await openApp()
+      try {
+        const { page } = first
+        await chooseMode(page, "Validate only")
+        await upload(page, NO_STOPS)
+        const report = page.getByRole("dialog", { name: "Validation report" })
+        await report.waitFor({ timeout: 300_000 })
+        await page.waitForTimeout(1000)
+        const full = await storedFull(page)
+        d.validateOnly = {
+          validationOnly: full.validationOnly ?? null,
+          importError: full.importError ?? null,
+          status: full.outcome.status,
+          alerts: await report.getByRole("alert").allTextContents(),
+          errorTitle: await page.getByText("File Validation Error", { exact: true }).count(),
+          path: new URL(page.url()).pathname,
+          rows: (await tableRows(report)).map((cells) => cells[1]),
+        }
+        await s.shot(page, "50-validate-only-report")
+        assert.equal(full.validationOnly, true)
+        assert.equal(full.importError, undefined)
+        assert.equal(full.outcome.status, "complete")
+        assert.ok(d.validateOnly.rows.includes("missing_required_file"), "the report says why")
+        assert.equal(d.validateOnly.errorTitle, 0, "no File Validation Error")
+        assert.ok(
+          !d.validateOnly.alerts.some((text) => /could not be imported/.test(text)),
+          "no import failure in the report",
+        )
+        assert.equal(d.validateOnly.path, "/")
+      } finally {
+        await first.context.close()
+      }
+
+      const second = await openApp()
+      try {
+        const { page } = second
+        await chooseMode(page, "Import only")
+        await upload(page, NO_STOPS)
+        await page.getByText("File Validation Error", { exact: true }).first().waitFor({
+          timeout: 180_000,
+        })
+        await page.waitForTimeout(1500)
+        d.importOnly = {
+          stored: await page.evaluate(() => sessionStorage.getItem("gtfs_validation_status")),
+          reports: await page.getByRole("dialog", { name: "Validation report" }).count(),
+          viewReport: await page.getByRole("button", { name: "View validation report" }).count(),
+          path: new URL(page.url()).pathname,
+        }
+        await s.shot(page, "50-import-only-failed")
+        assert.equal(d.importOnly.stored, null, "no validation stored")
+        assert.equal(d.importOnly.reports, 0)
+        assert.equal(d.importOnly.viewReport, 0)
+      } finally {
+        await second.context.close()
+      }
+    },
+  )
 } catch (error) {
   result.failure = String(error?.stack || error)
 } finally {

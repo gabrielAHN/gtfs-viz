@@ -679,3 +679,56 @@ test("the report says which notices were not rechecked, and the status says out 
     ["stop_without_stop_time"],
   )
 })
+
+// ---- review round 1, L1: a zip without stops.txt follows the mode
+
+const NO_STOPS = { "routes.txt": 1 * MB, "trips.txt": 2 * MB, "stop_times.txt": 5 * MB }
+const noStopsCheck = () => ({
+  ...zipCheckOf(NO_STOPS),
+  valid: false,
+  errors: ["Missing required file: stops.txt"],
+})
+
+test("no stops.txt, Import only: no validation runs or is stored; the import fails", async () => {
+  const runs = []
+  const { result, seen, stored } = await runImport(NO_STOPS, undefined, {
+    zipCheck: noStopsCheck(),
+    mode: "import",
+    onValidating: (run) => runs.push(run),
+  })
+  assert.equal(result.kind, "invalid")
+  assert.equal(result.stored, undefined)
+  assert.match(result.message, /stops\.txt/)
+  assert.equal(seen.validations, 0)
+  assert.deepEqual(runs, [])
+  assert.deepEqual(stored, [])
+  assert.equal(seen.prompted, false)
+})
+
+test("no stops.txt, Validate only: validated whole and stored as validation only", async () => {
+  const runs = []
+  const { result, seen, stored } = await runImport(NO_STOPS, undefined, {
+    zipCheck: noStopsCheck(),
+    mode: "validate",
+    onValidating: (run) => runs.push(run),
+  })
+  assert.equal(result.kind, "validated", "the validate-only dialog, not an import failure")
+  assert.equal(seen.validations, 1)
+  assert.deepEqual(seen.validatedWithout, [])
+  assert.deepEqual(runs, [{ validationOnly: true }], "Cancel only, no Skip validation")
+  assert.equal(stored.length, 1)
+  assert.equal(stored[0].validationOnly, true)
+  assert.equal(stored[0].importError, undefined)
+  assert.equal(stored[0].outcome.status, "complete")
+  assert.equal(result.stored, stored[0])
+})
+
+test("no stops.txt, Import and validate: validated whole, stored, not imported (as before)", async () => {
+  const { result, seen, stored } = await runImport(NO_STOPS, undefined, {
+    zipCheck: noStopsCheck(),
+  })
+  assert.equal(result.kind, "invalid")
+  assert.equal(seen.validations, 1)
+  assert.equal(stored.length, 1)
+  assert.equal(stored[0].validationOnly, undefined)
+})
