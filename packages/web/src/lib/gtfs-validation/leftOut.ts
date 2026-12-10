@@ -48,13 +48,13 @@ export const recheckLeftOut = (stored: {
 }): string[] => sortLeftOut([...(stored.leftOut ?? []), ...notValidatedFiles(stored)])
 
 // The files a notice needs: the files its rule reads (RULE_NOTICE_FILES, from the extension's
-// SQL), else the files the notice names (filename, childFilename, parentFilename; "calendar.txt
-// or calendar_dates.txt" names both), else its row's file.
+// SQL) PLUS the files the notice itself names (filename, childFilename, parentFilename; "calendar.txt
+// or calendar_dates.txt" names both) and its row's file. A code can come both from a rule and from
+// the per-file load checks (missing_required_field, missing_recommended_field): such a notice is
+// about its own file, whatever its rule reads. A union: the safe side for keeping notices.
 export const noticeFiles = (row: NoticeRow): string[] => {
-  const rule = RULE_NOTICE_FILES[row.code]
-  if (rule) return [...rule]
-  const named = new Set<string>()
-  if (row.filename) named.add(row.filename)
+  const files = new Set<string>(RULE_NOTICE_FILES[row.code] ?? [])
+  if (row.filename) files.add(row.filename)
   let fields: unknown = null
   try {
     fields = JSON.parse(row.notice)
@@ -63,15 +63,13 @@ export const noticeFiles = (row: NoticeRow): string[] => {
     for (const key of ["filename", "childFilename", "parentFilename"]) {
       const value = (fields as Record<string, unknown>)[key]
       if (typeof value === "string") {
-        for (const name of value.match(/[a-z_]+\.txt/g) ?? []) named.add(name)
+        for (const name of value.match(/[a-z_]+\.txt/g) ?? []) files.add(name)
       }
     }
   }
-  if (named.size === 0) {
-    const filename = noticeFilename(row)
-    if (filename) named.add(filename)
-  }
-  return [...named]
+  const filename = noticeFilename(row)
+  if (filename) files.add(filename)
+  return [...files]
 }
 
 // The codes of the notices that need a file a recheck could not read (StoredValidation
