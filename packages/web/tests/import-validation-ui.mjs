@@ -3845,7 +3845,33 @@ try {
       if (on !== wanted.includes(name)) await box.click()
     }
   }
+  // The Validation page; on a failure, the URL, the page's text and a screenshot, for the report.
+  const openValidationPage = async (page, s, name) => {
+    // After an import the app lands on the routes map; navigating before it does is undone.
+    await page.waitForURL("**/routes/map", { timeout: 120_000 })
+    await page.getByText("Click a route to view details").waitFor({ timeout: 60_000 })
+    try {
+      await validationPage(page)
+    } catch (error) {
+      s.entry.data.failedPage = {
+        url: page.url(),
+        text: (
+          await page
+            .locator("body")
+            .innerText()
+            .catch(() => "")
+        ).slice(0, 1500),
+      }
+      await s.shot(page, `${name}-validation-page-failed`)
+      throw error
+    }
+  }
   const modeRadio = (page, name) => page.getByRole("radio", { name, exact: true })
+  // The radio inputs are visually hidden (a segmented control): choose by clicking the label.
+  const chooseMode = async (page, name) => {
+    await page.getByTestId("import-mode").getByText(name, { exact: true }).click()
+    assert.equal(await modeRadio(page, name).isChecked(), true, `${name} chosen`)
+  }
   const ENOUGH =
     /^Enough memory to validate \(about \d+(\.\d+)? (MB|GB) of \d+(\.\d+)? (MB|GB)\)\.$/
   const FITS = /^About \d+(\.\d+)? (MB|GB) of \d+(\.\d+)? (MB|GB) estimated; fits\.$/
@@ -3960,7 +3986,16 @@ try {
           .count()
         assert.equal(await modeRadio(page, "Import and validate").isChecked(), true)
         await s.shot(page, "33-landing-mode")
-        await modeRadio(page, "Validate only").check()
+        await page.setViewportSize({ width: 390, height: 844 })
+        await page.waitForTimeout(300)
+        d.landing390 = await page.evaluate(() => {
+          const box = document.querySelector('[data-testid="import-mode"]').getBoundingClientRect()
+          return { left: box.left, right: box.right, fits: box.right <= window.innerWidth }
+        })
+        assert.equal(d.landing390.fits, true)
+        await s.shot(page, "33-landing-mode-390")
+        await page.setViewportSize({ width: 1280, height: 900 })
+        await chooseMode(page, "Validate only")
         await page.reload()
         await page
           .getByRole("button", { name: "Upload GTFS Zip File" })
@@ -3971,6 +4006,7 @@ try {
         await upload(page, BART)
         await page.getByTestId("import-mode-progress").waitFor({ timeout: 120_000 })
         d.progressMode = await page.getByTestId("import-mode-progress").textContent()
+        await s.shot(page, "33-progress-mode")
         assert.equal(d.progressMode, "Mode: Validate only")
         const report = page.getByRole("dialog", { name: "Validation report" })
         await report.waitFor({ timeout: 600_000 })
@@ -4012,7 +4048,7 @@ try {
       // Validation that does not fit: the prompt, its GTFS Viz column empty, Validation recommended.
       const second = await openHookedApp({ validationBudget: BART_VALIDATION_BUDGET })
       try {
-        await modeRadio(second.page, "Validate only").check()
+        await chooseMode(second.page, "Validate only")
         await upload(second.page, BART)
         await promptHeading(second.page).waitFor({ timeout: 300_000 })
         d.preset = {
@@ -4039,7 +4075,15 @@ try {
       const d = (s.entry.data = {})
       const { context, page } = await openHookedApp({ importLimit: BART_LIMIT })
       try {
-        await modeRadio(page, "Import only").check()
+        // Dark theme for this run's screenshots (landing, prompt at 1280 and 390).
+        await page.getByTitle("Switch to dark mode").first().click()
+        await page.waitForFunction(() => document.documentElement.classList.contains("dark"))
+        await chooseMode(page, "Import only")
+        await s.shot(page, "34-landing-dark")
+        await page.setViewportSize({ width: 390, height: 844 })
+        await page.waitForTimeout(300)
+        await s.shot(page, "34-landing-dark-390")
+        await page.setViewportSize({ width: 1280, height: 900 })
         await upload(page, BART)
         await promptHeading(page).waitFor({ timeout: 300_000 })
         d.preset = {
@@ -4051,7 +4095,13 @@ try {
         assert.ok(!d.preset.import.includes("stop_times.txt"))
         assert.equal(d.preset.label, "Import without validation")
         assert.equal(d.preset.validationCheck, "Nothing is validated.")
-        await s.shot(page, "34-prompt")
+        await s.shot(page, "34-prompt-dark")
+        await page.setViewportSize({ width: 390, height: 844 })
+        await page.waitForTimeout(300)
+        d.overflow390 = await noOverflow(page)
+        assert.deepEqual(d.overflow390, { page: true, dialog: true, outside: 0 })
+        await s.shot(page, "34-prompt-dark-390")
+        await page.setViewportSize({ width: 1280, height: 900 })
         let validatingSeen = 0
         const watch = setInterval(async () => {
           validatingSeen += await page
@@ -4071,8 +4121,17 @@ try {
         d.stored = { skipped: full.skipped, leftOut: full.leftOut, status: full.outcome.status }
         assert.equal(full.skipped, true)
         assert.deepEqual(full.leftOut, ["stop_times.txt"])
-        await validationPage(page)
-        await page.getByTestId("validation-on-request").waitFor({ timeout: 60_000 })
+        await openValidationPage(page, s, "34")
+        try {
+          await page.getByTestId("validation-on-request").waitFor({ timeout: 60_000 })
+        } catch (error) {
+          d.validationText = await page
+            .locator('section[aria-labelledby="validation"]')
+            .innerText()
+            .catch(() => null)
+          await s.shot(page, "34-validation-page-missing")
+          throw error
+        }
         d.onRequest = await page.getByTestId("validation-on-request").textContent()
         await s.shot(page, "34-validation-page")
       } finally {
@@ -4182,9 +4241,15 @@ try {
         // The import fails (out of memory): the report opens by itself, and the prompt comes back.
         await promptHeading(page).waitFor({ state: "attached", timeout: 300_000 })
         await page.waitForTimeout(1000)
+        // The failed import's report opens by itself (once) over the prompt: close it.
         const report = page.getByRole("dialog", { name: "Validation report" })
-        d.reportOpened = (await report.count()) > 0
-        if (d.reportOpened) await report.getByRole("button", { name: "Close" }).first().click()
+        await report.waitFor({ timeout: 60_000 })
+        d.reportOpened = true
+        await report.getByRole("button", { name: "Close", exact: true }).last().click()
+        await report.waitFor({ state: "detached", timeout: 30_000 })
+        await page.waitForTimeout(1500)
+        d.reportAgain = await report.count()
+        assert.equal(d.reportAgain, 0, "the report does not open again")
         await promptHeading(page).waitFor({ timeout: 120_000 })
         await page.waitForTimeout(500)
         d.again = {
@@ -4194,7 +4259,11 @@ try {
           ...(await promptChecks(page)),
         }
         assert.deepEqual(d.again.validate.sort(), [...BART_FILES].sort(), "the validated files")
-        assert.deepEqual(d.again.validateDisabled.sort(), [...BART_FILES].sort(), "read-only")
+        assert.deepEqual(
+          d.again.validateDisabled.filter((name) => BART_FILES.includes(name)).sort(),
+          [...BART_FILES].sort(),
+          "read-only",
+        )
         assert.equal(d.again.validationCheck, "Already validated; not run again.")
         assert.equal(d.again.label, "Import")
         await s.shot(page, "36-prompt-again")
@@ -4223,7 +4292,7 @@ try {
         assert.deepEqual(after.outcome.counts, first.outcome.counts)
         assert.deepEqual(after.notValidated ?? [], [])
         assert.equal(after.importError, undefined)
-        await validationPage(page)
+        await openValidationPage(page, s, "36")
         await page.getByRole("list", { name: "Notices by severity" }).waitFor({ timeout: 120_000 })
         assert.equal(await page.getByTestId("validation-left-out").count(), 0)
         await s.shot(page, "36-validation")

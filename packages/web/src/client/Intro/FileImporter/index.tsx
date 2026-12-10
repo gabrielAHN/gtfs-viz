@@ -210,8 +210,10 @@ export default function FileImporter() {
   )
   const setReportOpen = (open: boolean) => reportDialog.setOpen(open)
   const [validationAnnouncement, setValidationAnnouncement] = useState("")
-  // Whether the feed is being validated (the progress view then offers Skip validation).
+  // Whether the feed is being validated (the progress view then offers Skip validation, unless
+  // nothing is imported after it: Validate only).
   const [validating, setValidating] = useState(false)
+  const [validatingOnly, setValidatingOnly] = useState(false)
   // Cancel stops the zip check and the validation; Skip validation stops only the validation.
   const checkControllerRef = useRef<AbortController | null>(null)
   const skipControllerRef = useRef<AbortController | null>(null)
@@ -593,9 +595,10 @@ export default function FileImporter() {
           clearValidationRunning()
           if (!isCancelledRef.current) setValidationStatus(value)
         },
-        onValidating: () => {
+        onValidating: ({ validationOnly }) => {
           markValidationRunning(file.name, localDate())
           setValidating(true)
+          setValidatingOnly(validationOnly)
           setUploadMessage(`Validating ${file.name}: Loading the validator`)
           setValidationAnnouncement(`Validating ${file.name}.`)
         },
@@ -1311,7 +1314,7 @@ export default function FileImporter() {
             </div>
           </div>
           <div className="mt-4 flex w-full max-w-xs gap-2">
-            {validating && (
+            {validating && !validatingOnly && (
               <Button variant="outline" onClick={skipValidation} className="flex-1">
                 Skip validation
               </Button>

@@ -111,7 +111,7 @@ export default function ImportPrompt({
               >
                 gtfs-tools CLI
               </a>
-              : <code className="font-mono break-all">{cliInstallCommand}</code>.
+              : <code className="font-mono break-words">{cliInstallCommand}</code>.
             </p>
             <p
               className="text-xs text-yellow-700 dark:text-yellow-300"

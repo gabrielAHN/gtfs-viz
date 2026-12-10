@@ -254,7 +254,11 @@ const runImport = async (sizes, choice, extra = {}) => {
 }
 
 test("both columns fit: no prompt, every file validated, then imported", async () => {
-  const { result, seen, stored } = await runImport(SMALL)
+  const runs = []
+  const { result, seen, stored } = await runImport(SMALL, undefined, {
+    onValidating: (run) => runs.push(run),
+  })
+  assert.deepEqual(runs, [{ validationOnly: false }], "Skip validation goes on with the import")
   assert.equal(seen.prompted, false)
   assert.deepEqual(seen.validatedWithout, [])
   assert.equal(result.kind, "import")
@@ -282,10 +286,14 @@ test("the validation can cover files the import leaves out, and the reverse; sto
 })
 
 test("validation only: the report is stored, nothing is imported", async () => {
-  const { result, seen, stored } = await runImport(PARIS, (plan) => ({
-    imported: only([]),
-    validated: plan.validation.recommendedSelection,
-  }))
+  const runs = []
+  const { result, seen, stored } = await runImport(
+    PARIS,
+    (plan) => ({ imported: only([]), validated: plan.validation.recommendedSelection }),
+    { onValidating: (run) => runs.push(run) },
+  )
+  // The progress view offers no Skip validation: there is no import to go on with.
+  assert.deepEqual(runs, [{ validationOnly: true }])
   assert.equal(result.kind, "validated")
   assert.equal(seen.validations, 1)
   assert.deepEqual(seen.validatedWithout, ["stop_times.txt"])

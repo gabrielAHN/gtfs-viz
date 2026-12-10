@@ -89,8 +89,9 @@ export type ValidateBeforeImportOptions = {
   skipSignal?: AbortSignal
   // Stores the validation (setValidationStatus).
   store: (value: StoredValidation) => void
-  // Called when the validation starts, after the zip check.
-  onValidating?: () => void
+  // Called when the validation starts, after the zip check; validationOnly: nothing is imported
+  // after it (Validate only), so there is no import to go on with.
+  onValidating?: (run: { validationOnly: boolean }) => void
   now?: () => string
 }
 
@@ -134,7 +135,7 @@ export async function validateBeforeImport({
 
   let outcome: ValidationOutcome
   try {
-    if (!own.signal.aborted) onValidating?.()
+    if (!own.signal.aborted) onValidating?.({ validationOnly })
     outcome = own.signal.aborted
       ? { label: file.name, date: now(), status: "cancelled", message: "Validation cancelled." }
       : await validate({ zipCheck: checked.zipCheck, signal: own.signal, leftOut: notValidated })
