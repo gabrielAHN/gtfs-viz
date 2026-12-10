@@ -25,6 +25,7 @@ const lookup = (parts = {}) => ({
   stops: new Map(Object.entries(parts.stops ?? {})),
   pathways: new Map(Object.entries(parts.pathways ?? {})),
   pathwaysImported: parts.pathwaysImported ?? true,
+  stopTimesImported: parts.stopTimesImported ?? true,
   routes: new Set(parts.routes ?? []),
   trips: new Set(parts.trips ?? []),
   serviceRoutes: new Map(Object.entries(parts.serviceRoutes ?? {})),
@@ -370,4 +371,28 @@ test("linkSubjects keeps both trips of a two-trip code and the primary subject o
     ref("stop", "A"),
   ])
   assert.deepEqual(l.linkSubjects("x", []), [])
+})
+
+test("without stop_times.txt the compare view has nothing to compare: the first trip opens alone, with a note", () => {
+  const noStopTimes = { ...data, stopTimesImported: false }
+  for (const code of ["duplicate_trips", "block_trips_with_overlapping_stop_times"]) {
+    const link = twoTrips(code, "T1", "T2", noStopTimes)
+    assert.deepEqual(link, {
+      target: {
+        to: "/trips/table",
+        search: { selectedTripId: "T1" },
+        note: "Stop times not imported: trips cannot be compared, so only trip T1 is opened",
+      },
+      label: "Open trip T1",
+    })
+  }
+})
+
+test("a duplicated trip id keeps its own note when stop_times.txt is missing too", () => {
+  const noStopTimes = { ...data, stopTimesImported: false }
+  const link = l.noticeLink("duplicate_trips", [ref("trip", "T1")], noStopTimes, {
+    tripId1: "T1",
+    tripId2: "T1",
+  })
+  assert.equal(link.target.note, "Both notices name trip T1: its id is duplicated")
 })
