@@ -88,7 +88,9 @@ const int = (value: unknown): number | undefined => {
 const pair = (value: unknown): [number, number] | undefined => {
   if (!Array.isArray(value) || value.length !== 2) return undefined
   const [lat, lon] = value
-  return num(lat) !== undefined && num(lon) !== undefined ? [lat as number, lon as number] : undefined
+  return num(lat) !== undefined && num(lon) !== undefined
+    ? [lat as number, lon as number]
+    : undefined
 }
 
 // "08:00:00" as "08:00"; a time with seconds keeps them.
@@ -309,6 +311,8 @@ const BUILDERS: Readonly<Record<string, Builder>> = {
   stop_time_with_only_arrival_or_departure_time: (f) =>
     stopTime(f, `only ${text(f.specifiedField) ?? "one time"}`),
   trip_headsign_matches_intermediate_stop: (f) => stopTime(f, "its stop matches the headsign"),
+  stop_time_timepoint_without_times: (f) => stopTime(f, "a timepoint without times"),
+  missing_timepoint_value: (f) => stopTime(f, "no timepoint value"),
   stops_match_shape_out_of_order: (f) => {
     const shapeId = text(f.shapeId)
     const id1 = text(f.stopId1)

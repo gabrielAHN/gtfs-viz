@@ -82,11 +82,16 @@ test("one stop time of a trip", () => {
     "missing_trip_edge",
     "stop_time_with_only_arrival_or_departure_time",
     "trip_headsign_matches_intermediate_stop",
+    "stop_time_timepoint_without_times",
+    "missing_timepoint_value",
   ]) {
     const geo = geometry(code)
     const n = first(code)
     assert.equal(geo.kind, "trip-section", code)
-    assert.deepEqual([geo.from.sequence, geo.to.sequence, geo.tripId], [n.stopSequence, n.stopSequence, n.tripId])
+    assert.deepEqual(
+      [geo.from.sequence, geo.to.sequence, geo.tripId],
+      [n.stopSequence, n.stopSequence, n.tripId],
+    )
   }
 })
 
@@ -101,14 +106,23 @@ test("two stops with the coordinates the notice carries", () => {
     ],
   )
   const near = geometry("stop_too_close_to_non_parent_station")
-  assert.deepEqual(near.points.map((p) => p.id), ["D1", "D2"])
+  assert.deepEqual(
+    near.points.map((p) => p.id),
+    ["D1", "D2"],
+  )
   const child = geometry("child_stop_too_far_from_parent_station", "stops-parent-station")
-  assert.deepEqual(child.points.map((p) => [p.id, p.lat]), [
-    ["FAR4", 41.089941],
-    ["STF", 41.0],
-  ])
+  assert.deepEqual(
+    child.points.map((p) => [p.id, p.lat]),
+    [
+      ["FAR4", 41.089941],
+      ["STF", 41.0],
+    ],
+  )
   assert.equal(geometry("child_stop_far_from_parent_station").points.length, 2)
-  assert.deepEqual(geometry("stations_too_close").points.map((p) => p.id), ["K1", "K3"])
+  assert.deepEqual(
+    geometry("stations_too_close").points.map((p) => p.id),
+    ["K1", "K3"],
+  )
 })
 
 test("a stop against its shape, with the matched point", () => {
@@ -126,10 +140,13 @@ test("a stop against its shape, with the matched point", () => {
   assert.match(many.summary, /matches shape SZ21 in 21 places/)
 
   const order = geometry("stops_match_shape_out_of_order", "shapes-match-geo")
-  assert.deepEqual(order.stops.map((s) => [s.id, s.match]), [
-    ["G1", [40.70100000151763, -73.98]],
-    ["G4", [40.73100000006081, -73.98]],
-  ])
+  assert.deepEqual(
+    order.stops.map((s) => [s.id, s.match]),
+    [
+      ["G1", [40.70100000151763, -73.98]],
+      ["G4", [40.73100000006081, -73.98]],
+    ],
+  )
 })
 
 test("a trip against its shape marks the trip's last stop time", () => {
@@ -165,7 +182,10 @@ test("points near the origin or a pole come from the notice's own coordinates", 
   const stop = geometry("point_near_origin", "generated-lat-lon")
   // the first fixture is a shapes.txt row
   assert.equal(stop.kind, "shape-points")
-  assert.deepEqual(stop.points.map((p) => [p.lat, p.lon]), [[0.1, 0.2]])
+  assert.deepEqual(
+    stop.points.map((p) => [p.lat, p.lon]),
+    [[0.1, 0.2]],
+  )
   const stops = g.noticeGeometry(
     "point_near_origin",
     fixtures.point_near_origin.map((e) => e.notice).find((n) => n.filename === "stops.txt"),
