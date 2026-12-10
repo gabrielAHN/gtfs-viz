@@ -127,13 +127,16 @@ const stopTarget = (id: string, lookup: LinkLookup, code?: string): LinkTarget |
           search: { selectedStationId: station, selectedNodeId: id },
         }
       }
-      // The parts map lists only a station's own children, and a boarding area's parent is a
-      // platform: it cannot be selected there, so its platform is, with a note.
-      if (stop.locationType === BOARDING_AREA && stop.parentStation !== station) {
+      // The parts map lists only a station's own children: a boarding area (its parent is a
+      // platform) or a stop under another stop cannot be selected there, so its parent is, with a note.
+      if (stop.parentStation !== station) {
         return {
           to: "/stations/parts/map",
           search: { selectedStationId: station, selectedNodeId: stop.parentStation },
-          note: "Boarding area not shown on this map: its platform is selected",
+          note:
+            stop.locationType === BOARDING_AREA
+              ? "Boarding area not shown on this map: its platform is selected"
+              : "Stop not shown on this map: its parent stop is selected",
         }
       }
       // /stations/station/$stationId/parts redirects to a parts/map route that does not exist
@@ -144,6 +147,9 @@ const stopTarget = (id: string, lookup: LinkLookup, code?: string): LinkTarget |
       }
     }
   }
+  // The stops map and table list the stops with no parent (StopsTable): a stop whose parent is not
+  // in the feed has no row there, so no view shows it.
+  if (stop.parentStation) return null
   return { to: "/stops/map", search: { selectedStopId: id } }
 }
 
@@ -189,16 +195,24 @@ export const noticeLinkTarget = (
         (pathway.fromStopId && stationOfStop(pathway.fromStopId, lookup)) ||
         (pathway.toStopId && stationOfStop(pathway.toStopId, lookup)) ||
         null
-      // The flow lists no stations, so a pathway with a station for an end has no edge there and
-      // nothing could be selected: the notice opens the station's pathways view and says so.
-      const stationEnd = [pathway.fromStopId, pathway.toStopId].some(
-        (end) => end && lookup.stops.get(end)?.locationType === STATION,
-      )
-      if (station && stationEnd) {
+      // The flow draws no station, no boarding area and no end that is not a stop of the feed, so a
+      // pathway with such an end has no edge there and nothing could be selected: the notice opens
+      // the station's pathways view and says why.
+      const ends = [pathway.fromStopId, pathway.toStopId]
+      const unseen = ends.find((end) => end && !lookup.stops.has(end))
+      const hidden = ends.find((end) => {
+        const type = end ? lookup.stops.get(end)?.locationType : undefined
+        return type === STATION || type === BOARDING_AREA
+      })
+      if (station && (unseen || hidden)) {
         return {
           to: "/stations/pathways/flow/column",
           search: { selectedStationId: station },
-          note: "Pathway not shown: one end is a station, which the pathways view does not draw",
+          note: unseen
+            ? "Pathway not shown: one end is not a stop of the feed"
+            : lookup.stops.get(hidden as string)?.locationType === STATION
+              ? "Pathway not shown: one end is a station, which the pathways view does not draw"
+              : "Pathway not shown: one end is a boarding area, which the pathways view does not draw",
         }
       }
       return station

@@ -1086,6 +1086,7 @@ function AllTrips({ allTrips, tripTimeBounds, hasStopTimes, search, updateSearch
               return (
                 <div
                   key={ct.trip_id}
+                  data-compare-trip={ct.trip_id}
                   className="flex items-center gap-1.5 rounded-md border bg-primary/5 px-2.5 py-1.5 text-xs cursor-pointer hover:bg-primary/10 transition-colors"
                   onClick={() =>
                     setCompareTripIds((prev) => prev.filter((id) => id !== ct.trip_id))

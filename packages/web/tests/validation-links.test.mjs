@@ -84,12 +84,16 @@ test("a stop with a parent station links to the station's parts, with the part s
   })
 })
 
-test("any other stop links to the stops map with the stop selected", () => {
-  for (const id of ["ALONE", "ORPHAN", "CHILD_OF_STOP"]) {
-    assert.deepEqual(l.noticeLinkTarget(ref("stop", id), data), {
-      to: "/stops/map",
-      search: { selectedStopId: id },
-    })
+test("a stop with no parent links to the stops map with the stop selected", () => {
+  assert.deepEqual(l.noticeLinkTarget(ref("stop", "ALONE"), data), {
+    to: "/stops/map",
+    search: { selectedStopId: "ALONE" },
+  })
+})
+
+test("a stop with a parent that is no station has no view: the stops map lists parentless stops only", () => {
+  for (const id of ["ORPHAN", "CHILD_OF_STOP"]) {
+    assert.equal(l.noticeLinkTarget(ref("stop", id), data), null)
   }
 })
 
@@ -234,10 +238,7 @@ test("no link for a pathway with no station at either end", () => {
 
 test("a stop whose parent chain loops does not loop forever", () => {
   const loop = lookup({ stops: { A: stop(0, "B"), B: stop(0, "A") } })
-  assert.deepEqual(l.noticeLinkTarget(ref("stop", "A"), loop), {
-    to: "/stops/map",
-    search: { selectedStopId: "A" },
-  })
+  assert.equal(l.noticeLinkTarget(ref("stop", "A"), loop), null)
   assert.equal(l.stationOfStop("A", loop), null)
 })
 
