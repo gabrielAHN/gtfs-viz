@@ -4,8 +4,8 @@
 // a pathway's two ends. One query per kind for the ids on screen.
 //
 // A table left out of the import (the "Browser memory limit" prompt's GTFS Viz column lets the user
-// untick files) has no entities: its query finds nothing, so no link points into a view whose data is not there,
-// and the other links stay.
+// untick files) has no entities: its query finds nothing, so no link points into a view whose data
+// is not there, and the other links stay.
 import { escapeSql, executeQuery } from "../QueryHelper"
 import {
   emptyLinkLookup,
