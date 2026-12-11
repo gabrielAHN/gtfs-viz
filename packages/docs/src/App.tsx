@@ -137,8 +137,9 @@ function tabFor(route: Route): TabId | undefined {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Shared styles. Hover never changes a background or a text colour that sits on it: borders turn
-// the accent, titles underline and arrows move, so every state keeps the rest state's contrast.
+// Shared styles. Hover never changes a text or background colour, so every state keeps the rest
+// state's contrast. The hover cue is a border turning the accent, an underline (the accent, or the
+// text's own colour on a filled button) or an arrow moving; each cue is at least 3:1.
 
 const underline = "decoration-docs-accent decoration-2 underline-offset-4"
 const card = "rounded-lg border bg-card text-card-foreground"
@@ -147,10 +148,10 @@ const cardTitle = `${underline} group-hover:underline`
 const arrow =
   "h-5 w-5 shrink-0 text-muted-foreground motion-safe:transition-transform motion-safe:group-hover:translate-x-0.5"
 const quietButton =
-  "inline-flex h-8 items-center gap-1.5 rounded-md border border-transparent px-2 text-sm text-muted-foreground hover:border-border hover:text-foreground [&_svg]:size-4 [&_svg]:shrink-0"
+  "inline-flex h-8 items-center gap-1.5 rounded-md border border-transparent px-2 text-sm text-muted-foreground hover:border-docs-accent [&_svg]:size-4 [&_svg]:shrink-0"
 const outlineButton =
   "inline-flex h-9 items-center gap-2 whitespace-nowrap rounded-2xl border border-input bg-background px-3 text-sm font-semibold text-foreground hover:border-docs-accent [&_svg]:size-4 [&_svg]:shrink-0"
-const primaryButton = `inline-flex h-10 items-center gap-2 whitespace-nowrap rounded-2xl bg-primary px-4 text-base font-bold text-primary-foreground hover:underline dark:text-background ${underline} [&_svg]:size-4 [&_svg]:shrink-0`
+const primaryButton = `inline-flex h-10 items-center gap-2 whitespace-nowrap rounded-2xl bg-primary px-4 text-base font-bold text-primary-foreground decoration-current decoration-2 underline-offset-4 hover:underline dark:text-background [&_svg]:size-4 [&_svg]:shrink-0`
 // Sidebar and menu sheet: the current page is a tinted box with bold full-contrast text, its left edge on the
 // item column (no bar). The section in view below it is quieter: foreground text plus the accent segment of the
 // guide line, which sits on the same left edge.
@@ -251,7 +252,7 @@ function Breadcrumbs({ items }: { items: { label: string; to?: string }[] }) {
           <li key={item.label} className="flex items-center gap-1">
             {index > 0 && <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />}
             {item.to ? (
-              <Link to={item.to} className={`hover:text-foreground hover:underline ${underline}`}>
+              <Link to={item.to} className={`hover:underline ${underline}`}>
                 {item.label}
               </Link>
             ) : (
@@ -284,7 +285,7 @@ function TocList({ items, activeId }: { items: TocItem[]; activeId?: string }) {
             <a
               href={`#${item.id}`}
               aria-current={active ? "location" : undefined}
-              className={`-ml-px block break-words border-l-2 py-1 pr-2 leading-snug hover:text-foreground hover:underline ${underline} ${item.depth > 0 ? "pl-6" : "pl-3"} ${active ? "border-docs-accent font-semibold text-foreground" : `border-transparent ${nested && item.depth === 0 ? "font-semibold text-foreground" : "text-muted-foreground"}`}`}
+              className={`-ml-px block break-words border-l-2 py-1 pr-2 leading-snug hover:underline ${underline} ${item.depth > 0 ? "pl-6" : "pl-3"} ${active ? "border-docs-accent font-semibold text-foreground" : `border-transparent ${nested && item.depth === 0 ? "font-semibold text-foreground" : "text-muted-foreground"}`}`}
             >
               {item.title}
             </a>
@@ -1285,7 +1286,7 @@ function TabLinks({
     const className =
       layout === "list"
         ? `block rounded-md px-3 py-1.5 text-base hover:underline ${underline} ${current ? currentPage : "text-foreground"}`
-        : `relative inline-flex shrink-0 items-center whitespace-nowrap px-3 text-base after:absolute after:inset-x-3 after:bottom-0 after:h-0.5 after:rounded-full after:content-[''] hover:text-foreground ${layout === "bar" ? "h-14" : "h-11"} ${current ? "font-bold text-foreground after:bg-docs-accent" : "text-muted-foreground hover:after:bg-border"}`
+        : `relative inline-flex shrink-0 items-center whitespace-nowrap px-3 text-base after:absolute after:inset-x-3 after:bottom-0 after:h-0.5 after:rounded-full after:content-[''] hover:underline ${underline} ${layout === "bar" ? "h-14" : "h-11"} ${current ? "font-bold text-foreground after:bg-docs-accent" : "text-muted-foreground"}`
     return (
       <Link
         key={tab.id}
@@ -1676,7 +1677,7 @@ function SearchDialog({ dialog }: { dialog: RefObject<HTMLDialogElement> }) {
               aria-selected={index === active}
               onClick={() => go(entry)}
               onMouseMove={() => index !== active && setActive(index)}
-              className={`cursor-pointer rounded-md border px-3 py-2 ${index === active ? "border-docs-accent bg-muted" : "border-transparent"}`}
+              className={`cursor-pointer rounded-md border px-3 py-2 ${index === active ? "border-docs-accent" : "border-transparent"}`}
             >
               <span className="flex items-baseline justify-between gap-3">
                 <span
@@ -1715,7 +1716,7 @@ function SearchButton({ onOpen }: { onOpen: () => void }) {
       onClick={onOpen}
       aria-label="Search docs"
       aria-keyshortcuts="/ Control+K Meta+K"
-      className="inline-flex h-9 w-9 shrink-0 items-center justify-center gap-2 rounded-full border border-input bg-background text-muted-foreground hover:border-docs-accent hover:text-foreground xl:w-52 xl:justify-start xl:rounded-md xl:px-3 [&_svg]:size-4"
+      className="inline-flex h-9 w-9 shrink-0 items-center justify-center gap-2 rounded-full border border-input bg-background text-muted-foreground hover:border-docs-accent xl:w-52 xl:justify-start xl:rounded-md xl:px-3 [&_svg]:size-4"
     >
       <Search aria-hidden="true" />
       <span className="hidden text-base xl:inline">Search docs</span>
