@@ -3,16 +3,28 @@ import FileImporter from "./FileImporter"
 
 import { DocsButton, GithubButton } from "@/components/contact"
 
+// The quiet icon buttons in the landing page's corner.
+const CORNER_BUTTON =
+  "h-8 w-8 border-transparent bg-transparent text-muted-foreground hover:text-foreground [&_svg]:size-4"
+
+// The landing page: a compact, centred panel (wordmark, one-line tagline, the importer).
 function Intro() {
   return (
-    <div className="flex min-h-dvh w-full flex-col items-center justify-center overflow-y-auto px-4 py-6 text-center">
-      <h1 className="text-6xl sm:text-[15vh]">GTFS 🚉 Viz</h1>
-      <div className="flex gap-2 mb-[1vh]">
-        <GithubButton />
-        <DocsButton />
-        <ThemeSwitcher />
+    <div className="relative flex min-h-dvh w-full flex-col items-center justify-center overflow-y-auto px-4 pb-8 pt-14 text-center">
+      <div className="absolute right-3 top-3 flex gap-1">
+        <GithubButton className={CORNER_BUTTON} />
+        <DocsButton className={CORNER_BUTTON} />
+        <ThemeSwitcher className={CORNER_BUTTON} />
       </div>
-      <FileImporter />
+      <div className="flex w-full max-w-sm flex-col items-center gap-5">
+        <div className="space-y-1">
+          <h1 className="text-5xl font-bold leading-none tracking-tight">GTFS 🚉 Viz</h1>
+          <p className="text-base text-muted-foreground">
+            View, edit and validate GTFS feeds in your browser.
+          </p>
+        </div>
+        <FileImporter />
+      </div>
     </div>
   )
 }

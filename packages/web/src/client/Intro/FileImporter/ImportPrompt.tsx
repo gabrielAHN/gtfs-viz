@@ -1,6 +1,7 @@
 // The "Browser memory limit" prompt: one row per GTFS file the importer uses, with two checkbox
 // columns, GTFS Viz (what is imported, with the importer's dependency rules) and Validation (what is
-// validated, any subset), and each column's memory check for its ticked files.
+// validated, any subset), and each column's memory check for its ticked files as a chip. What each
+// file needs and what leaving it out disables sit behind the Details toggle, not on every row.
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { CLI_DOCS_URL } from "@/lib/links"
@@ -29,7 +30,6 @@ export type ImportPromptProps = {
   // The prompt after an import ran out of memory: the Validation column shows what was validated,
   // read-only (not run again).
   validatedLocked: boolean
-  cliInstallCommand: string
   onImportedChange: (name: GTFSImportFileName, checked: boolean) => void
   onValidatedChange: (name: GTFSImportFileName, checked: boolean) => void
   onRecommended: () => void
@@ -37,6 +37,8 @@ export type ImportPromptProps = {
   onCancel: () => void
 }
 
+// A column's memory check: "GTFS Viz 856 MB / 4.3 GB · fits". Says "too large" in words, not
+// only in red.
 function ColumnCheck({
   title,
   text,
@@ -50,16 +52,17 @@ function ColumnCheck({
 }) {
   return (
     <div
-      className={`min-w-0 rounded-md border px-2.5 py-1.5 text-xs ${
+      className={`inline-flex min-w-0 items-baseline gap-1.5 rounded-full border px-2.5 py-0.5 text-xs ${
         fits
-          ? "border-yellow-300/60 bg-background/70 text-foreground"
-          : "border-red-500/60 bg-red-50 text-red-900 dark:bg-red-950/40 dark:text-red-100"
+          ? "border-yellow-400/70 bg-background/70 text-foreground"
+          : "border-red-500/70 bg-red-50 text-red-900 dark:bg-red-950/40 dark:text-red-100"
       }`}
+      title="Estimated memory of the ticked files / what the browser can use"
       data-testid={testId}
       data-fits={fits ? "true" : "false"}
     >
-      <span className="block font-semibold">{title}</span>
-      <span className="block" data-testid={`${testId}-text`}>
+      <span className="font-semibold">{title}</span>
+      <span className="tabular-nums" data-testid={`${testId}-text`}>
         {text}
       </span>
     </div>
@@ -72,7 +75,6 @@ export default function ImportPrompt({
   imported,
   validated,
   validatedLocked,
-  cliInstallCommand,
   onImportedChange,
   onValidatedChange,
   onRecommended,
@@ -81,46 +83,37 @@ export default function ImportPrompt({
 }: ImportPromptProps) {
   const state = promptState(plan, imported, validated, validatedLocked)
   const importing = state.imported.length > 0
-  const missingStops = importing && !imported["stops.txt"]
-  const reduced = plan.files.some((file) => file.available && !imported[file.name])
+  const available = (name: string) =>
+    plan.files.some((candidate) => candidate.name === name && candidate.available)
+  // What leaving a file out of GTFS Viz disables (only while something is imported).
+  const impacts = importing
+    ? plan.files.flatMap((file) =>
+        file.available && !imported[file.name] && FEATURE_IMPACT[file.name]
+          ? [{ name: file.name, impact: FEATURE_IMPACT[file.name] as string }]
+          : [],
+      )
+    : []
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-2 sm:p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-2 backdrop-blur-sm sm:p-4">
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="import-prompt-heading"
-        className="w-full max-w-2xl max-h-[92vh] bg-yellow-50 dark:bg-yellow-900/20 border-2 border-yellow-400 shadow-lg rounded-lg text-left flex flex-col"
+        aria-describedby="import-prompt-reason"
+        className="flex max-h-[92vh] w-full max-w-xl flex-col rounded-lg border border-yellow-400 bg-yellow-50 text-left shadow-lg dark:bg-yellow-900/20"
       >
-        <div className="shrink-0 px-3 sm:px-4 pt-4 pb-3 space-y-3 border-b border-yellow-300/40">
-          <div className="space-y-2">
-            <h2
-              id="import-prompt-heading"
-              className="font-semibold text-yellow-900 dark:text-yellow-100"
-            >
-              Browser memory limit
-            </h2>
-            <p className="text-sm text-yellow-800 dark:text-yellow-200">
-              {reason} Choose what GTFS Viz imports and what is validated; the Recommended button
-              picks sets that fit. Need everything? Use the{" "}
-              <a
-                href={CLI_DOCS_URL}
-                target="_blank"
-                rel="noreferrer"
-                className="font-semibold underline"
-              >
-                gtfs-tools CLI
-              </a>
-              : <code className="font-mono break-words">{cliInstallCommand}</code>.
-            </p>
-            <p
-              className="text-xs text-yellow-700 dark:text-yellow-300"
-              data-testid="import-prompt-validation-note"
-            >
-              Only the files you choose are validated.
-            </p>
-          </div>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <div className="shrink-0 space-y-2 px-3 pb-2 pt-3 sm:px-4">
+          <h2
+            id="import-prompt-heading"
+            className="text-base font-semibold leading-tight text-yellow-900 dark:text-yellow-100"
+          >
+            Browser memory limit
+          </h2>
+          <p id="import-prompt-reason" className="text-sm text-yellow-900 dark:text-yellow-100">
+            {reason}
+          </p>
+          <div className="flex flex-wrap gap-1.5">
             <ColumnCheck
               title="GTFS Viz"
               text={state.importCheck}
@@ -134,17 +127,134 @@ export default function ImportPrompt({
               testId="validation-check"
             />
           </div>
-          {missingStops && (
-            <p className="text-xs font-medium text-yellow-900 dark:text-yellow-100">
-              GTFS Viz requires stops.txt in the browser importer. Removing it also removes
-              dependent files.
-            </p>
-          )}
-          {!missingStops && importing && reduced && (
-            <p className="text-xs text-yellow-700 dark:text-yellow-300">
-              Reduced imports may disable route, trip, shape, service, or pathway features.
-            </p>
-          )}
+        </div>
+
+        <div className="min-h-0 overflow-y-auto px-3 sm:px-4">
+          <table className="w-full table-fixed text-sm" data-testid="import-prompt-files">
+            <colgroup>
+              <col />
+              <col className="w-14" />
+              <col className="w-16 sm:w-20" />
+              <col className="w-16 sm:w-20" />
+            </colgroup>
+            <thead>
+              <tr className="border-b border-yellow-400/60 text-xs text-yellow-900 dark:text-yellow-100">
+                <th scope="col" className="py-1.5 text-left font-semibold">
+                  File
+                </th>
+                <th scope="col" className="py-1.5 pr-2 text-right font-semibold">
+                  Size
+                </th>
+                <th scope="col" className="py-1.5 text-center font-semibold">
+                  GTFS Viz
+                </th>
+                <th scope="col" className="py-1.5 text-center font-semibold">
+                  Validation
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-yellow-400/30">
+              {plan.files.map((file) => {
+                const missingDependencies = file.dependencies.filter((name) => !available(name))
+                const importChecked = Boolean(imported[file.name])
+                const validateChecked = Boolean(validated[file.name])
+                return (
+                  <tr
+                    key={file.name}
+                    className={file.available ? undefined : "opacity-60"}
+                    data-file={file.name}
+                  >
+                    <th scope="row" className="py-1.5 pr-2 text-left font-normal">
+                      <span className="font-medium text-foreground">{file.label}</span>{" "}
+                      <span className="whitespace-nowrap font-mono text-xs text-muted-foreground">
+                        {file.name}
+                      </span>
+                      {!file.available && (
+                        <span className="text-xs text-muted-foreground"> · not in feed</span>
+                      )}
+                    </th>
+                    <td className="whitespace-nowrap py-1.5 pr-2 text-right text-xs tabular-nums text-muted-foreground">
+                      {file.available ? formatMemory(file.sizeBytes) : "—"}
+                    </td>
+                    <td className="py-1.5 text-center align-middle">
+                      <Checkbox
+                        aria-label={`Import ${file.name}`}
+                        data-column="import"
+                        data-file={file.name}
+                        checked={importChecked}
+                        disabled={!file.available || missingDependencies.length > 0}
+                        onCheckedChange={(checked) => onImportedChange(file.name, checked === true)}
+                        className="align-middle"
+                      />
+                    </td>
+                    <td className="py-1.5 text-center align-middle">
+                      <Checkbox
+                        aria-label={`Validate ${file.name}`}
+                        data-column="validate"
+                        data-file={file.name}
+                        checked={validateChecked}
+                        disabled={!file.available || validatedLocked}
+                        onCheckedChange={(checked) =>
+                          onValidatedChange(file.name, checked === true)
+                        }
+                        className="align-middle"
+                      />
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+
+          <details
+            className="group border-t border-yellow-400/60 py-1.5 text-xs text-yellow-900 dark:text-yellow-100"
+            data-testid="import-prompt-details"
+          >
+            <summary className="cursor-pointer select-none rounded font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              Details
+              {impacts.length > 0 &&
+                ` · ${impacts.length} feature${impacts.length === 1 ? "" : "s"} off`}
+            </summary>
+            <div className="space-y-1.5 pb-1 pt-1.5">
+              {impacts.length > 0 && (
+                <ul className="space-y-0.5" data-testid="import-prompt-impacts">
+                  {impacts.map(({ name, impact }) => (
+                    <li key={name}>
+                      <span className="font-mono">{name}</span> left out: {impact}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <ul className="space-y-0.5">
+                {plan.files.map((file) => {
+                  const missing = file.dependencies.filter((name) => !available(name))
+                  const needs = !file.available
+                    ? "not in this feed"
+                    : missing.length > 0
+                      ? `requires ${missing.join(", ")} (not in this feed)`
+                      : file.dependencies.length > 0
+                        ? `requires ${file.dependencies.join(", ")}`
+                        : "required for GTFS Viz"
+                  return (
+                    <li key={file.name}>
+                      <span className="font-mono">{file.name}</span>: {needs}
+                    </li>
+                  )
+                })}
+              </ul>
+              <p data-testid="import-prompt-validation-note">
+                Only the files you choose are validated.
+              </p>
+              <p>
+                {validatedLocked
+                  ? "The Validation column shows what the failed import validated; it is not run again."
+                  : "Sizes are the files in the zip; the chips compare the ticked files' estimated memory with what the browser can use."}
+              </p>
+            </div>
+          </details>
+        </div>
+
+        <div className="shrink-0 space-y-2 border-t border-yellow-400/60 px-3 pb-3 pt-2 sm:px-4">
           {state.blocked && (
             <p
               className="text-xs font-medium text-yellow-900 dark:text-yellow-100"
@@ -153,7 +263,7 @@ export default function ImportPrompt({
               {state.blocked}
             </p>
           )}
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" variant="outline" onClick={onRecommended}>
               Recommended
             </Button>
@@ -169,108 +279,18 @@ export default function ImportPrompt({
             <Button size="sm" variant="ghost" onClick={onCancel}>
               Cancel
             </Button>
+            <p className="ml-auto text-xs text-yellow-900 dark:text-yellow-100">
+              Need every file?{" "}
+              <a
+                href={CLI_DOCS_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="font-semibold underline underline-offset-2"
+              >
+                Use gtfs-tools
+              </a>
+            </p>
           </div>
-        </div>
-        <div className="overflow-y-auto px-3 sm:px-4 py-3">
-          <table className="w-full table-fixed border-separate border-spacing-y-1.5 text-sm">
-            <colgroup>
-              <col />
-              <col className="w-[4.5rem] sm:w-24" />
-              <col className="w-[4.5rem] sm:w-24" />
-            </colgroup>
-            <thead>
-              <tr className="text-xs text-yellow-900 dark:text-yellow-100">
-                <th scope="col" className="text-left font-semibold">
-                  File
-                </th>
-                <th scope="col" className="font-semibold">
-                  GTFS Viz
-                </th>
-                <th scope="col" className="font-semibold">
-                  Validation
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {plan.files.map((file) => {
-                const missingDependencies = file.dependencies.filter(
-                  (dependency) =>
-                    !plan.files.some(
-                      (candidate) => candidate.name === dependency && candidate.available,
-                    ),
-                )
-                const importChecked = Boolean(imported[file.name])
-                const validateChecked = Boolean(validated[file.name])
-                const detail = !file.available
-                  ? "Not in feed"
-                  : missingDependencies.length > 0
-                    ? `Requires ${missingDependencies.join(", ")}`
-                    : file.dependencies.length > 0
-                      ? `Requires ${file.dependencies.join(", ")}`
-                      : "Required for GTFS Viz"
-                const impact =
-                  file.available && !importChecked ? FEATURE_IMPACT[file.name] : undefined
-                const rowClass = !file.available
-                  ? "bg-muted/30 opacity-50"
-                  : !importChecked && !validateChecked
-                    ? "bg-yellow-50/50 dark:bg-yellow-900/10"
-                    : "bg-background/70"
-                return (
-                  <tr key={file.name} className={rowClass} data-file={file.name}>
-                    <th
-                      scope="row"
-                      className="rounded-l-md border-y border-l border-yellow-300/50 px-2 py-1.5 text-left font-normal align-top"
-                    >
-                      <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                        <span className="font-medium text-foreground">{file.label}</span>
-                        <span className="font-mono text-xs text-muted-foreground">{file.name}</span>
-                        {file.available && (
-                          <span className="text-xs tabular-nums text-muted-foreground">
-                            {formatMemory(file.sizeBytes)}
-                          </span>
-                        )}
-                      </span>
-                      <span className="block text-xs text-muted-foreground">{detail}</span>
-                      {impact && (
-                        <span className="block text-xs text-yellow-700 dark:text-yellow-400">
-                          {impact}
-                        </span>
-                      )}
-                    </th>
-                    <td className="border-y border-yellow-300/50 px-1 py-1.5 text-center align-top">
-                      <Checkbox
-                        aria-label={`Import ${file.name}`}
-                        data-column="import"
-                        data-file={file.name}
-                        checked={importChecked}
-                        disabled={!file.available || missingDependencies.length > 0}
-                        onCheckedChange={(checked) => onImportedChange(file.name, checked === true)}
-                        className="mt-0.5"
-                      />
-                    </td>
-                    <td className="rounded-r-md border-y border-r border-yellow-300/50 px-1 py-1.5 text-center align-top">
-                      <Checkbox
-                        aria-label={`Validate ${file.name}`}
-                        data-column="validate"
-                        data-file={file.name}
-                        checked={validateChecked}
-                        disabled={!file.available || validatedLocked}
-                        onCheckedChange={(checked) =>
-                          onValidatedChange(file.name, checked === true)
-                        }
-                        className="mt-0.5"
-                      />
-                      {validatedLocked && file.available && (
-                        <span className="block text-[0.65rem] leading-tight text-muted-foreground">
-                          {validateChecked ? "validated" : "not validated"}
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
         </div>
       </div>
     </div>

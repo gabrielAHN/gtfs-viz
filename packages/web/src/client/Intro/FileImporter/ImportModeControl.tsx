@@ -1,8 +1,8 @@
-// The landing page's mode for the next dataset picked (upload or example): "Import and validate"
-// (default), "Import only", "Validate only". A segmented control with radio-group semantics: one tab
+// The landing page's mode for the next dataset picked (upload or example): "Import + validate"
+// (default), "Import", "Validate". A small segmented control with radio-group semantics: one tab
 // stop, the arrow keys (and Home/End) move the choice. The selected option is the inverted one
-// (foreground on background, semibold, ringed): clear in light and dark, not by colour alone. As
-// wide as the Upload button and the Example Datasets select below it (w-[30vh]).
+// (foreground on background, semibold): clear in light and dark, not by colour alone. One line per
+// option; as wide as the drop zone below it. The group's name is read out, not shown.
 import { useRef, type KeyboardEvent } from "react"
 import { IMPORT_MODES, IMPORT_MODE_LABELS, type ImportMode } from "@/lib/gtfs-validation/importFlow"
 
@@ -39,15 +39,15 @@ export default function ImportModeControl({
     buttons.current[next]?.focus()
   }
   return (
-    <div className="mb-4 mt-3 flex w-[30vh] min-w-0 flex-col gap-1.5" data-testid="import-mode">
-      <p id="import-mode-label" className="text-center text-xs font-medium text-foreground">
+    <div className="w-full min-w-0" data-testid="import-mode">
+      <p id="import-mode-label" className="sr-only">
         {IMPORT_MODE_GROUP_LABEL}
       </p>
       <div
         role="radiogroup"
         aria-labelledby="import-mode-label"
         onKeyDown={move}
-        className="grid grid-cols-3 gap-0.5 rounded-md border border-border bg-muted/40 p-0.5 text-center text-xs leading-tight"
+        className="grid grid-cols-[1.4fr_1fr_1fr] gap-0.5 rounded-lg border border-border bg-muted/50 p-0.5 text-center text-sm"
       >
         {IMPORT_MODES.map((value, index) => {
           const checked = mode === value
@@ -63,9 +63,9 @@ export default function ImportModeControl({
               tabIndex={checked ? 0 : -1}
               data-mode={value}
               onClick={() => onChange(value)}
-              className={`min-w-0 rounded px-1 py-1.5 break-words transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 ${
+              className={`min-w-0 whitespace-nowrap rounded-md px-2 py-1 leading-tight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 ${
                 checked
-                  ? "bg-foreground font-semibold text-background shadow-sm ring-1 ring-foreground"
+                  ? "bg-foreground font-semibold text-background shadow-sm"
                   : "font-normal text-foreground hover:bg-background/70"
               }`}
             >

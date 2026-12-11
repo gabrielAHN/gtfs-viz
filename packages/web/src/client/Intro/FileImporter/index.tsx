@@ -4,12 +4,6 @@ import { useRouter } from "@tanstack/react-router"
 import { useDuckDB } from "@/context/duckdb.client"
 import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
-import {
-  Accordion,
-  AccordionContent,
-  AccordionItem,
-  AccordionTrigger,
-} from "@/components/ui/accordion"
 import { logger } from "@/lib/logger"
 
 import {
@@ -66,8 +60,6 @@ import ImportPrompt from "./ImportPrompt"
 import ImportModeControl from "./ImportModeControl"
 import UploadFile from "./UploadFile"
 import ValidationReportDialog from "./ValidationReportDialog"
-
-const CLI_INSTALL_COMMAND = "npm install -g @gabrielahn/gtfs-tools"
 
 const NO_STOPS_TITLE = "No stations or stops found"
 const NO_STOPS_MESSAGE = "Upload complete, but no stations or stops found"
@@ -461,7 +453,7 @@ export default function FileImporter() {
       }
 
       setUploadProgress(100)
-      setUploadMessage("Processing complete! Loading dashboard...")
+      setUploadMessage("Import complete. Opening GTFS Viz...")
       return result
     },
     enabled: !!uploadData && !isUploadError && !!conn && !isCancelledRef.current,
@@ -705,6 +697,12 @@ export default function FileImporter() {
     await importZipFile(file)
   }
 
+  // A file dropped on the landing page's drop zone: the same checks and import as a picked one.
+  const handleFileDrop = async (file: File | undefined) => {
+    if (!isZipSelection(file)) return
+    await importZipFile(file)
+  }
+
   const handleExampleFileUpload = async (url: string, retryCount = 3) => {
     setLoadingState(true)
     setUploadProgress(0)
@@ -785,8 +783,8 @@ export default function FileImporter() {
     }
 
     const downloadErrorMessage = lastError?.message?.includes("aborted")
-      ? "Download timed out. The file might be too large or your connection is slow. Please try downloading the file manually and uploading it."
-      : `Failed to download file: ${lastError?.message || "Unknown error"}. Please check the URL or try uploading the file manually.`
+      ? "The download timed out."
+      : `The download failed: ${lastError?.message || "unknown error"}.`
     setErrorTitle("Download Error")
     setErrorMessage(downloadErrorMessage)
     await postCliStatus(
@@ -823,7 +821,7 @@ export default function FileImporter() {
     setReportOpen(false)
     setValidationAnnouncement("Import cancelled.")
 
-    setUploadMessage("Cancelling and resetting database...")
+    setUploadMessage("Cancelling...")
 
     if (abortController) {
       abortController.abort()
@@ -935,7 +933,7 @@ export default function FileImporter() {
         await postCliStatus(cliLaunchProfile, "ready", "Import complete")
 
         if (availability.hasStations || availability.hasStops || availability.hasRoutes) {
-          setUploadMessage("Success! Redirecting...")
+          setUploadMessage("Opening GTFS Viz...")
           // Keep loading state visible — navigate immediately, clear after
           setImportedFile(null)
           setAbortController(null)
@@ -965,7 +963,7 @@ export default function FileImporter() {
           return
         }
 
-        setUploadMessage("Success! Redirecting to stations...")
+        setUploadMessage("Opening GTFS Viz...")
         await postCliStatus(cliLaunchProfile, "ready", "Import complete")
         clearImportWorkflow()
         setTimeout(() => {
@@ -1079,7 +1077,7 @@ export default function FileImporter() {
           logger.error("Failed to prepare reduced import options:", planError)
           setErrorTitle(title)
           setErrorMessage(
-            `${message}\n\nBrowser memory ran out, and GTFS Viz could not prepare reduced options. Use the gtfs-tools CLI (${CLI_INSTALL_COMMAND}) for the full dataset.`,
+            `${message}\n\nBrowser memory ran out, and GTFS Viz could not prepare reduced options.`,
           )
         }
       }
@@ -1151,69 +1149,64 @@ export default function FileImporter() {
   const showUploadComponents = !LoadingState && !importPrompt
   const errorRecoveryMessage =
     errorTitle === "File Selection Error" || errorTitle === FILE_VALIDATION_ERROR_TITLE
-      ? "No import was started. Choose another GTFS ZIP."
+      ? "Nothing was imported. Choose another GTFS zip."
       : errorTitle === NO_STOPS_TITLE
-        ? "GTFS Viz needs stations, stops or routes to show. Choose another GTFS ZIP."
+        ? "GTFS Viz needs stations, stops or routes. Choose another GTFS zip."
         : errorTitle === "Download Error"
-          ? "The download did not complete. You can upload the ZIP manually."
-          : "The browser database was reset so you can try a smaller import."
+          ? "Download the zip yourself and upload it."
+          : "The browser database was reset; try a smaller import."
   const showCliLinkInError =
     errorTitle !== "File Selection Error" &&
     errorTitle !== FILE_VALIDATION_ERROR_TITLE &&
-    errorTitle !== NO_STOPS_TITLE
+    errorTitle !== NO_STOPS_TITLE &&
+    errorTitle !== "Download Error"
+  // The notice cards (an error, the tab that stopped, in-memory storage): compact, one look.
+  const noticeCard =
+    "w-full rounded-lg border border-yellow-400 bg-yellow-50 px-3 py-2.5 text-left text-yellow-900 dark:bg-yellow-900/20 dark:text-yellow-100"
 
   return (
-    <div className="flex flex-col items-center w-full max-w-2xl mx-auto">
+    <div className="flex w-full flex-col items-center gap-4">
       {ErrorMessage && !importPrompt && (
-        <div className="w-full bg-yellow-50 dark:bg-yellow-900/20 border-2 border-yellow-400 shadow-md rounded-lg mb-4 overflow-hidden">
-          <Accordion type="single" collapsible className="w-full">
-            <AccordionItem value="import-error" className="border-none">
-              <AccordionTrigger className="px-4 py-3 hover:no-underline">
-                <span className="font-semibold text-yellow-800 dark:text-yellow-200">
-                  {errorTitle}
-                </span>
-              </AccordionTrigger>
-              <AccordionContent className="px-4 pb-4">
-                <div className="space-y-3">
-                  <p className="text-yellow-700 dark:text-yellow-300 text-sm whitespace-pre-wrap">
-                    {ErrorMessage}
-                  </p>
-                  <p className="text-xs text-yellow-700 dark:text-yellow-300">
-                    {errorRecoveryMessage}
-                    {showCliLinkInError && (
-                      <>
-                        {" "}
-                        Use the{" "}
-                        <a
-                          href={CLI_DOCS_URL}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="font-semibold underline"
-                        >
-                          gtfs-tools CLI
-                        </a>{" "}
-                        (<code className="font-mono">{CLI_INSTALL_COMMAND}</code>) for the full
-                        dataset.
-                      </>
-                    )}
-                  </p>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={async () => {
-                      setErrorMessage(null)
-                      await resetBeforeNewUpload()
-                    }}
-                    className="mt-2"
-                  >
-                    Try Again
-                  </Button>
-                </div>
-              </AccordionContent>
-            </AccordionItem>
-          </Accordion>
-          {storedValidation && (
-            <div className="px-4 pb-3">
+        <div className={`${noticeCard} space-y-2`} role="alert" data-testid="import-error">
+          <p className="text-sm font-semibold">{errorTitle}</p>
+          <p className="text-sm">
+            {errorRecoveryMessage}
+            {showCliLinkInError && (
+              <>
+                {" "}
+                Need the full feed?{" "}
+                <a
+                  href={CLI_DOCS_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-semibold underline underline-offset-2"
+                >
+                  Use gtfs-tools
+                </a>
+                .
+              </>
+            )}
+          </p>
+          <details className="text-xs" data-testid="import-error-details">
+            <summary className="cursor-pointer select-none rounded font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              Details
+            </summary>
+            <p className="mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap break-words">
+              {ErrorMessage}
+            </p>
+          </details>
+          <div className="flex flex-wrap gap-2 pt-0.5">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={async () => {
+                setErrorMessage(null)
+                await resetBeforeNewUpload()
+              }}
+            >
+              Try again
+            </Button>
+            {storedValidation && (
               <Button
                 ref={viewReportButtonRef}
                 size="sm"
@@ -1222,8 +1215,8 @@ export default function FileImporter() {
               >
                 View validation report
               </Button>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
       {!ErrorMessage &&
@@ -1233,13 +1226,8 @@ export default function FileImporter() {
         storedValidation.outcome.detail === TAB_STOPPED_DETAIL && (
           // The tab stopped while validating (status.ts). A dataset kept in memory went with it, so
           // the app reopened here; the report says what happened.
-          <div
-            className="w-full bg-yellow-50 dark:bg-yellow-900/20 border-2 border-yellow-400 shadow-md rounded-lg mb-4 px-4 py-3 space-y-2"
-            data-tab-stopped
-          >
-            <p className="text-sm text-yellow-800 dark:text-yellow-200">
-              {storedValidation.outcome.message}
-            </p>
+          <div className={`${noticeCard} space-y-2`} data-tab-stopped>
+            <p className="text-sm">{storedValidation.outcome.message}</p>
             <Button
               ref={viewReportButtonRef}
               size="sm"
@@ -1257,7 +1245,6 @@ export default function FileImporter() {
           imported={promptSelection}
           validated={promptValidation}
           validatedLocked={importPrompt.stored !== undefined}
-          cliInstallCommand={CLI_INSTALL_COMMAND}
           onImportedChange={handlePromptFileChange}
           onValidatedChange={handleValidationFileChange}
           onRecommended={setRecommended}
@@ -1274,64 +1261,70 @@ export default function FileImporter() {
       {showUploadComponents && (
         <>
           {duckDB?.storage === "memory" && (
-            <div
-              role="alert"
-              className="mb-3 flex flex-col items-center gap-2 rounded-md border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-center"
-            >
-              <p className="text-xs">
-                Persistent storage is unavailable, so this session runs in memory and large feeds
-                may fail to import. Close any other GTFS Viz tabs, then retry.
+            <div role="alert" className={`${noticeCard} flex items-center gap-3`}>
+              <p className="flex-1 text-xs">
+                Storage unavailable: this session runs in memory, so large feeds may fail. Close
+                other GTFS Viz tabs, then retry.
               </p>
               <Button
                 variant="outline"
                 size="sm"
-                className="w-[30vh]"
+                className="shrink-0"
                 onClick={() => {
                   void duckDB?.resetDb?.()
                 }}
               >
-                Retry persistent storage
+                Retry storage
               </Button>
             </div>
           )}
-          {!duckDB?.isCliLaunch && <ImportModeControl mode={importMode} onChange={setImportMode} />}
-          <UploadFile handleFileUpload={handleFileUpload} uploadButtonRef={uploadButtonRef} />
+          <div className="flex w-full flex-col items-center gap-2">
+            {!duckDB?.isCliLaunch && (
+              <ImportModeControl mode={importMode} onChange={setImportMode} />
+            )}
+            <UploadFile
+              handleFileUpload={handleFileUpload}
+              handleFileDrop={handleFileDrop}
+              uploadButtonRef={uploadButtonRef}
+            />
+          </div>
           <ExampleDatasets handleExampleFileUpload={handleExampleFileUpload} />
         </>
       )}
 
       {LoadingState && (
-        <>
-          <div className="w-full max-w-md space-y-2">
-            {!duckDB?.isCliLaunch && (
-              <div
-                className="px-4 text-xs text-muted-foreground"
-                data-testid="import-mode-progress"
-              >
-                Mode: {IMPORT_MODE_LABELS[importMode]}
-              </div>
-            )}
-            <Progress className="m-4 w-auto" value={uploadProgress} max={100} />
-            <div className="flex items-baseline justify-between gap-3 px-4">
-              <p className="text-sm text-muted-foreground truncate" title={uploadMessage}>
+        <div
+          className="w-full space-y-3 rounded-xl border border-border bg-background p-3 text-left"
+          data-testid="import-progress"
+        >
+          {/* The message is the first <p> beside the bar (the UI suite's sampler reads it). */}
+          <div className="space-y-1.5">
+            <div className="flex items-baseline justify-between gap-3">
+              <p className="truncate text-sm" title={uploadMessage}>
                 {uploadMessage}
               </p>
-              <span className="text-xs tabular-nums text-muted-foreground shrink-0">
+              <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
                 {Math.round(uploadProgress)}%
               </span>
             </div>
+            <Progress className="h-2" value={uploadProgress} max={100} />
+            {!duckDB?.isCliLaunch && (
+              <div className="text-xs text-muted-foreground" data-testid="import-mode-progress">
+                Mode: {IMPORT_MODE_LABELS[importMode]}
+              </div>
+            )}
           </div>
-          <div className="mt-4 flex w-full max-w-xs gap-2">
+          <div className="flex justify-end gap-2">
             {validating && !validatingOnly && (
-              <Button variant="outline" onClick={skipValidation} className="flex-1">
+              <Button size="sm" variant="outline" onClick={skipValidation}>
                 Skip validation
               </Button>
             )}
-            <Button variant="destructive" onClick={handleCancel} className="flex-1">
+            <Button size="sm" variant="destructive" onClick={handleCancel}>
               Cancel
             </Button>
           </div>
-        </>
+        </div>
       )}
       <p className="sr-only" role="status" aria-live="polite">
         {validationAnnouncement}
