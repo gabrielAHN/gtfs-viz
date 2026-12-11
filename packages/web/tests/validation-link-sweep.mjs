@@ -104,10 +104,6 @@ const MAP_PREVIEW = new Set([
   "stop_without_location",
 ])
 
-const codeTitleOf = (code) => {
-  const words = code.replace(/_/g, " ")
-  return words.charAt(0).toUpperCase() + words.slice(1)
-}
 const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
 const openApp = async (viewport = { width: 1280, height: 900 }) => {
