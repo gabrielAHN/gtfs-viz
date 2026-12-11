@@ -151,6 +151,10 @@ const quietButton =
 const outlineButton =
   "inline-flex h-9 items-center gap-2 whitespace-nowrap rounded-2xl border border-input bg-background px-3 text-sm font-semibold text-foreground hover:border-docs-accent [&_svg]:size-4 [&_svg]:shrink-0"
 const primaryButton = `inline-flex h-10 items-center gap-2 whitespace-nowrap rounded-2xl bg-primary px-4 text-base font-bold text-primary-foreground hover:underline dark:text-background ${underline} [&_svg]:size-4 [&_svg]:shrink-0`
+// Sidebar and menu sheet: the current page is a tinted box with bold full-contrast text, its left edge on the
+// item column (no bar). The section in view below it is quieter: foreground text plus the accent segment of the
+// guide line, which sits on the same left edge.
+const currentPage = "bg-muted font-bold text-foreground"
 const iconButton =
   "inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-input bg-background text-foreground hover:border-docs-accent [&_svg]:size-5"
 
@@ -1280,7 +1284,7 @@ function TabLinks({
     const current = tab.id === active
     const className =
       layout === "list"
-        ? `block rounded-md px-3 py-1.5 text-base hover:underline ${underline} ${current ? "bg-muted font-bold text-foreground shadow-[inset_3px_0_0_hsl(var(--docs-accent))]" : "text-foreground"}`
+        ? `block rounded-md px-3 py-1.5 text-base hover:underline ${underline} ${current ? currentPage : "text-foreground"}`
         : `relative inline-flex shrink-0 items-center whitespace-nowrap px-3 text-base after:absolute after:inset-x-3 after:bottom-0 after:h-0.5 after:rounded-full after:content-[''] hover:text-foreground ${layout === "bar" ? "h-14" : "h-11"} ${current ? "font-bold text-foreground after:bg-docs-accent" : "text-muted-foreground hover:after:bg-border"}`
     return (
       <Link
@@ -1359,7 +1363,7 @@ function SideNav({
           to={tab.to}
           onSelect={onSelect}
           aria-current={onOverview ? "page" : undefined}
-          className={`group block rounded-md px-3 py-2 ${onOverview ? "bg-muted shadow-[inset_3px_0_0_hsl(var(--docs-accent))]" : ""}`}
+          className={`group block rounded-md px-3 py-2 ${onOverview ? "bg-muted" : ""}`}
         >
           <span className={`block text-lg font-bold text-foreground ${cardTitle}`}>
             {tab.label}
@@ -1381,12 +1385,12 @@ function SideNav({
                 to={item.to}
                 onSelect={onSelect}
                 aria-current={active ? "page" : undefined}
-                className={`block rounded-md px-3 py-1.5 text-base hover:underline ${underline} ${active ? "bg-muted font-bold text-foreground shadow-[inset_3px_0_0_hsl(var(--docs-accent))]" : within ? "font-bold text-foreground" : "font-semibold text-foreground"}`}
+                className={`block rounded-md px-3 py-1.5 text-base hover:underline ${underline} ${active ? currentPage : within ? "font-bold text-foreground" : "text-foreground"}`}
               >
                 {item.label}
               </Link>
               {item.children && item.children.length > 0 && (
-                <ul className="mb-2 ml-3 mt-1 space-y-0.5 border-l">
+                <ul className="mb-2 mt-1 space-y-0.5 border-l">
                   {item.children.map((child) => {
                     const on = childActive(child)
                     return (
@@ -1397,7 +1401,7 @@ function SideNav({
                           aria-current={
                             on ? (child.to.includes("#") ? "location" : "page") : undefined
                           }
-                          className={`-ml-px block break-words border-l-2 py-1 pl-3 pr-2 text-base leading-snug hover:text-foreground hover:underline ${underline} ${on ? "border-docs-accent font-semibold text-foreground" : "border-transparent text-muted-foreground"}`}
+                          className={`-ml-px block break-words border-l-2 py-1 pl-6 pr-2 text-base leading-snug hover:underline ${underline} ${on ? "border-docs-accent font-semibold text-foreground" : "border-transparent text-muted-foreground"}`}
                         >
                           {child.label}
                           {child.hint && (
@@ -1637,7 +1641,7 @@ function SearchDialog({ dialog }: { dialog: RefObject<HTMLDialogElement> }) {
               aria-selected={index === active}
               onClick={() => go(entry)}
               onMouseMove={() => index !== active && setActive(index)}
-              className={`cursor-pointer rounded-md px-3 py-2 ${index === active ? "bg-muted shadow-[inset_3px_0_0_hsl(var(--docs-accent))]" : ""}`}
+              className={`cursor-pointer rounded-md border px-3 py-2 ${index === active ? "border-docs-accent bg-muted" : "border-transparent"}`}
             >
               <span className="flex items-baseline justify-between gap-3">
                 <span
