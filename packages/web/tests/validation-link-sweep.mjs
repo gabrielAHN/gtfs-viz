@@ -413,11 +413,9 @@ const sweepFeed = async (entry, feedOut) => {
           }
           row.label = await link.getAttribute("aria-label")
           row.href = await link.getAttribute("href")
-          row.note =
-            (await cell
-              .getByTestId("link-note")
-              .innerText()
-              .catch(() => "")) || null
+          // Most links have no note: count first (innerText would wait 30 s for a missing one).
+          const noteEl = cell.getByTestId("link-note")
+          row.note = (await noteEl.count()) ? (await noteEl.innerText()) || null : null
           await link.click()
           await page.waitForFunction(() => location.pathname !== "/validation", undefined, {
             timeout: 30_000,
