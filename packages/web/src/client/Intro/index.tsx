@@ -5,7 +5,7 @@ import { DocsButton, GithubButton } from "@/components/contact"
 
 // The quiet icon buttons in the landing page's corner.
 const CORNER_BUTTON =
-  "h-8 w-8 border-transparent bg-transparent text-muted-foreground hover:text-foreground [&_svg]:size-4"
+  "h-8 w-8 p-0 border-transparent bg-transparent text-muted-foreground hover:text-foreground [&_svg]:size-4"
 
 // The landing page: a compact, centred panel (wordmark, one-line tagline, the importer).
 function Intro() {

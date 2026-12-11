@@ -4182,7 +4182,7 @@ try {
         assert.deepEqual(d.preset.validate, [])
         assert.ok(!d.preset.import.includes("stop_times.txt"))
         assert.equal(d.preset.label, "Import")
-        assert.equal(d.preset.validationCheck, "Nothing is validated.")
+        assert.equal(d.preset.validationCheck, "Nothing validated")
         // Recommended keeps the mode: it fills the GTFS Viz column only.
         await page.getByRole("button", { name: "Recommended", exact: true }).click()
         d.recommended = {
@@ -4360,7 +4360,7 @@ try {
           [...BART_FILES].sort(),
           "read-only",
         )
-        assert.equal(d.again.validationCheck, "Already validated; not run again.")
+        assert.equal(d.again.validationCheck, "Already validated")
         assert.equal(d.again.label, "Import")
         await s.shot(page, "36-prompt-again")
         let validatingSeen = 0
@@ -5479,8 +5479,15 @@ try {
                 .map((name) => document.querySelector(`[aria-label="${name}"]`))
                 .concat(document.querySelector('[title^="Switch to"]'))
                 .map((el) => box(el).width),
-              // 2rem (h-8; the root font is not 16 px), was h-10.
-              rem2: Math.round(2 * parseFloat(getComputedStyle(document.documentElement).fontSize)),
+              // The corner buttons' class h-8 (was h-10), measured on a probe: the root font is not 16 px.
+              h8: (() => {
+                const probe = document.createElement("div")
+                probe.className = "h-8"
+                document.body.append(probe)
+                const px = Math.round(probe.getBoundingClientRect().height)
+                probe.remove()
+                return px
+              })(),
               content:
                 box(h1).top <= box(examples).bottom ? box(examples).bottom - box(h1).top : null,
               scrollX: document.documentElement.scrollWidth > window.innerWidth,
@@ -5498,7 +5505,8 @@ try {
             assert.ok(radio.height <= 32, `${width}: ${radio.text} on one line`)
           assert.ok(at.zone.width <= 400, `${width}: the panel is compact`)
           assert.ok(at.content <= 420, `${width}: title to examples ${at.content}px`)
-          for (const w of at.corner) assert.ok(w <= at.rem2, `${width}: corner button ${w}px`)
+          for (const w of at.corner)
+            assert.ok(w <= at.h8, `${width}: corner button ${w}px (h-8 ${at.h8}px)`)
           assert.equal(at.scrollX, false, `${width}: no horizontal scroll`)
           assert.equal(at.scrollY, false, `${width}: the landing page fits without scrolling`)
           await s.shot(page, `53-landing-${width}`)
