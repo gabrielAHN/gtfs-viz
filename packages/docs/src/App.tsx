@@ -1721,6 +1721,15 @@ function Header({
             Open GTFS Viz
             <ArrowUpRight />
           </a>
+          {/* 1024-1279 px: no room for the label and no menu sheet, so an icon link with its name. */}
+          <a
+            href={repos.app}
+            aria-label="Open GTFS Viz"
+            title="Open GTFS Viz"
+            className={`${iconButton} hidden lg:inline-flex xl:hidden`}
+          >
+            <ArrowUpRight aria-hidden="true" />
+          </a>
         </div>
       </div>
       <MobileTabRow active={active} />
