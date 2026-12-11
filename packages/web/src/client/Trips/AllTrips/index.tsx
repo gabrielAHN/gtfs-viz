@@ -53,7 +53,7 @@ import type { TripRow, AllTripsProps } from "./types"
 import { TripsHeader } from "./Header"
 import { useTripColumns } from "./TripColumns"
 import { StopEditPanel } from "./StopEditPanel"
-import SubjectStatus from "@/client/ValidationReport/SubjectStatus"
+import { TripStatus } from "@/client/ValidationReport/SubjectStatus"
 import { RerouteTripDialog } from "./RerouteTripDialog"
 
 function AllTrips({ allTrips, tripTimeBounds, hasStopTimes, search, updateSearch }: AllTripsProps) {
@@ -876,9 +876,7 @@ function AllTrips({ allTrips, tripTimeBounds, hasStopTimes, search, updateSearch
         </div>
       )}
 
-      {selectedTrip && !isEditing && (
-        <SubjectStatus subjects={[{ kind: "trip", id: String(selectedTrip.trip_id) }]} />
-      )}
+      {selectedTrip && !isEditing && <TripStatus tripId={String(selectedTrip.trip_id)} />}
 
       {/* Edit mode header + toolbar */}
       {selectedTrip && isEditing && (

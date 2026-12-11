@@ -6,6 +6,7 @@
 // parent, which trip uses a shape, ...) comes in as a `LinkLookup`, which
 // lib/duckdb/DataFetching/fetchValidationLinks.ts reads from the app's current data, edits included.
 import { entityKey, parseEntityKey, subjectLabel, type EntityRef } from "./entities"
+import { noticeFocusSearch } from "./noticeFocus"
 
 // A TanStack Router target: `to` is the route's path pattern (with `$param`s in `params`).
 export type LinkTarget = {
@@ -191,8 +192,8 @@ export const noticeLinkTarget = (
     case "shape": {
       const tripId = lookup.shapeTrips.get(ref.id)
       const target = tripId === undefined ? null : tripTarget(tripId, lookup)
-      // The trips view has no shape page and its selection status lists the trip's own notices, not
-      // the shape's: the notice opens a trip that uses the shape, and says so.
+      // The trips view has no shape page: the notice opens a trip that uses the shape, and says so.
+      // The trip's selection status also lists its shape's notices, under the shape's name.
       return target
         ? { ...target, note: `Shape ${ref.id} has no page: a trip that uses it is opened` }
         : null
@@ -314,6 +315,30 @@ export const noticeLink = (
   }
   const target = noticeLinkTarget(first, lookup, code)
   return target ? { target, label: `Open ${subjectLabel(first)}` } : null
+}
+
+// The entity whose selection status lists the notice on the landing view: the trip a two-trip link
+// selects (the notice is about both trips), else the notice's primary subject (a station, trip or
+// stop status lists it under that subject: a pathway, a shape or a child stop too).
+const focusSubject = (link: NoticeLink, first: EntityRef): EntityRef => {
+  const tripId = link.target.search?.selectedTripId
+  return first.kind === "trip" && link.target.to === "/trips/table" && tripId
+    ? { kind: "trip", id: tripId }
+    : first
+}
+
+// A notice's link carrying the notice (`noticeCode`, `noticeSubject`): arriving from it, the landing
+// view's selection status opens by itself with this notice listed first.
+export const focusedNoticeLink = (
+  code: string,
+  subjects: readonly EntityRef[],
+  lookup: LinkLookup,
+  fields?: Readonly<Record<string, unknown>>,
+): NoticeLink | null => {
+  const link = noticeLink(code, subjects, lookup, fields)
+  if (!link) return null
+  const focus = noticeFocusSearch(code, focusSubject(link, subjects[0]))
+  return { ...link, target: { ...link.target, search: { ...link.target.search, ...focus } } }
 }
 
 // The Validation page's search parameters: `code` (a notice code) and `subject` (`kind:id`).

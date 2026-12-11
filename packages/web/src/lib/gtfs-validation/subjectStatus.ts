@@ -12,7 +12,10 @@ import {
   type EntityRef,
 } from "./entities"
 import type { Counts, NoticeRow } from "./report"
+import type { SubjectGroup } from "./noticeFocus"
 import { useValidationStatus, type StoredValidation } from "./status"
+
+export * from "./noticeFocus"
 
 // "not-validated": no stored validation, a CLI launch, skipped, or an outcome that is not complete.
 // "unavailable": complete, but the notices were not kept (after reloading the page).
@@ -82,7 +85,7 @@ export const subjectNotices = (
   return { state: "issues", notices, counts: countSeverities(notices) }
 }
 
-export type SubjectGroup<T = EntityRef> = { ref: T; notices: NoticeRow[] }
+export type { SubjectGroup } from "./noticeFocus"
 
 // The notices of each subject on its own (a station's parts, each under its name); a notice about
 // two of them is in both. Subjects without notices are left out.

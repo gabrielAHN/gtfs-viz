@@ -1,25 +1,29 @@
-// The link sweep: for every notice code of every feed, the first row's Open link on the Validation
-// page of the real web app (Vite dev server, headless Chromium): where it lands, what that view shows
-// selected, and whether the view's selection status (SubjectStatus) lists the notice. Not part of
+// The link sweep: for every notice code of every feed, up to three rows' Open links (the first, the
+// middle and the last row of the code's first page) on the Validation page of the real web app (Vite
+// dev server, headless Chromium): where each lands, what that view shows selected, and whether the
+// view's selection status (SubjectStatus), as shown on arrival, lists the notice. Not part of
 // `yarn test`.
 //
 //   GTFS_VALIDATION_REPOSITORY=<staged repo> GTFS_SWEEP_FEEDS=<feeds.json> [GTFS_CHROMIUM=<exe>] \
 //     [GTFS_SWEEP_ONLY=<feed names, comma separated>] [GTFS_SWEEP_RECOMMENDED=1] \
+//     [GTFS_SWEEP_ROWS=<rows per code, default 3>] \
 //     node packages/web/tests/validation-link-sweep.mjs <new out dir> <new tables dir>
 //
 // feeds.json: [{ "name": "...", "zip": "/abs/path.zip" }, ...]; the name "trip-pairs" and
 // "trip-pairs-dup" are built in (helpers/trip-pairs-feed.mjs). <out dir> gets one folder per feed with
-// a screenshot per code and the raw rows; <tables dir> gets codes.json and codes.md. A feed that
-// fails to import ("File Validation Error" or "GTFS import failed") opens the report dialog, which
-// has no Open links by design: it is recorded as "import failed". With GTFS_SWEEP_RECOMMENDED a
-// feed over the browser memory limit is imported with the prompt's recommended files.
+// a screenshot per checked row and the raw rows; <tables dir> gets codes.json and codes.md. A feed
+// that fails to import ("File Validation Error" or "GTFS import failed") opens the report dialog,
+// which has no Open links by design: it is recorded as "import failed". With GTFS_SWEEP_RECOMMENDED
+// a feed over the browser memory limit is imported with the prompt's recommended files.
 //
-// Verdict per code (first row of its notices):
-//   OK       the link's subject is selected on the landing view and, where the view has a selection
-//            status, the status lists this code
-//   NOTE     the link opens the closest place and says so beside the link (its note)
-//   NO-LINK  the first row has no Open link (no subject, or its table was not imported)
-//   WRONG    the landing is Not Found, shows no selection, or its status does not list the notice
+// Verdict per checked row (strict):
+//   OK       the link's subject is selected on the landing view, and the view's selection status, as
+//            shown on arrival (not opened by the sweep, nothing behind "and N more"), lists this
+//            notice: an item linking to /validation?code=<code>&subject=<the row's subject>
+//   NOTE     the same, for a link that opens the closest place and says so beside the link
+//   NO-LINK  the row has no Open link (no subject, or its table was not imported)
+//   WRONG    the landing is Not Found, shows no selection, has no selection status, or its status
+//            does not list the notice on arrival (NOTE links too)
 import assert from "node:assert/strict"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { createServer as httpServer } from "node:http"
@@ -240,25 +244,87 @@ const selectionProbe = async (page, landed, ids) => {
   return { selected, found, notFound: /Not Found/i.test(text) }
 }
 
-// The selection status on screen: its text, state, and the notice titles it lists once opened.
-const statusProbe = async (page, code) => {
-  const lines = page.locator("[data-validation-status]:visible")
-  const count = await lines.count()
-  if (count === 0) return { present: false, lists: false, text: "" }
-  const texts = []
-  let lists = false
-  for (let i = 0; i < count; i++) {
-    const line = lines.nth(i)
-    const toggle = line.locator("button[aria-expanded]")
-    if ((await toggle.count()) && (await toggle.getAttribute("aria-expanded")) === "false") {
-      await toggle.click().catch(() => {})
-    }
-    const text = (await line.innerText()).replace(/\s+/g, " ").trim()
-    texts.push(text)
-    if (text.includes(codeTitleOf(code))) lists = true
-  }
-  return { present: true, lists, text: texts.join(" | ").slice(0, 400) }
+// The Subject cell's text ("stop 123", "trip A B") as an entity key ("stop:123").
+const subjectKeyOf = (text) => {
+  const match = /^(stop|pathway|route|trip|shape|service) (.+)$/.exec(text.trim())
+  return match ? `${match[1]}:${match[2]}` : null
 }
+
+// The notices a selection status lists on screen, read from each item's link to the Validation page
+// (code and subject in its search). The list is only on screen while the status is open.
+const statusItems = (page) =>
+  page.locator("[data-validation-status]:visible").evaluateAll((els) =>
+    els.map((el) => {
+      const toggle = el.querySelector("button[aria-expanded]")
+      const items = [...el.querySelectorAll("li a[href]")].map((a) => {
+        const url = new URL(a.getAttribute("href"), location.origin)
+        return { code: url.searchParams.get("code"), subject: url.searchParams.get("subject") }
+      })
+      return {
+        state: el.getAttribute("data-state"),
+        expanded: toggle ? toggle.getAttribute("aria-expanded") === "true" : null,
+        text: el.innerText.replace(/\s+/g, " ").trim(),
+        items,
+      }
+    }),
+  )
+
+// `subjectKeys`: the subjects the notice may be listed under (its own; for a notice about two trips
+// opened as a compare, either trip), or null for any.
+const listsNotice = (statuses, code, subjectKeys) =>
+  statuses.some((status) =>
+    status.items.some(
+      (item) => item.code === code && (subjectKeys === null || subjectKeys.includes(item.subject)),
+    ),
+  )
+
+// The selection status as shown on arrival: wait until it lists the notice (an expanded status may
+// still be loading a station's parts), or until it has stayed closed or absent for a few seconds.
+// Then, for the tables only, what it lists once opened ("listsWhenOpened"; the verdict ignores it).
+const statusProbe = async (page, code, subjectKeys) => {
+  let statuses = []
+  for (let waited = 0; waited <= 8_000; waited += 500) {
+    statuses = await statusItems(page)
+    if (listsNotice(statuses, code, subjectKeys)) break
+    const settled =
+      (statuses.length === 0 && waited >= 5_000) ||
+      (statuses.length > 0 &&
+        statuses.every((status) => status.expanded !== true) &&
+        waited >= 3_000)
+    if (settled) break
+    await page.waitForTimeout(500)
+  }
+  const onArrival = listsNotice(statuses, code, subjectKeys)
+  const result = {
+    present: statuses.length > 0,
+    lists: onArrival,
+    listsCode: statuses.some((status) => status.items.some((item) => item.code === code)),
+    expanded: statuses.map((status) => status.expanded),
+    text: statuses
+      .map((status) => status.text)
+      .join(" | ")
+      .slice(0, 400),
+  }
+  if (result.present && !onArrival) {
+    const toggles = page.locator("[data-validation-status]:visible button[aria-expanded=false]")
+    for (let i = (await toggles.count()) - 1; i >= 0; i--) {
+      await toggles
+        .nth(i)
+        .click()
+        .catch(() => {})
+    }
+    await page.waitForTimeout(300)
+    result.listsWhenOpened = listsNotice(await statusItems(page), code, subjectKeys)
+  }
+  return result
+}
+
+// The rows checked per code: the first, the middle and the last of the first page.
+const ROWS_PER_CODE = Number(env.GTFS_SWEEP_ROWS || 3)
+const sampleRows = (count) =>
+  ROWS_PER_CODE <= 1
+    ? [0]
+    : [...new Set([0, Math.floor((count - 1) / 2), count - 1])].slice(0, ROWS_PER_CODE)
 
 const sweepFeed = async (entry, feedOut) => {
   await mkdir(feedOut, { recursive: false })
@@ -298,117 +364,158 @@ const sweepFeed = async (entry, feedOut) => {
     const codes = await codeRows(page)
     log(`  ${entry.name}: ${codes.length} codes`)
     for (const { severity, code, count } of codes) {
-      const row = { feed: entry.name, code, severity, count, mapPreview: MAP_PREVIEW.has(code) }
-      try {
-        await nav(page, `/validation?code=${code}`)
-        await page.getByRole("heading", { name: "Validation", exact: true }).waitFor()
-        const show = page.getByRole("button", { name: `Show notices of ${code}` })
-        if (await show.count()) await show.click()
-        const table = page.getByTestId(`notices-${code}`)
-        await table.waitFor({ timeout: 60_000 })
-        const first = table.locator("tbody tr").first()
-        // The links load from the dataset: wait until the first row's cell is settled.
-        const cell = first.getByTestId("notice-open-cell")
-        for (let waited = 0; waited < 30_000; waited += 250) {
-          const text = (await cell.innerText().catch(() => "")).trim()
-          if (text !== "…") break
-          await page.waitForTimeout(250)
-        }
-        await page.waitForTimeout(300)
-        row.subject = (await first.locator("td").nth(1).innerText()).trim()
-        row.linksInFirstPage = await table.getByRole("link", { name: /^Open / }).count()
-        const link = cell.getByRole("link")
-        if (!(await link.count())) {
-          row.verdict = "NO-LINK"
-          row.reason = row.subject === "—" ? "no subject" : "no view for the subject"
-          await page.screenshot({ path: join(feedOut, `${code}.png`) })
-          rows.push(row)
-          continue
-        }
-        row.label = await link.getAttribute("aria-label")
-        row.href = await link.getAttribute("href")
-        row.note =
-          (await cell
-            .getByTestId("link-note")
-            .innerText()
-            .catch(() => "")) || null
-        await link.click()
-        await page.waitForFunction(() => location.pathname !== "/validation", undefined, {
-          timeout: 30_000,
-        })
-        const landed = new URL(page.url())
-        row.landed = landed.pathname + landed.search
-        // The ids the link selects: the trips of a compare, else the subject's id.
-        const params = landed.searchParams
-        const selectedParam = [
-          "selectedPathwayId",
-          "selectedNodeId",
-          "selectedStopId",
-          "selectedTripId",
-          "selectedServiceId",
-          "selectedRouteId",
-        ]
-          .map((name) => params.get(name))
-          .find(Boolean)
-          // The URL keeps a numeric-looking id as a JSON string ("1965216"): the view shows it bare.
-          ?.replace(/^"(.*)"$/, "$1")
-        const ids = params.get("compareTripIds")
-          ? [params.get("selectedTripId"), ...params.get("compareTripIds").split(",")]
-          : [selectedParam]
-        // A subject whose id is in the path (a station, a route): the label names it.
-        const labelId = /^Open \w+ (.+?)(?: compared)?$/.exec(row.label ?? "")?.[1]
-        const wanted = params.get("compareTripIds") ? ids : [selectedParam ?? labelId]
-        // A link that says it opens the closest place (a note) and selects nothing within it: the
-        // place opening, not Not Found, is what there is to check.
-        const closestPlace = !!row.note && !selectedParam
-        row.expected = wanted
-        // Wait for the view to show its selection (or give up after 45 s and record what is there).
-        let probe
-        for (let waited = 0; waited < 45_000; waited += 1000) {
-          probe = closestPlace
-            ? {
-                selected: true,
-                found: { closestPlace: landed.pathname },
-                notFound: /Not Found/i.test(await bodyText(page)),
-              }
-            : await selectionProbe(page, landed, wanted)
-          if (probe.selected || probe.notFound) break
-          await page.waitForTimeout(1000)
-        }
-        await page.waitForTimeout(1500)
-        const status = await statusProbe(page, code)
-        row.selected = probe.selected
-        row.selectedDetail = probe.found
-        row.statusPresent = status.present
-        row.statusShowsNotice = status.lists
-        row.statusText = status.text
-        row.notFound = probe.notFound
-        if (probe.notFound) {
+      let picks = [0]
+      for (let pick = 0; pick < picks.length; pick++) {
+        const row = { feed: entry.name, code, severity, count, mapPreview: MAP_PREVIEW.has(code) }
+        const shotBase = pick === 0 ? code : `${code}-${picks[pick]}`
+        // Seconds spent in each step, for the tables.
+        const started = Date.now()
+        const lap = (name) => ((row.ms ??= {})[name] = Date.now() - started)
+        try {
+          await nav(page, `/validation?code=${code}`)
+          await page.getByRole("heading", { name: "Validation", exact: true }).waitFor()
+          const show = page.getByRole("button", { name: `Show notices of ${code}` })
+          if (await show.count()) await show.click()
+          const table = page.getByTestId(`notices-${code}`)
+          await table.waitFor({ timeout: 60_000 })
+          const bodyRows = table.locator("tbody tr:has([data-testid=notice-open-cell])")
+          await bodyRows.first().waitFor({ timeout: 60_000 })
+          if (pick === 0) picks = sampleRows(await bodyRows.count())
+          lap("table")
+          row.rowIndex = picks[pick]
+          row.rowsOnPage = await bodyRows.count()
+          const target = bodyRows.nth(picks[pick])
+          // The links load from the dataset: wait until the row's cell is settled.
+          const cell = target.getByTestId("notice-open-cell")
+          for (let waited = 0; waited < 30_000; waited += 250) {
+            const text = (await cell.innerText().catch(() => "")).trim()
+            if (text !== "…") break
+            await page.waitForTimeout(250)
+          }
+          lap("links")
+          // The cell's first text: the subject label, without an Edited badge.
+          row.subject = (
+            await target
+              .locator("td")
+              .nth(1)
+              .evaluate((td) => td.firstChild?.textContent ?? td.textContent)
+          ).trim()
+          row.subjectKey = subjectKeyOf(row.subject)
+          row.linksInFirstPage = await table.getByRole("link", { name: /^Open / }).count()
+          const link = cell.getByRole("link")
+          if (!(await link.count())) {
+            row.verdict = "NO-LINK"
+            row.reason = row.subject === "—" ? "no subject" : "no view for the subject"
+            if (pick === 0) await page.screenshot({ path: join(feedOut, `${shotBase}.png`) })
+            rows.push(row)
+            log(`    ${code} #${row.rowIndex}: ${row.verdict}`)
+            continue
+          }
+          row.label = await link.getAttribute("aria-label")
+          row.href = await link.getAttribute("href")
+          row.note =
+            (await cell
+              .getByTestId("link-note")
+              .innerText()
+              .catch(() => "")) || null
+          await link.click()
+          await page.waitForFunction(() => location.pathname !== "/validation", undefined, {
+            timeout: 30_000,
+          })
+          lap("landed")
+          const landed = new URL(page.url())
+          row.landed = landed.pathname + landed.search
+          // The ids the link selects: the trips of a compare, else the subject's id.
+          const params = landed.searchParams
+          const selectedParam = [
+            "selectedPathwayId",
+            "selectedNodeId",
+            "selectedStopId",
+            "selectedTripId",
+            "selectedServiceId",
+            "selectedRouteId",
+          ]
+            .map((name) => params.get(name))
+            .find(Boolean)
+            // The URL keeps a numeric-looking id as a JSON string ("1965216"): the view shows it bare.
+            ?.replace(/^"(.*)"$/, "$1")
+          const ids = params.get("compareTripIds")
+            ? [params.get("selectedTripId"), ...params.get("compareTripIds").split(",")]
+            : [selectedParam]
+          // A subject whose id is in the path (a station, a route): the label names it.
+          const labelId = /^Open \w+ (.+?)(?: compared)?$/.exec(row.label ?? "")?.[1]
+          const wanted = params.get("compareTripIds") ? ids : [selectedParam ?? labelId]
+          // A link that says it opens the closest place (a note) and selects nothing within it: the
+          // place opening, not Not Found, is what there is to check here; its status is checked below.
+          const closestPlace = !!row.note && !selectedParam
+          row.expected = wanted
+          // Wait for the view to show its selection (or give up after 45 s and record what is there).
+          let probe
+          for (let waited = 0; waited < 45_000; waited += 1000) {
+            probe = closestPlace
+              ? {
+                  selected: true,
+                  found: { closestPlace: landed.pathname },
+                  notFound: /Not Found/i.test(await bodyText(page)),
+                }
+              : await selectionProbe(page, landed, wanted)
+            if (probe.selected || probe.notFound) break
+            await page.waitForTimeout(1000)
+          }
+          lap("selected")
+          const subjectKeys = row.subjectKey
+            ? [
+                row.subjectKey,
+                ...(params.get("compareTripIds") && row.subjectKey.startsWith("trip:")
+                  ? ids.map((id) => `trip:${id}`)
+                  : []),
+              ]
+            : null
+          const status = await statusProbe(page, code, subjectKeys)
+          lap("status")
+          row.selected = probe.selected
+          row.selectedDetail = probe.found
+          row.statusPresent = status.present
+          row.statusShowsNotice = status.lists
+          row.statusListsCode = status.listsCode
+          row.statusExpanded = status.expanded
+          row.statusListsWhenOpened = status.listsWhenOpened
+          row.statusText = status.text
+          row.notFound = probe.notFound
+          if (probe.notFound) {
+            row.verdict = "WRONG"
+            row.reason = "Not Found"
+          } else if (!probe.selected) {
+            row.verdict = "WRONG"
+            row.reason = `the view does not show ${wanted.join(", ")} selected`
+          } else if (!status.present) {
+            row.verdict = "WRONG"
+            row.reason = "the view has no selection status"
+          } else if (!status.lists) {
+            row.verdict = "WRONG"
+            row.reason = status.listsWhenOpened
+              ? "the status lists the notice only once opened"
+              : status.listsCode
+                ? "the status lists this code, not for this subject"
+                : "the selection status does not list this notice"
+          } else if (row.note) {
+            row.verdict = "NOTE"
+            row.reason = row.note
+          } else {
+            row.verdict = "OK"
+            row.reason = "status lists the notice on arrival"
+          }
+          const shot = `${shotBase}.png`
+          await page.screenshot({ path: join(feedOut, shot) })
+          row.screenshot = join(feedOut.split("/").at(-1), shot)
+        } catch (error) {
           row.verdict = "WRONG"
-          row.reason = "Not Found"
-        } else if (!probe.selected) {
-          row.verdict = "WRONG"
-          row.reason = `the view does not show ${wanted.join(", ")} selected`
-        } else if (status.present && !status.lists && !row.note) {
-          row.verdict = "WRONG"
-          row.reason = "the selection status does not list this notice"
-        } else if (row.note) {
-          row.verdict = "NOTE"
-          row.reason = row.note
-        } else {
-          row.verdict = "OK"
-          row.reason = status.present ? "status lists the notice" : "view has no selection status"
+          row.reason = `harness error: ${String(error).split("\n")[0].slice(0, 200)}`
+          await page.screenshot({ path: join(feedOut, `${shotBase}-error.png`) }).catch(() => {})
         }
-        const shot = `${code}.png`
-        await page.screenshot({ path: join(feedOut, shot) })
-        row.screenshot = join(feedOut.split("/").at(-1), shot)
-      } catch (error) {
-        row.verdict = "WRONG"
-        row.reason = `harness error: ${String(error).split("\n")[0].slice(0, 200)}`
-        await page.screenshot({ path: join(feedOut, `${code}-error.png`) }).catch(() => {})
+        rows.push(row)
+        log(`    ${code} #${row.rowIndex}: ${row.verdict} ${row.landed ?? ""}`)
       }
-      rows.push(row)
-      log(`    ${code}: ${row.verdict} ${row.landed ?? ""}`)
     }
     return rows
   } finally {
@@ -426,11 +533,12 @@ const table = (rows) => {
     "code",
     "severity",
     "count",
+    "row",
     "subject",
     "link",
     "landed",
     "selected",
-    "status shows notice",
+    "status lists it on arrival",
     "verdict",
     "reason",
     "map preview: M",
@@ -444,6 +552,7 @@ const table = (rows) => {
         r.code,
         r.severity,
         r.count,
+        r.rowIndex,
         r.subject,
         r.label,
         r.landed,

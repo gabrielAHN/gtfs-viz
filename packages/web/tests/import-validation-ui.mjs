@@ -961,7 +961,8 @@ try {
         status: await statusText(page, /^Validation: /),
       }
       assert.equal(JSON.parse(tripUrl.searchParams.get("selectedTripId")), trip.id)
-      assert.match(s.entry.data.trip.status, /^Validation: \d+ infos?$/)
+      // Opened from its Open link the status is open, listing the notices after the counts.
+      assert.match(s.entry.data.trip.status, /^Validation: \d+ infos?\b/)
       await s.shot(page, "2-open-trip")
 
       // A service: the route's Service tab with the service selected.
@@ -3264,7 +3265,7 @@ try {
     )
     assert.equal(
       new URL(s.entry.data.wrongLocationType[0][1], "http://x").search,
-      "?selectedStationId=ST1",
+      "?selectedStationId=ST1&noticeCode=pathway_to_wrong_location_type&noticeSubject=pathway%3APW_WRONG",
     )
     s.entry.data.wrongLocationTypeNote = await noticeTable(page, "pathway_to_wrong_location_type")
       .getByTestId("link-note")
@@ -4618,7 +4619,10 @@ try {
         return { url: new URL(page.url()) }
       })()
       assert.equal(url.pathname, "/trips/table")
-      assert.equal(url.search, expectedSearch.replace(/selectedTripId=(\w+)/, "selectedTripId=$1"))
+      assert.equal(
+        url.search,
+        `${expectedSearch}&noticeCode=${code}&noticeSubject=trip%3A${selected}`,
+      )
       s.entry.data[key] = {
         landed: url.pathname + url.search,
         ...(await compareLanding(page, selected, compared, view)),
@@ -5804,6 +5808,257 @@ try {
         clearInterval(watch)
         await context.close()
       }
+    },
+  )
+  // --- agent/link-status scenarios ---
+  // Every Open link lands on a view whose selection status lists its notice, open on arrival with
+  // the notice first (the link carries noticeCode and noticeSubject): the services tab, the pathways
+  // flow (pathway panel, node panel, the station when the flow cannot draw the pathway), a trip with
+  // its shape, a platform with its boarding area, a two-trip compare, a subject with over ten notices.
+
+  // The selection statuses on screen: open or not, their text and the notices they list, in order.
+  const shownStatuses = (page) =>
+    page.locator("[data-validation-status]:visible").evaluateAll((els) =>
+      els.map((el) => ({
+        expanded: el.querySelector("button[aria-expanded]")?.getAttribute("aria-expanded") ?? null,
+        focus: el.getAttribute("data-notice-focus"),
+        text: el.innerText.replace(/\s+/g, " ").trim(),
+        items: [...el.querySelectorAll("li a[href]")].map((a) => {
+          const url = new URL(a.getAttribute("href"), location.origin)
+          return `${url.searchParams.get("subject")} ${url.searchParams.get("code")}`
+        }),
+      })),
+    )
+
+  // Waits until a status lists `code` for `subject` ("kind:id") without a click; returns that status.
+  const statusListing = async (page, code, subject, timeout = 60_000) => {
+    const item = `${subject} ${code}`
+    let statuses = []
+    for (let waited = 0; waited <= timeout; waited += 500) {
+      statuses = await shownStatuses(page)
+      const found = statuses.find((status) => status.items.includes(item))
+      if (found) return found
+      await page.waitForTimeout(500)
+    }
+    assert.fail(`no status lists ${item} on arrival: ${JSON.stringify(statuses).slice(0, 600)}`)
+  }
+
+  // The four looks of a landing: 1280 and 390 px, light and dark.
+  const statusShots = async (s, page, name) => {
+    for (const dark of [false, true]) {
+      await setTheme(page, dark)
+      for (const [width, height] of [
+        [1280, 900],
+        [390, 844],
+      ]) {
+        await page.setViewportSize({ width, height })
+        await page.waitForTimeout(400)
+        const status = page.locator("[data-validation-status][data-notice-focus]:visible").first()
+        await status.scrollIntoViewIfNeeded().catch(() => {})
+        await s.shot(page, `${name}-${width}-${dark ? "dark" : "light"}`, undefined, true)
+      }
+    }
+    await setTheme(page, false)
+    await page.setViewportSize({ width: 1280, height: 900 })
+  }
+
+  await scenario(
+    "57 a service notice lands on the services tab with the service's status open, listing it",
+    async (s) => {
+      const { page, context } = await linksSession()
+      const d = (s.entry.data = {})
+      const code = "service_has_no_active_day_of_the_week"
+      const { href, url } = await clickOpen(page, code, "Open service SV_NODAY")
+      d.href = href
+      d.landed = url.pathname + url.search
+      assert.equal(url.pathname, "/routes/service")
+      assert.equal(url.searchParams.get("selectedServiceId"), "SV_NODAY")
+      assert.equal(url.searchParams.get("noticeCode"), code)
+      assert.equal(url.searchParams.get("noticeSubject"), "service:SV_NODAY")
+      await landed(page, /SERVICE SV_NODAY/)
+      d.status = await statusListing(page, code, "service:SV_NODAY")
+      assert.equal(d.status.expanded, "true", "open on arrival")
+      assert.equal(d.status.focus, code)
+      assert.match(d.status.text, /^Validation: /)
+      assert.equal(d.status.items[0], `service:SV_NODAY ${code}`)
+      await statusShots(s, page, "57-service")
+      // Closed by the user, it stays closed; another service's status is closed on arrival.
+      await page
+        .locator("[data-validation-status]:visible button[aria-expanded=true]")
+        .first()
+        .click()
+      d.closed = (await shownStatuses(page))[0]
+      assert.equal(d.closed.expanded, "false")
+      await nav(page, "/routes/service?selectedRouteId=R1&selectedServiceId=SV1")
+      await page.waitForTimeout(3000)
+      d.plain = await shownStatuses(page)
+      assert.ok(
+        d.plain.every((status) => status.expanded !== "true"),
+        "a status not linked to is not opened",
+      )
+      await context.close()
+    },
+  )
+
+  await scenario(
+    "58 pathways flow: a pathway's and a node's status open in their panel; a pathway the flow cannot draw is listed by the station's",
+    async (s) => {
+      const { page, context } = await linksSession()
+      const d = (s.entry.data = {})
+      for (const [key, code, name, ready, subject] of [
+        [
+          "pathway",
+          "pathway_loop",
+          "Open pathway PW_LOOP",
+          /Pathway ID:? ?PW_LOOP\b/,
+          "pathway:PW_LOOP",
+        ],
+        [
+          "node",
+          "pathway_dangling_generic_node",
+          "Open stop G2",
+          /Node Information .*Stop ID:? ?G2\b/,
+          "stop:G2",
+        ],
+        [
+          "station",
+          "pathway_to_wrong_location_type",
+          "Open pathway PW_WRONG",
+          /Central Station/,
+          "pathway:PW_WRONG",
+        ],
+      ]) {
+        const { url } = await clickOpen(page, code, name)
+        assert.equal(url.pathname, "/stations/pathways/flow/column")
+        assert.equal(url.searchParams.get("noticeCode"), code)
+        assert.equal(url.searchParams.get("noticeSubject"), subject)
+        await landed(page, ready)
+        const status = await statusListing(page, code, subject)
+        d[key] = { landed: url.pathname + url.search, status }
+        assert.equal(status.expanded, "true", `${key}: open on arrival`)
+        assert.equal(status.items[0], `${subject} ${code}`, `${key}: the notice first`)
+        await statusShots(s, page, `58-${key}`)
+      }
+      // The station's status names each part it lists.
+      assert.match(d.station.status.text, /Pathway PW_WRONG/)
+      await context.close()
+    },
+  )
+
+  await scenario(
+    "59 a shape notice is listed by its trip's status under the shape; a boarding area's by its platform's",
+    async (s) => {
+      const { page, context } = await linksSession()
+      const d = (s.entry.data = {})
+      {
+        const { url } = await clickOpen(page, "single_shape_point", "Open shape SH_ONE")
+        assert.equal(url.searchParams.get("selectedTripId"), "T_zz_shape")
+        await landed(page, /T_zz_shape .*Timetable/)
+        d.shape = await statusListing(page, "single_shape_point", "shape:SH_ONE")
+        assert.equal(d.shape.expanded, "true")
+        assert.match(d.shape.text, /Shape SH_ONE/)
+        await statusShots(s, page, "59-shape")
+      }
+      {
+        const { url } = await clickOpen(page, "pathway_unreachable_location", "Open stop B1")
+        assert.equal(url.pathname, "/stations/parts/map")
+        assert.equal(url.searchParams.get("selectedNodeId"), "P2")
+        await landed(page, /Stop Id:? ?P2\b/)
+        d.boardingArea = await statusListing(page, "pathway_unreachable_location", "stop:B1")
+        assert.equal(d.boardingArea.expanded, "true")
+        assert.match(d.boardingArea.text, /Boarding 1 \(B1\)/)
+        await statusShots(s, page, "59-boarding-area")
+      }
+      // Without a link, a trip whose shape has no notice lists its own as before (no names).
+      await nav(page, "/trips/table?selectedTripId=T_zz_headsign")
+      await landed(page, /T_zz_headsign .*Timetable/)
+      await page.waitForTimeout(2000)
+      d.plainTrip = await shownStatuses(page)
+      assert.ok(d.plainTrip.length >= 1)
+      assert.doesNotMatch(d.plainTrip[0].text, /Trip T_zz_headsign|Shape /)
+      await context.close()
+    },
+  )
+
+  await scenario("60 a two-trip notice is listed open by the selected trip's status", async (s) => {
+    const { page, context } = await pairsSession("pairs", {})
+    const d = (s.entry.data = {})
+    for (const [code, name, trip] of [
+      [BLOCK, "Open trips T1 and T2 compared", "T1"],
+      ["duplicate_trips", "Open trips T10 and T11 compared", "T10"],
+    ]) {
+      await loadedNotices(page, code)
+      const link = noticeTable(page, code).getByRole("link", { name, exact: true })
+      await link.waitFor({ timeout: 60_000 })
+      await link.click()
+      await page.waitForFunction(() => location.pathname !== "/validation", undefined, {
+        timeout: 30_000,
+      })
+      const url = new URL(page.url())
+      assert.equal(url.searchParams.get("noticeSubject"), `trip:${trip}`)
+      const status = await statusListing(page, code, `trip:${trip}`)
+      d[code] = { landed: url.pathname + url.search, status }
+      assert.equal(status.expanded, "true")
+      await statusShots(s, page, `60-${code}`)
+    }
+    await context.close()
+  })
+
+  await scenario(
+    "61 over ten notices on one subject: the linked notice is listed first, the rest behind 'and N more'",
+    async (s) => {
+      const { page, context } = await linksSession()
+      const d = (s.entry.data = {})
+      // Twelve more notices about U1, ahead of its pathway_unreachable_location in the report.
+      await page.evaluate(() => {
+        const value = JSON.parse(sessionStorage.getItem("gtfs_validation_status"))
+        const extra = Array.from({ length: 12 }, (_, i) => ({
+          code: "same_name_and_description_for_stop",
+          severity: "WARNING",
+          filename: "stops.txt",
+          csvRowNumber: 100 + i,
+          notice: JSON.stringify({
+            csvRowNumber: 100 + i,
+            stopId: "U1",
+            stopName: "Platform unreachable",
+            stopDesc: "Platform unreachable",
+            fieldName: "stop_desc",
+          }),
+        }))
+        value.outcome.notices.unshift(...extra)
+        const row = value.outcome.summary.find(
+          (entry) => entry.code === "same_name_and_description_for_stop",
+        )
+        row.totalNotices += extra.length
+        value.outcome.counts.warnings += extra.length
+        sessionStorage.setItem("gtfs_validation_status", JSON.stringify(value))
+      })
+      await page.reload()
+      await menuButton(page).waitFor({ timeout: 120_000 })
+      // Without a link the status lists ten notices of U1, the linked one not among them.
+      await nav(page, "/stations/pathways/flow/column?selectedStationId=ST1&selectedNodeId=U1")
+      await landed(page, /Node Information .*Stop ID:? ?U1\b/)
+      const plain = statusLine(page)
+      await plain.waitFor({ timeout: 60_000 })
+      await page.waitForTimeout(1500)
+      d.plainBefore = (await shownStatuses(page))[0]
+      assert.equal(d.plainBefore.expanded, "false", "closed without a link")
+      await plain.getByRole("button").first().click()
+      d.plain = (await shownStatuses(page))[0]
+      assert.equal(d.plain.items.length, 10)
+      assert.ok(!d.plain.items.includes("stop:U1 pathway_unreachable_location"))
+      assert.match(d.plain.text, /and \d+ more/)
+      // From its Open link: listed first.
+      const { url } = await clickOpen(page, "pathway_unreachable_location", "Open stop U1")
+      d.landed = url.pathname + url.search
+      await landed(page, /Node Information .*Stop ID:? ?U1\b/)
+      d.linked = await statusListing(page, "pathway_unreachable_location", "stop:U1")
+      assert.equal(d.linked.expanded, "true")
+      assert.equal(d.linked.items.length, 10)
+      assert.equal(d.linked.items[0], "stop:U1 pathway_unreachable_location")
+      assert.match(d.linked.text, /and \d+ more/)
+      await statusShots(s, page, "61-over-ten")
+      await context.close()
     },
   )
 } catch (error) {
