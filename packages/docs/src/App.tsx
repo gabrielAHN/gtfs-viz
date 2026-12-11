@@ -1436,7 +1436,7 @@ function SideNav({
                           aria-current={
                             on ? (child.to.includes("#") ? "location" : "page") : undefined
                           }
-                          className={`-ml-px block break-words border-l-2 py-1 pl-6 pr-2 text-base leading-snug hover:underline ${underline} ${on ? "border-docs-accent font-semibold text-foreground" : "border-transparent text-muted-foreground"}`}
+                          className={`-ml-px block break-words border-l-2 py-1 pl-6 pr-2 text-base leading-snug hover:underline ${underline} ${!on ? "border-transparent text-muted-foreground" : child.to.includes("#") ? "border-docs-accent font-semibold text-foreground" : `rounded-md border-transparent ${currentPage}`}`}
                         >
                           {child.label}
                           {child.hint && (
