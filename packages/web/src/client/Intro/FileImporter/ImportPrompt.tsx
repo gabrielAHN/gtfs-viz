@@ -2,6 +2,7 @@
 // columns, GTFS Viz (what is imported, with the importer's dependency rules) and Validation (what is
 // validated, any subset), and each column's memory check for its ticked files as a chip. What each
 // file needs and what leaving it out disables sit behind the Details toggle, not on every row.
+import { useEffect, useRef, type RefObject } from "react"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { CLI_DOCS_URL } from "@/lib/links"
@@ -34,7 +35,84 @@ export type ImportPromptProps = {
   onValidatedChange: (name: GTFSImportFileName, checked: boolean) => void
   onRecommended: () => void
   onStart: () => void
+  // Cancel, the Cancel button and Escape alike.
   onCancel: () => void
+  // The dialog element, for the report dialog to give focus back to (it can open over the prompt).
+  dialogRef?: RefObject<HTMLDivElement>
+}
+
+const FOCUSABLE =
+  'button:not([disabled]), a[href], input:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
+
+// The prompt's focusable elements in tab order (DOM order: no positive tabindex here), visible ones only
+// (the closed Details' content is not).
+const focusables = (dialog: HTMLElement) =>
+  [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
+    (el) => el.getClientRects().length > 0 && !el.closest("details:not([open]) > :not(summary)"),
+  )
+
+// Where focus goes when the prompt opens: the first file's checkbox, else the start button.
+const initialTarget = (dialog: HTMLElement) =>
+  dialog.querySelector<HTMLElement>('button[role="checkbox"]:not([disabled])') ??
+  dialog.querySelector<HTMLElement>('[data-testid="import-prompt-start"]:not([disabled])') ??
+  focusables(dialog)[0] ??
+  dialog
+
+// Another dialog over the prompt (the failed import's report, a Radix dialog in a portal): it owns
+// the keyboard while it is open.
+const otherDialogOpen = (dialog: HTMLElement) =>
+  [...document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"]')].some(
+    (el) => el !== dialog && !dialog.contains(el) && el.dataset.state !== "closed",
+  )
+
+// A modal's keyboard rules without moving the prompt into a portal (Radix Dialog would put it in
+// document.body above the report dialog that can open over it, and block that dialog's pointer
+// events): focus moves in on open, Tab and Shift+Tab wrap inside, Escape is Cancel.
+function useModalKeyboard(dialogRef: RefObject<HTMLDivElement>, onCancel: () => void) {
+  const cancelRef = useRef(onCancel)
+  cancelRef.current = onCancel
+  useEffect(() => {
+    const dialog = dialogRef.current
+    if (!dialog) return
+    if (!otherDialogOpen(dialog)) initialTarget(dialog).focus()
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || otherDialogOpen(dialog)) return
+      if (event.key === "Escape") {
+        event.preventDefault()
+        cancelRef.current()
+        return
+      }
+      if (event.key !== "Tab") return
+      const items = focusables(dialog)
+      if (items.length === 0) {
+        event.preventDefault()
+        dialog.focus()
+        return
+      }
+      const first = items[0]
+      const last = items[items.length - 1]
+      const active = document.activeElement as HTMLElement | null
+      const inside = active !== null && active !== dialog && dialog.contains(active)
+      if (!inside || (event.shiftKey ? active === first : active === last)) {
+        event.preventDefault()
+        ;(event.shiftKey ? last : first).focus()
+      }
+    }
+    // Focus that lands outside (a click on the page behind, script) comes back in.
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target as Node | null
+      if (!target || dialog.contains(target) || otherDialogOpen(dialog)) return
+      if (target instanceof Element && target.closest('[role="dialog"], [role="alertdialog"]'))
+        return
+      initialTarget(dialog).focus()
+    }
+    document.addEventListener("keydown", onKeyDown)
+    document.addEventListener("focusin", onFocusIn)
+    return () => {
+      document.removeEventListener("keydown", onKeyDown)
+      document.removeEventListener("focusin", onFocusIn)
+    }
+  }, [dialogRef])
 }
 
 // A column's memory check: "GTFS Viz 856 MB / 4.3 GB · fits". Says "too large" in words, not
@@ -80,7 +158,11 @@ export default function ImportPrompt({
   onRecommended,
   onStart,
   onCancel,
+  dialogRef: outerRef,
 }: ImportPromptProps) {
+  const ownRef = useRef<HTMLDivElement>(null)
+  const dialogRef = outerRef ?? ownRef
+  useModalKeyboard(dialogRef, onCancel)
   const state = promptState(plan, imported, validated, validatedLocked)
   const importing = state.imported.length > 0
   const available = (name: string) =>
@@ -97,11 +179,19 @@ export default function ImportPrompt({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-2 backdrop-blur-sm sm:p-4">
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="import-prompt-heading"
         aria-describedby="import-prompt-reason"
-        className="flex max-h-[92vh] w-full max-w-xl flex-col rounded-lg border border-yellow-400 bg-yellow-50 text-left shadow-lg dark:border-yellow-500/60 dark:bg-background"
+        tabIndex={-1}
+        data-import-prompt=""
+        // Focus given to the dialog itself (the report dialog's return target) goes to the first file.
+        onFocus={(event) => {
+          if (event.target === event.currentTarget && !otherDialogOpen(event.currentTarget))
+            initialTarget(event.currentTarget).focus()
+        }}
+        className="flex max-h-[92vh] w-full max-w-xl flex-col rounded-lg border outline-none border-yellow-400 bg-yellow-50 text-left shadow-lg dark:border-yellow-500/60 dark:bg-background"
       >
         <div className="shrink-0 space-y-2 px-3 pb-2 pt-3 sm:px-4">
           <h2
