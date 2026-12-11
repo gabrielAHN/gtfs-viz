@@ -76,7 +76,7 @@ export default function UploadFile({
           "flex w-full flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed px-4 py-6 text-center ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
           dragging
             ? "border-primary bg-primary/15"
-            : "border-border bg-background hover:border-primary hover:bg-muted/40",
+            : "border-muted-foreground/60 bg-background hover:border-primary hover:bg-muted/40",
         )}
       >
         <BiUpload aria-hidden="true" className="h-6 w-6 text-muted-foreground" />

@@ -93,6 +93,12 @@
 //   45 stop_times.txt left out: the section is a straight line between its two stops with the note "Trip
 //     path not shown: stop_times.txt was not imported"; notices about stop-time rows have no toggle
 //   46 the previews at 390x844 and in the dark theme fit the viewport
+//   53-55 the compact upload / validate tab (agent/landing-slim):
+//   53 the landing panel: wordmark title and tagline, the one-line mode switch, the drop zone (click,
+//     Tab + Enter, a dropped zip), the example list, small corner buttons; fits 1280x900 and 390x844
+//   54 the memory prompt: one-sentence reason, two chips, a one-line row per file, Details collapsed,
+//     at most 60% of 1280x900
+//   55 the progress card (Skip validation, Cancel) and the error card (Details collapsed, Try again)
 // Writes <out>/result.json, the screenshots and the downloaded report files.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
@@ -177,7 +183,9 @@ const openApp = async (viewport = { width: 1280, height: 900 }) => {
   await page.clock.setFixedTime(DAY)
   const seen = requests.length
   await page.goto(app)
-  await page.getByRole("button", { name: "Upload GTFS Zip File" }).waitFor({ timeout: 180_000 })
+  await page
+    .getByRole("button", { name: "Upload GTFS zip", exact: true })
+    .waitFor({ timeout: 180_000 })
   // The app loads gtfs into its database at start; wait for that before importing.
   for (let waited = 0; !requests.slice(seen).some((url) => url.includes("gtfs.duckdb")); ) {
     if ((waited += 250) > 180_000) throw new Error("the app never loaded the gtfs extension")
@@ -1306,7 +1314,9 @@ try {
     await page.getByText(/^Validating bart-ok\.zip: /).waitFor({ timeout: 120_000 })
     await s.shot(page, "6-validating")
     await page.getByRole("button", { name: "Cancel" }).click()
-    await page.getByRole("button", { name: "Upload GTFS Zip File" }).waitFor({ timeout: 120_000 })
+    await page
+      .getByRole("button", { name: "Upload GTFS zip", exact: true })
+      .waitFor({ timeout: 120_000 })
     await page.waitForTimeout(3000)
     s.entry.data = {
       url: page.url(),
@@ -1641,7 +1651,9 @@ try {
       await item.waitFor()
       const clicked = Date.now()
       await item.click()
-      await page.getByRole("button", { name: "Upload GTFS Zip File" }).waitFor({ timeout: 60_000 })
+      await page
+        .getByRole("button", { name: "Upload GTFS zip", exact: true })
+        .waitFor({ timeout: 60_000 })
       await untilClosed(run, wholeMs + 10_000)
       s.entry.data = {
         wholeMs,
@@ -2715,7 +2727,9 @@ try {
     await page.clock.setFixedTime(DAY)
     const seen = requests.length
     await page.goto(app)
-    await page.getByRole("button", { name: "Upload GTFS Zip File" }).waitFor({ timeout: 180_000 })
+    await page
+      .getByRole("button", { name: "Upload GTFS zip", exact: true })
+      .waitFor({ timeout: 180_000 })
     for (let waited = 0; !requests.slice(seen).some((url) => url.includes("gtfs.duckdb")); ) {
       if ((waited += 250) > 180_000) throw new Error("the app never loaded the gtfs extension")
       await page.waitForTimeout(250)
@@ -2876,7 +2890,7 @@ try {
       if (o.cancel) {
         await page.getByRole("button", { name: "Cancel" }).click()
         await page
-          .getByRole("button", { name: "Upload GTFS Zip File" })
+          .getByRole("button", { name: "Upload GTFS zip", exact: true })
           .waitFor({ timeout: 60_000 })
         await page.waitForTimeout(3000)
         d.afterCancel = {
@@ -3823,7 +3837,9 @@ try {
     await page.clock.setFixedTime(DAY)
     const seen = requests.length
     await page.goto(app)
-    await page.getByRole("button", { name: "Upload GTFS Zip File" }).waitFor({ timeout: 180_000 })
+    await page
+      .getByRole("button", { name: "Upload GTFS zip", exact: true })
+      .waitFor({ timeout: 180_000 })
     for (let waited = 0; !requests.slice(seen).some((url) => url.includes("gtfs.duckdb")); ) {
       if ((waited += 250) > 180_000) throw new Error("the app never loaded the gtfs extension")
       await page.waitForTimeout(250)
@@ -3905,7 +3921,7 @@ try {
     await modeRadio(page, name).click()
     assert.deepEqual(await modeChecked(page), [name], `${name} chosen`)
   }
-  // The toggle, the Upload button and the Example Datasets select: their boxes.
+  // The toggle, the Upload drop zone and the example list: their boxes.
   const landingBoxes = (page) =>
     page.evaluate(() => {
       const box = (el) => {
@@ -3913,24 +3929,24 @@ try {
         return { left: Math.round(r.left), right: Math.round(r.right), width: Math.round(r.width) }
       }
       const group = document.querySelector('[role="radiogroup"]')
-      const upload = [...document.querySelectorAll("button")].find((b) =>
-        b.textContent.includes("Upload GTFS Zip File"),
-      )
-      const select = [...document.querySelectorAll('button[role="combobox"]')][0]
+      const upload = document.querySelector('[data-testid="upload-dropzone"]')
+      const examples = document.querySelector('[data-testid="example-datasets"]')
       return {
         viewport: window.innerWidth,
         scroll: document.documentElement.scrollWidth,
         group: box(group),
         upload: box(upload),
-        select: select ? box(select) : null,
+        examples: examples ? box(examples) : null,
         groupAbove: group.getBoundingClientRect().bottom <= upload.getBoundingClientRect().top,
       }
     })
-  const ENOUGH =
-    /^Should fit \(about \d+(\.\d+)? (MB|GB) of an estimated \d+(\.\d+)? (MB|GB) the browser can use\)\.$/
-  const FITS = /^About \d+(\.\d+)? (MB|GB) of \d+(\.\d+)? (MB|GB) estimated; fits\.$/
-  const NOT_ENOUGH =
-    /^Probably too large to validate \(about \d+(\.\d+)? (MB|GB) of an estimated \d+(\.\d+)? (MB|GB) the browser can use\): untick stop_times\.txt or use gtfs-tools validate\.$/
+  // A column's chip: "<the ticked files' estimate> / <the column's limit> · fits | too large".
+  const ENOUGH = /^\d+(\.\d+)? (MB|GB) \/ \d+(\.\d+)? (MB|GB) · fits$/
+  const FITS = ENOUGH
+  const NOT_ENOUGH = /^\d+(\.\d+)? (MB|GB) \/ \d+(\.\d+)? (MB|GB) · too large$/
+  // The way out, under the buttons, when the validation is too large.
+  const NOT_ENOUGH_BLOCKED =
+    "Too large to validate in the browser: untick stop_times.txt or use gtfs-tools validate."
   // BART_FILES (above): bart-ok.zip's files.
   const noOverflow = (page) =>
     page.evaluate(() => {
@@ -3967,13 +3983,10 @@ try {
         assert.deepEqual(d.recommended.validate.sort(), [...everyButStopTimes].sort())
         assert.match(d.recommended.importCheck, FITS)
         assert.match(d.recommended.validationCheck, ENOUGH)
-        assert.match(
-          d.recommended.validationCheck,
-          / of an estimated 100 MB the browser can use\)\.$/,
-        )
+        assert.match(d.recommended.validationCheck, / \/ 100 MB · fits$/)
         // The browser's navigator.deviceMemory (GiB; it can only lower the budget).
         d.deviceMemory = await page.evaluate(() => navigator.deviceMemory ?? null)
-        assert.equal(d.recommended.label, "Import and validate")
+        assert.equal(d.recommended.label, "Import + validate")
         assert.equal(d.recommended.disabled, false)
         assert.equal(await stored(page), null, "nothing validated before the answer")
         await s.shot(page, "32-prompt")
@@ -3982,12 +3995,13 @@ try {
         await page.getByRole("checkbox", { name: "Validate stop_times.txt", exact: true }).click()
         d.validateAll = await promptChecks(page)
         assert.match(d.validateAll.validationCheck, NOT_ENOUGH)
+        assert.equal(d.validateAll.blocked, NOT_ENOUGH_BLOCKED)
         assert.equal(d.validateAll.validationFits, "false")
         assert.equal(d.validateAll.disabled, true)
         // The import of every file is over the (lowered) import limit.
         await page.getByRole("checkbox", { name: "Import stop_times.txt", exact: true }).click()
         d.importAll = await promptChecks(page)
-        assert.match(d.importAll.importCheck, /; too large\.$/)
+        assert.match(d.importAll.importCheck, / · too large$/)
         assert.equal(d.importAll.importFits, "false")
         assert.equal(d.importAll.disabled, true)
         await s.shot(page, "32-too-large")
@@ -4003,16 +4017,16 @@ try {
         // An empty column: no validation, or no import; both empty: nothing to start.
         await setColumn(page, "validate", [])
         d.importOnly = await promptChecks(page)
-        assert.equal(d.importOnly.label, "Import only")
-        assert.equal(d.importOnly.validationCheck, "Nothing is validated.")
+        assert.equal(d.importOnly.label, "Import")
+        assert.equal(d.importOnly.validationCheck, "Nothing validated")
         assert.equal(d.importOnly.disabled, false)
         await setColumn(page, "import", [])
         d.nothing = await promptChecks(page)
         assert.equal(d.nothing.disabled, true)
-        assert.equal(d.nothing.importCheck, "Nothing is imported.")
+        assert.equal(d.nothing.importCheck, "Nothing imported")
         await setColumn(page, "validate", ["stop_times.txt"])
         d.validateOnly = await promptChecks(page)
-        assert.equal(d.validateOnly.label, "Validate only")
+        assert.equal(d.validateOnly.label, "Validate")
         assert.match(d.validateOnly.validationCheck, ENOUGH)
         assert.equal(d.validateOnly.disabled, false)
 
@@ -4024,7 +4038,7 @@ try {
         assert.deepEqual(d.overflow390, { page: true, dialog: true, outside: 0 })
         await s.shot(page, "32-prompt-390")
         await page.getByRole("button", { name: "Cancel", exact: true }).click()
-        await page.getByRole("button", { name: "Upload GTFS Zip File" }).waitFor()
+        await page.getByRole("button", { name: "Upload GTFS zip", exact: true }).waitFor()
         assert.equal(await stored(page), null)
       } finally {
         await context.close()
@@ -4043,7 +4057,7 @@ try {
         // select, above them, nothing wider than the screen.
         d.radios = await modeGroup(page).getByRole("radio").count()
         assert.equal(d.radios, 3)
-        assert.deepEqual(await modeChecked(page), ["Import and validate"])
+        assert.deepEqual(await modeChecked(page), ["Import + validate"])
         d.landing1280 = await landingBoxes(page)
         await s.shot(page, "33-landing-mode")
         await page.setViewportSize({ width: 390, height: 844 })
@@ -4055,30 +4069,30 @@ try {
           assert.ok(at.scroll <= at.viewport, "no horizontal scroll")
           assert.ok(at.groupAbove, "the toggle comes before the dataset choices")
           assert.ok(Math.abs(at.group.width - at.upload.width) <= 2, "toggle width = Upload")
-          assert.ok(Math.abs(at.group.width - at.select.width) <= 2, "toggle width = select")
+          assert.ok(Math.abs(at.group.width - at.examples.width) <= 2, "toggle width = examples")
           assert.ok(at.group.right <= at.viewport)
         }
         // The arrow keys move the choice.
-        await modeRadio(page, "Import and validate").focus()
+        await modeRadio(page, "Import + validate").focus()
         await page.keyboard.press("ArrowRight")
-        assert.deepEqual(await modeChecked(page), ["Import only"])
+        assert.deepEqual(await modeChecked(page), ["Import"])
         await page.keyboard.press("ArrowLeft")
-        assert.deepEqual(await modeChecked(page), ["Import and validate"])
+        assert.deepEqual(await modeChecked(page), ["Import + validate"])
         // Not persisted: a reload is a new visit, back to Import and validate.
-        await chooseMode(page, "Validate only")
+        await chooseMode(page, "Validate")
         await page.reload()
         await page
-          .getByRole("button", { name: "Upload GTFS Zip File" })
+          .getByRole("button", { name: "Upload GTFS zip", exact: true })
           .waitFor({ timeout: 180_000 })
         await page.waitForTimeout(1500)
-        assert.deepEqual(await modeChecked(page), ["Import and validate"], "reset on reload")
-        await chooseMode(page, "Validate only")
+        assert.deepEqual(await modeChecked(page), ["Import + validate"], "reset on reload")
+        await chooseMode(page, "Validate")
 
         await upload(page, BART)
         await page.getByTestId("import-mode-progress").waitFor({ timeout: 120_000 })
         d.progressMode = await page.getByTestId("import-mode-progress").textContent()
         await s.shot(page, "33-progress-mode")
-        assert.equal(d.progressMode, "Mode: Validate only")
+        assert.equal(d.progressMode, "Mode: Validate")
         const report = page.getByRole("dialog", { name: "Validation report" })
         await report.waitFor({ timeout: 600_000 })
         await page.waitForTimeout(1000)
@@ -4111,10 +4125,10 @@ try {
         })
         assert.ok(d.stopsRows === 0 || d.stopsRows === "no table", `stops: ${d.stopsRows}`)
         await page.keyboard.press("Escape")
-        await page.getByRole("button", { name: "Upload GTFS Zip File" }).waitFor()
+        await page.getByRole("button", { name: "Upload GTFS zip", exact: true }).waitFor()
         // The landing page stays, the toggle still on Validate only.
         d.afterReport = await modeChecked(page)
-        assert.deepEqual(d.afterReport, ["Validate only"])
+        assert.deepEqual(d.afterReport, ["Validate"])
       } finally {
         await context.close()
       }
@@ -4122,7 +4136,7 @@ try {
       // Validation that does not fit: the prompt, its GTFS Viz column empty, Validation recommended.
       const second = await openHookedApp({ validationBudget: BART_VALIDATION_BUDGET })
       try {
-        await chooseMode(second.page, "Validate only")
+        await chooseMode(second.page, "Validate")
         await upload(second.page, BART)
         await promptHeading(second.page).waitFor({ timeout: 300_000 })
         d.preset = {
@@ -4133,7 +4147,7 @@ try {
         assert.deepEqual(d.preset.import, [])
         assert.ok(!d.preset.validate.includes("stop_times.txt"))
         assert.ok(d.preset.validate.includes("stops.txt"))
-        assert.equal(d.preset.label, "Validate only")
+        assert.equal(d.preset.label, "Validate")
         assert.equal(d.preset.disabled, false)
         await s.shot(second.page, "33-prompt-validate-only")
         await second.page.getByRole("button", { name: "Cancel", exact: true }).click()
@@ -4152,7 +4166,7 @@ try {
         // Dark theme for this run's screenshots (landing, prompt at 1280 and 390).
         await page.getByTitle("Switch to dark mode").first().click()
         await page.waitForFunction(() => document.documentElement.classList.contains("dark"))
-        await chooseMode(page, "Import only")
+        await chooseMode(page, "Import")
         await s.shot(page, "34-landing-dark")
         await page.setViewportSize({ width: 390, height: 844 })
         await page.waitForTimeout(300)
@@ -4167,7 +4181,7 @@ try {
         }
         assert.deepEqual(d.preset.validate, [])
         assert.ok(!d.preset.import.includes("stop_times.txt"))
-        assert.equal(d.preset.label, "Import only")
+        assert.equal(d.preset.label, "Import")
         assert.equal(d.preset.validationCheck, "Nothing is validated.")
         // Recommended keeps the mode: it fills the GTFS Viz column only.
         await page.getByRole("button", { name: "Recommended", exact: true }).click()
@@ -4261,7 +4275,7 @@ try {
         }
         assert.ok(!d.columns.import.includes("pathways.txt"))
         assert.ok(d.columns.validate.includes("pathways.txt"))
-        assert.equal(d.columns.label, "Import and validate")
+        assert.equal(d.columns.label, "Import + validate")
         await s.shot(page, "35-prompt")
         await page.getByTestId("import-prompt-start").click()
         await waitForAppOrFailure(page)
@@ -4389,7 +4403,7 @@ try {
       const d = (s.entry.data = {})
       const { context, page } = await openHookedApp({})
       try {
-        assert.deepEqual(await modeChecked(page), ["Import and validate"])
+        assert.deepEqual(await modeChecked(page), ["Import + validate"])
         let prompts = 0
         const watch = setInterval(async () => {
           prompts += await promptHeading(page)
@@ -5297,7 +5311,7 @@ try {
       const first = await openApp()
       try {
         const { page } = first
-        await chooseMode(page, "Validate only")
+        await chooseMode(page, "Validate")
         await upload(page, NO_STOPS)
         const report = page.getByRole("dialog", { name: "Validation report" })
         await report.waitFor({ timeout: 300_000 })
@@ -5330,7 +5344,7 @@ try {
       const second = await openApp()
       try {
         const { page } = second
-        await chooseMode(page, "Import only")
+        await chooseMode(page, "Import")
         await upload(page, NO_STOPS)
         await page.getByText("File Validation Error", { exact: true }).first().waitFor({
           timeout: 180_000,
@@ -5409,6 +5423,259 @@ try {
       s.entry.data.landed = url.pathname + url.search
       await s.shot(page, "52-landed")
       await context.close()
+    },
+  )
+  // --- agent/landing-slim scenarios ---
+  // The compact upload / validate tab: the landing panel, the memory prompt, the progress card and
+  // the error card. Sizes at 1280x900 (and 390x844 for the landing page).
+  const rectOf = (page, selector) =>
+    page.evaluate((selector) => {
+      const el = document.querySelector(selector)
+      if (!el) return null
+      const r = el.getBoundingClientRect()
+      return {
+        top: Math.round(r.top),
+        bottom: Math.round(r.bottom),
+        width: Math.round(r.width),
+        height: Math.round(r.height),
+      }
+    }, selector)
+  const dropZone = (page) => page.getByRole("button", { name: "Upload GTFS zip", exact: true })
+
+  await scenario(
+    "53 compact landing: wordmark title and tagline, one-line mode switch, drop zone (click, keys, drop), example list, small corner buttons; 1280 and 390 px",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const { context, page } = await openHookedApp()
+      try {
+        for (const [width, height] of [
+          [1280, 900],
+          [390, 844],
+        ]) {
+          await page.setViewportSize({ width, height })
+          await page.waitForTimeout(300)
+          const at = await page.evaluate(() => {
+            const box = (el) => {
+              const r = el.getBoundingClientRect()
+              return {
+                top: Math.round(r.top),
+                bottom: Math.round(r.bottom),
+                width: Math.round(r.width),
+                height: Math.round(r.height),
+              }
+            }
+            const h1 = document.querySelector("h1")
+            const examples = document.querySelector('[data-testid="example-datasets"]')
+            return {
+              h1: box(h1),
+              tagline: h1.nextElementSibling?.textContent ?? null,
+              radios: [...document.querySelectorAll('[role="radio"]')].map((r) => ({
+                text: r.textContent,
+                height: Math.round(r.getBoundingClientRect().height),
+              })),
+              zone: box(document.querySelector('[data-testid="upload-dropzone"]')),
+              examples: box(examples),
+              corner: ["GitHub", "Docs"]
+                .map((name) => document.querySelector(`[aria-label="${name}"]`))
+                .concat(document.querySelector('[title^="Switch to"]'))
+                .map((el) => box(el).width),
+              // 2rem (h-8; the root font is not 16 px), was h-10.
+              rem2: Math.round(2 * parseFloat(getComputedStyle(document.documentElement).fontSize)),
+              content:
+                box(h1).top <= box(examples).bottom ? box(examples).bottom - box(h1).top : null,
+              scrollX: document.documentElement.scrollWidth > window.innerWidth,
+              scrollY: document.documentElement.scrollHeight > window.innerHeight,
+            }
+          })
+          d[`at${width}`] = at
+          assert.ok(at.h1.height <= 64, `${width}: the title is wordmark size (${at.h1.height}px)`)
+          assert.equal(at.tagline, "View, edit and validate GTFS feeds in your browser.")
+          assert.deepEqual(
+            at.radios.map((r) => r.text),
+            ["Import + validate", "Import", "Validate"],
+          )
+          for (const radio of at.radios)
+            assert.ok(radio.height <= 32, `${width}: ${radio.text} on one line`)
+          assert.ok(at.zone.width <= 400, `${width}: the panel is compact`)
+          assert.ok(at.content <= 420, `${width}: title to examples ${at.content}px`)
+          for (const w of at.corner) assert.ok(w <= at.rem2, `${width}: corner button ${w}px`)
+          assert.equal(at.scrollX, false, `${width}: no horizontal scroll`)
+          assert.equal(at.scrollY, false, `${width}: the landing page fits without scrolling`)
+          await s.shot(page, `53-landing-${width}`)
+        }
+        await page.setViewportSize({ width: 1280, height: 900 })
+
+        // The examples: a list of six buttons under "Or try an example".
+        const examples = page.getByRole("list", { name: "Or try an example" })
+        d.examples = await examples.getByRole("button").allTextContents()
+        assert.deepEqual(d.examples, [
+          "NYC Subway",
+          "Chicago CTA",
+          "Boston MBTA",
+          "San Diego Metro",
+          "Budapest Metro",
+          "Paris Metro",
+        ])
+
+        // The drop zone by keyboard: Tab from the mode switch, a focus ring, Enter opens the picker.
+        await modeRadio(page, "Import + validate").focus()
+        await page.keyboard.press("Tab")
+        d.focused = await page.evaluate(() => ({
+          name: document.activeElement?.getAttribute("aria-label"),
+          description: document.getElementById(
+            document.activeElement?.getAttribute("aria-describedby") ?? "",
+          )?.textContent,
+          ring: getComputedStyle(document.activeElement).boxShadow,
+        }))
+        assert.equal(d.focused.name, "Upload GTFS zip")
+        assert.equal(d.focused.description, "or drop it here")
+        assert.notEqual(d.focused.ring, "none", "a focus ring")
+        await s.shot(page, "53-dropzone-focus")
+        const chooser = page.waitForEvent("filechooser", { timeout: 10_000 })
+        await page.keyboard.press("Enter")
+        d.chooserOpened = Boolean(await chooser)
+        assert.ok(d.chooserOpened, "Enter opens the file picker")
+
+        // A zip dropped on the zone: the highlight while it is over it, then the import starts
+        // with the mode chosen; Cancel brings the landing page back.
+        const bytes = (await readFile(BART)).toString("base64")
+        const dataTransfer = await page.evaluateHandle((b64) => {
+          const raw = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
+          const transfer = new DataTransfer()
+          transfer.items.add(new File([raw], "bart-ok.zip", { type: "application/zip" }))
+          return transfer
+        }, bytes)
+        const zone = page.getByTestId("upload-dropzone")
+        await zone.dispatchEvent("dragenter", { dataTransfer })
+        await zone.dispatchEvent("dragover", { dataTransfer })
+        d.dragging = await zone.getAttribute("data-dragging")
+        assert.equal(d.dragging, "true")
+        await s.shot(page, "53-dropzone-dragging")
+        await zone.dispatchEvent("drop", { dataTransfer })
+        await page
+          .getByText(/^Validating bart-ok\.zip: /)
+          .first()
+          .waitFor({ timeout: 120_000 })
+        d.dropped = await page.getByTestId("import-mode-progress").textContent()
+        assert.equal(d.dropped, "Mode: Import + validate")
+        await page.getByRole("button", { name: "Cancel", exact: true }).click()
+        await dropZone(page).waitFor({ timeout: 120_000 })
+        assert.equal(await stored(page), null, "cancelled: nothing stored")
+      } finally {
+        await context.close()
+      }
+    },
+  )
+
+  await scenario(
+    "54 compact memory prompt: one-line reason, two chips, a row per file, details collapsed, at most 60% of 1280x900",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const { context, page } = await openHookedApp({ importLimit: BART_LIMIT })
+      try {
+        await upload(page, BART)
+        await promptHeading(page).waitFor({ timeout: 300_000 })
+        await page.waitForTimeout(500)
+        const dialog = page.locator('[aria-labelledby="import-prompt-heading"]')
+        d.box = await rectOf(page, '[aria-labelledby="import-prompt-heading"]')
+        d.reason = await page.locator("#import-prompt-reason").textContent()
+        d.chips = await promptChecks(page)
+        d.rows = await dialog.locator("tbody tr").evaluateAll((rows) =>
+          rows.map((row) => ({
+            file: row.dataset.file,
+            height: Math.round(row.getBoundingClientRect().height),
+          })),
+        )
+        d.detailsOpen = await dialog
+          .locator("details")
+          .first()
+          .evaluate((el) => el.open)
+        d.scrolls = await dialog.evaluate((el) =>
+          [...el.querySelectorAll("*")].some(
+            (child) =>
+              child.scrollHeight > child.clientHeight + 1 &&
+              getComputedStyle(child).overflowY === "auto",
+          ),
+        )
+        assert.ok(d.box.height <= 540, `the prompt is ${d.box.height}px tall (at most 60% of 900)`)
+        assert.equal(d.scrolls, false, "nothing scrolls inside the prompt")
+        assert.equal(d.reason.trim().split(/(?<=\.)\s/).length, 1, "a one-sentence reason")
+        assert.match(d.chips.importCheck, FITS)
+        assert.match(d.chips.validationCheck, ENOUGH)
+        assert.equal(d.chips.label, "Import + validate")
+        assert.ok(d.rows.length >= 7)
+        for (const row of d.rows)
+          assert.ok(row.height <= 40, `${row.file}: one line (${row.height}px)`)
+        assert.equal(d.detailsOpen, false, "the details start collapsed")
+        await s.shot(page, "54-prompt")
+
+        // The details: what leaving a file out disables, what each file needs.
+        await dialog.locator("details > summary").click()
+        d.summary = await dialog.locator("details > summary").textContent()
+        d.impacts = await page.getByTestId("import-prompt-impacts").innerText()
+        assert.equal(d.summary, "Details · 1 feature disabled")
+        assert.match(d.impacts, /stop_times\.txt left out: Trip stop sequences disabled/)
+        await s.shot(page, "54-prompt-details")
+
+        // 390 px: nothing wider than the screen.
+        await page.setViewportSize({ width: 390, height: 844 })
+        await page.waitForTimeout(400)
+        d.overflow390 = await noOverflow(page)
+        assert.deepEqual(d.overflow390, { page: true, dialog: true, outside: 0 })
+        await s.shot(page, "54-prompt-390")
+        await page.getByRole("button", { name: "Cancel", exact: true }).click()
+        await dropZone(page).waitFor({ timeout: 60_000 })
+      } finally {
+        await context.close()
+      }
+    },
+  )
+
+  await scenario(
+    "55 compact progress card and error card: one card each, Skip validation and Cancel, details collapsed, Try again",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const { context, page } = await openHookedApp()
+      try {
+        await upload(page, BART)
+        await page
+          .getByText(/^Validating bart-ok\.zip: /)
+          .first()
+          .waitFor({ timeout: 120_000 })
+        d.progress = await rectOf(page, '[data-testid="import-progress"]')
+        const card = page.getByTestId("import-progress")
+        d.progressButtons = await card.getByRole("button").allTextContents()
+        assert.ok(d.progress.height <= 140, `the progress card is ${d.progress.height}px tall`)
+        assert.ok(d.progress.width <= 400)
+        assert.deepEqual(d.progressButtons, ["Skip validation", "Cancel"])
+        await s.shot(page, "55-progress")
+        await card.getByRole("button", { name: "Cancel", exact: true }).click()
+        await dropZone(page).waitFor({ timeout: 120_000 })
+
+        await upload(page, feed("bart-no-stops.zip"))
+        const report = page.getByRole("dialog", { name: "Validation report" })
+        await report.waitFor({ timeout: 300_000 })
+        await report.getByRole("button", { name: "Close" }).click()
+        await report.waitFor({ state: "detached", timeout: 10_000 })
+        const error = page.getByTestId("import-error")
+        d.error = await rectOf(page, '[data-testid="import-error"]')
+        d.errorText = (await error.innerText()).split("\n").filter(Boolean)
+        d.errorButtons = await error.getByRole("button").allTextContents()
+        d.errorDetailsOpen = await page
+          .getByTestId("import-error-details")
+          .evaluate((el) => el.open)
+        assert.equal(d.errorText[0], "File Validation Error")
+        assert.equal(d.errorText[1], "Nothing was imported. Choose another GTFS zip.")
+        assert.equal(d.errorDetailsOpen, false)
+        assert.deepEqual(d.errorButtons, ["Try again", "View validation report"])
+        assert.ok(d.error.height <= 160, `the error card is ${d.error.height}px tall`)
+        await s.shot(page, "55-error")
+        await error.getByRole("button", { name: "Try again" }).click()
+        await error.waitFor({ state: "detached", timeout: 30_000 })
+        await dropZone(page).waitFor({ timeout: 60_000 })
+      } finally {
+        await context.close()
+      }
     },
   )
 } catch (error) {

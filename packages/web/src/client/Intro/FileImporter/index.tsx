@@ -1153,7 +1153,7 @@ export default function FileImporter() {
       : errorTitle === NO_STOPS_TITLE
         ? "GTFS Viz needs stations, stops or routes. Choose another GTFS zip."
         : errorTitle === "Download Error"
-          ? "Download the zip yourself and upload it."
+          ? "The feed did not download. Try again, or download the zip yourself and upload it."
           : "The browser database was reset; try a smaller import."
   const showCliLinkInError =
     errorTitle !== "File Selection Error" &&
@@ -1163,6 +1163,8 @@ export default function FileImporter() {
   // The notice cards (an error, the tab that stopped, in-memory storage): compact, one look.
   const noticeCard =
     "w-full rounded-lg border border-yellow-400 bg-yellow-50 px-3 py-2.5 text-left text-yellow-900 dark:bg-yellow-900/20 dark:text-yellow-100"
+  // Its buttons: an edge that shows on the yellow card in both themes.
+  const noticeButton = "border-yellow-600/60 bg-transparent"
 
   return (
     <div className="flex w-full flex-col items-center gap-4">
@@ -1199,6 +1201,7 @@ export default function FileImporter() {
             <Button
               size="sm"
               variant="outline"
+              className={noticeButton}
               onClick={async () => {
                 setErrorMessage(null)
                 await resetBeforeNewUpload()
@@ -1211,6 +1214,7 @@ export default function FileImporter() {
                 ref={viewReportButtonRef}
                 size="sm"
                 variant="outline"
+                className={noticeButton}
                 onClick={() => setReportOpen(true)}
               >
                 View validation report
@@ -1232,6 +1236,7 @@ export default function FileImporter() {
               ref={viewReportButtonRef}
               size="sm"
               variant="outline"
+              className={noticeButton}
               onClick={() => setReportOpen(true)}
             >
               View validation report
@@ -1269,7 +1274,7 @@ export default function FileImporter() {
               <Button
                 variant="outline"
                 size="sm"
-                className="shrink-0"
+                className={`shrink-0 ${noticeButton}`}
                 onClick={() => {
                   void duckDB?.resetDb?.()
                 }}
@@ -1320,7 +1325,7 @@ export default function FileImporter() {
                 Skip validation
               </Button>
             )}
-            <Button size="sm" variant="destructive" onClick={handleCancel}>
+            <Button size="sm" variant="outline" onClick={handleCancel}>
               Cancel
             </Button>
           </div>

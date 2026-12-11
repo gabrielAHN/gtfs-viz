@@ -55,7 +55,7 @@ export default function ExampleDatasets({
               type="button"
               data-example={item.name}
               onClick={() => handleExampleFileUpload(item.url)}
-              className="whitespace-nowrap rounded-full border border-border bg-background px-2.5 py-1 text-sm leading-tight text-foreground ring-offset-background transition-colors hover:border-primary hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
+              className="whitespace-nowrap rounded-full border border-muted-foreground/40 bg-background px-2.5 py-1 text-sm leading-tight text-foreground ring-offset-background transition-colors hover:border-primary hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
             >
               {item.label}
             </button>

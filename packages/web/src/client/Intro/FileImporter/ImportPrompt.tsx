@@ -101,7 +101,7 @@ export default function ImportPrompt({
         aria-modal="true"
         aria-labelledby="import-prompt-heading"
         aria-describedby="import-prompt-reason"
-        className="flex max-h-[92vh] w-full max-w-xl flex-col rounded-lg border border-yellow-400 bg-yellow-50 text-left shadow-lg dark:bg-yellow-900/20"
+        className="flex max-h-[92vh] w-full max-w-xl flex-col rounded-lg border border-yellow-400 bg-yellow-50 text-left shadow-lg dark:border-yellow-500/60 dark:bg-background"
       >
         <div className="shrink-0 space-y-2 px-3 pb-2 pt-3 sm:px-4">
           <h2
@@ -166,7 +166,7 @@ export default function ImportPrompt({
                   >
                     <th scope="row" className="py-1.5 pr-2 text-left font-normal">
                       <span className="font-medium text-foreground">{file.label}</span>{" "}
-                      <span className="whitespace-nowrap font-mono text-xs text-muted-foreground">
+                      <span className="block whitespace-nowrap font-mono text-xs text-muted-foreground sm:inline">
                         {file.name}
                       </span>
                       {!file.available && (
@@ -213,7 +213,7 @@ export default function ImportPrompt({
             <summary className="cursor-pointer select-none rounded font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
               Details
               {impacts.length > 0 &&
-                ` · ${impacts.length} feature${impacts.length === 1 ? "" : "s"} off`}
+                ` · ${impacts.length} feature${impacts.length === 1 ? "" : "s"} disabled`}
             </summary>
             <div className="space-y-1.5 pb-1 pt-1.5">
               {impacts.length > 0 && (
@@ -264,11 +264,19 @@ export default function ImportPrompt({
             </p>
           )}
           <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" variant="outline" onClick={onRecommended}>
-              Recommended
-            </Button>
             <Button
               size="sm"
+              variant="outline"
+              className="border-yellow-600/60 bg-transparent"
+              onClick={onRecommended}
+            >
+              Recommended
+            </Button>
+            {/* Inverted, like the landing page's chosen mode: 4.5:1 in both themes (the theme's
+                primary is not, in dark). */}
+            <Button
+              size="sm"
+              className="bg-foreground text-background hover:bg-foreground/90"
               onClick={onStart}
               disabled={state.disabled}
               data-testid="import-prompt-start"
