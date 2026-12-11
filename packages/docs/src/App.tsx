@@ -1676,11 +1676,11 @@ function SearchButton({ onOpen }: { onOpen: () => void }) {
       onClick={onOpen}
       aria-label="Search docs"
       aria-keyshortcuts="/ Control+K Meta+K"
-      className="inline-flex h-9 w-9 shrink-0 items-center justify-center gap-2 rounded-full border border-input bg-background text-muted-foreground hover:border-docs-accent hover:text-foreground lg:w-52 lg:justify-start lg:rounded-md lg:px-3 [&_svg]:size-4"
+      className="inline-flex h-9 w-9 shrink-0 items-center justify-center gap-2 rounded-full border border-input bg-background text-muted-foreground hover:border-docs-accent hover:text-foreground xl:w-52 xl:justify-start xl:rounded-md xl:px-3 [&_svg]:size-4"
     >
       <Search aria-hidden="true" />
-      <span className="hidden text-sm lg:inline">Search docs</span>
-      <kbd className="ml-auto hidden rounded border px-1.5 text-sm font-bold lg:inline">/</kbd>
+      <span className="hidden text-sm xl:inline">Search docs</span>
+      <kbd className="ml-auto hidden rounded border px-1.5 text-sm font-bold xl:inline">/</kbd>
     </button>
   )
 }
