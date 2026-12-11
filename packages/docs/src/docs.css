@@ -1,7 +1,8 @@
 /* Docs-only roles on top of the web app's theme (packages/web/src/styles/index.css).
    --docs-accent marks state without carrying text: the active bar, hover borders and underlines, focus rings.
-   Light: a darker step of the app's mustard (4.1:1 on the page, 3.6:1 on cards). Dark: a lighter step of the
-   app's teal (9.7:1 on the page). Text never sits on it. */
+   Light: a darker step of the app's mustard (4.12:1 on the page, 3.86:1 on cards, 3.64:1 on muted). Dark: a
+   lighter step of the app's teal (8.85:1 on the page, 7.98:1 on cards, 6.55:1 on muted). Text never sits on it.
+   Ratios: evidence/val-ux2/redesign/D/accent-contrast.txt. */
 :root {
   --docs-accent: 46 80% 32%;
   --docs-header: 3.5rem;
