@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react"
-import type { ReactNode } from "react"
-import { BiLogoGithub } from "react-icons/bi"
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react"
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject } from "react"
+import { BiLogoGithub, BiMoon, BiSun } from "react-icons/bi"
 import {
   ArrowLeft,
   ArrowRight,
@@ -11,19 +11,18 @@ import {
   Cloud,
   Copy,
   FileText,
+  Map as MapIcon,
   Menu,
   MessageSquare,
+  Search,
   Sparkles,
   TrainFront,
   X,
 } from "lucide-react"
-import ThemeSwitcher from "@/components/ui/ThemeSwitcher"
-import { Button } from "@/components/ui/button"
-import { Badge } from "@/components/ui/badge"
+import { useThemeContext } from "@/context/theme.client"
 import {
   agentFile,
   agentPage,
-  agentPath,
   docsBase,
   functionsPath,
   githubRelease,
@@ -47,7 +46,6 @@ import {
   repos,
   upcoming,
   upcomingFile,
-  upcomingPath,
   versionLabel,
 } from "./content"
 import type { Block, DocPage, Part, Release, Section } from "./content"
@@ -62,7 +60,9 @@ import {
   releasesMarkdown,
   upcomingMarkdown,
 } from "./markdown"
-import { Link, useHash, usePathname } from "./router"
+import { searchDocs, searchEntries, sequence, tabById, tabs } from "./navigation"
+import type { NavLink, NavTab, SearchEntry, TabId } from "./navigation"
+import { Link, navigate, useHash, usePathname } from "./router"
 
 const goalIcons = [TrainFront, Bot, Cloud]
 
@@ -129,14 +129,45 @@ function titleFor(route: Route) {
   }
 }
 
+function tabFor(route: Route): TabId | undefined {
+  if (route.kind === "agents") return "agents"
+  if (route.kind === "upcoming") return "upcoming"
+  if ("part" in route) return route.part.id
+  return undefined
+}
+
+// ---------------------------------------------------------------------------------------------
+// Shared styles. Hover never changes a background or a text colour that sits on it: borders turn
+// the accent, titles underline and arrows move, so every state keeps the rest state's contrast.
+
+const underline = "decoration-docs-accent decoration-2 underline-offset-4"
+const card = "rounded-lg border bg-card text-card-foreground"
+const linkCard = `group ${card} transition-colors hover:border-docs-accent`
+const cardTitle = `${underline} group-hover:underline`
+const arrow =
+  "h-5 w-5 shrink-0 text-muted-foreground motion-safe:transition-transform motion-safe:group-hover:translate-x-0.5"
+const quietButton =
+  "inline-flex h-8 items-center gap-1.5 rounded-md border border-transparent px-2 text-sm text-muted-foreground hover:border-border hover:text-foreground [&_svg]:size-4 [&_svg]:shrink-0"
+const outlineButton =
+  "inline-flex h-9 items-center gap-2 whitespace-nowrap rounded-2xl border border-input bg-background px-3 text-sm font-semibold text-foreground hover:border-docs-accent [&_svg]:size-4 [&_svg]:shrink-0"
+const primaryButton = `inline-flex h-10 items-center gap-2 whitespace-nowrap rounded-2xl bg-primary px-4 text-base font-bold text-primary-foreground hover:underline dark:text-background ${underline} [&_svg]:size-4 [&_svg]:shrink-0`
+// Sidebar and menu sheet: the current page is a tinted box with bold full-contrast text, its left edge on the
+// item column (no bar). The section in view below it is quieter: foreground text plus the accent segment of the
+// guide line, which sits on the same left edge.
+const currentPage = "bg-muted font-bold text-foreground"
+const iconButton =
+  "inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-input bg-background text-foreground hover:border-docs-accent [&_svg]:size-5"
+
 function Inline({ text }: { text: string }) {
   return (
     <>
       {text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g).map((piece, index) =>
         piece.startsWith("**") ? (
-          <strong key={index}>{piece.slice(2, -2)}</strong>
+          <strong key={index} className="font-bold">
+            {piece.slice(2, -2)}
+          </strong>
         ) : piece.startsWith("`") ? (
-          <code key={index} className="rounded bg-muted px-1 text-[0.95em]">
+          <code key={index} className="break-words rounded bg-muted px-1 text-[0.95em]">
             {piece.slice(1, -1)}
           </code>
         ) : (
@@ -147,46 +178,34 @@ function Inline({ text }: { text: string }) {
   )
 }
 
-function ExternalButton({
-  href,
-  label,
-  github,
-}: {
-  href: string
-  label: string
-  github?: boolean
-}) {
+function Tag({ children, tone = "outline" }: { children: ReactNode; tone?: "outline" | "muted" }) {
   return (
-    <Button variant="outline" size="sm" asChild>
-      <a href={href} target="_blank" rel="noopener noreferrer">
-        {github && <BiLogoGithub />}
-        {label}
-        <ArrowUpRight />
-      </a>
-    </Button>
+    <span
+      className={`inline-flex items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-sm font-semibold leading-tight text-foreground ${tone === "muted" ? "border-transparent bg-muted" : "bg-transparent"}`}
+    >
+      {children}
+    </span>
   )
 }
 
-const smallButton = "h-7 gap-1.5 px-2.5 text-xs [&_svg]:size-3.5"
+function ExternalLink({ href, label, github }: { href: string; label: string; github?: boolean }) {
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer" className={outlineButton}>
+      {github && <BiLogoGithub />}
+      {label}
+      <ArrowUpRight />
+    </a>
+  )
+}
 
-function CopyButton({
-  text,
-  label,
-  compact,
-  className,
-}: {
-  text: string
-  label: string
-  compact?: boolean
-  className?: string
-}) {
+function CopyButton({ text, label, compact }: { text: string; label: string; compact?: boolean }) {
   const [copied, setCopied] = useState(false)
   return (
-    <Button
-      variant={compact ? "ghost" : "outline"}
-      size="sm"
-      className={className}
+    <button
+      type="button"
+      className={compact ? `${quietButton} w-8 justify-center bg-card px-0` : quietButton}
       aria-label={compact ? label : undefined}
+      title={compact ? label : undefined}
       onClick={async () => {
         await navigator.clipboard.writeText(text)
         setCopied(true)
@@ -195,47 +214,194 @@ function CopyButton({
     >
       {copied ? <Check /> : <Copy />}
       {!compact && (copied ? "Copied" : label)}
-    </Button>
+      <span className="sr-only" role="status">
+        {copied ? "Copied" : ""}
+      </span>
+    </button>
   )
 }
 
 function MarkdownBar({ text, file }: { text: string; file: string }) {
   const href = `${docsBase}${file}`
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
-      <Button variant="outline" size="sm" className={smallButton} asChild>
-        <a href={href} target="_blank" rel="noopener noreferrer" title={href}>
-          <FileText />
-          Markdown
-        </a>
-      </Button>
-      <CopyButton text={text} label="Copy markdown" className={smallButton} />
+    <div className="flex flex-wrap items-center gap-1">
+      <a href={href} target="_blank" rel="noopener noreferrer" title={href} className={quietButton}>
+        <FileText />
+        Markdown
+      </a>
+      <CopyButton text={text} label="Copy markdown" />
     </div>
+  )
+}
+
+function RepoLink({ href }: { href: string }) {
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer" className={quietButton}>
+      <BiLogoGithub />
+      {href.replace("https://github.com/", "")}
+    </a>
   )
 }
 
 function Breadcrumbs({ items }: { items: { label: string; to?: string }[] }) {
   return (
-    <nav
-      aria-label="Breadcrumb"
-      className="flex flex-wrap items-center gap-1 text-muted-foreground"
-    >
-      {items.map((item, index) => (
-        <span key={item.label} className="flex items-center gap-1">
-          {index > 0 && <ChevronRight className="h-4 w-4" />}
-          {item.to ? (
-            <Link to={item.to} className="underline-offset-4 hover:underline">
-              {item.label}
-            </Link>
-          ) : (
-            <span aria-current="page" className="text-foreground">
-              {item.label}
-            </span>
-          )}
-        </span>
-      ))}
+    <nav aria-label="Breadcrumb">
+      <ol className="flex flex-wrap items-center gap-1 text-sm text-muted-foreground">
+        {items.map((item, index) => (
+          <li key={item.label} className="flex items-center gap-1">
+            {index > 0 && <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />}
+            {item.to ? (
+              <Link to={item.to} className={`hover:text-foreground hover:underline ${underline}`}>
+                {item.label}
+              </Link>
+            ) : (
+              <span aria-current="page" className="text-foreground">
+                {item.label}
+              </span>
+            )}
+          </li>
+        ))}
+      </ol>
     </nav>
   )
+}
+
+// ---------------------------------------------------------------------------------------------
+// "On this page": the right column on wide screens, a disclosure under the title on narrow ones.
+
+type TocItem = { id: string; title: string; depth: number }
+
+const TocContext = createContext<{ items: TocItem[]; activeId?: string }>({ items: [] })
+
+function TocList({ items, activeId }: { items: TocItem[]; activeId?: string }) {
+  const nested = items.some((item) => item.depth > 0)
+  return (
+    <ul className="space-y-0.5 border-l">
+      {items.map((item) => {
+        const active = item.id === activeId
+        return (
+          <li key={item.id}>
+            <a
+              href={`#${item.id}`}
+              aria-current={active ? "location" : undefined}
+              className={`-ml-px block break-words border-l-2 py-1 pr-2 leading-snug hover:text-foreground hover:underline ${underline} ${item.depth > 0 ? "pl-6" : "pl-3"} ${active ? "border-docs-accent font-semibold text-foreground" : `border-transparent ${nested && item.depth === 0 ? "font-semibold text-foreground" : "text-muted-foreground"}`}`}
+            >
+              {item.title}
+            </a>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+function OnThisPage() {
+  const { items, activeId } = useContext(TocContext)
+  if (items.length < 2) return null
+  return (
+    <nav aria-label="On this page" className="text-[0.95rem]">
+      <p className="mb-2 font-bold text-foreground">On this page</p>
+      <TocList items={items} activeId={activeId} />
+    </nav>
+  )
+}
+
+function MobileToc() {
+  const { items, activeId } = useContext(TocContext)
+  if (items.length < 2) return null
+  return (
+    <details className={`group/toc ${card} xl:hidden`}>
+      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-4 py-2 font-semibold [&::-webkit-details-marker]:hidden">
+        <ChevronRight
+          className="h-4 w-4 text-muted-foreground motion-safe:transition-transform group-open/toc:rotate-90"
+          aria-hidden="true"
+        />
+        On this page
+      </summary>
+      <div className="border-t px-4 py-3 text-base">
+        <TocList items={items} activeId={activeId} />
+      </div>
+    </details>
+  )
+}
+
+function tocFor(route: Route): TocItem[] {
+  const fromSections = (sections: Section[]) =>
+    sections.flatMap((section) => [
+      { id: section.id, title: section.title, depth: 0 },
+      ...(section.sub ?? []).map((child) => ({ id: child.id, title: child.title, depth: 1 })),
+    ])
+  switch (route.kind) {
+    case "part":
+      return [
+        { id: "what-it-does", title: "What it does", depth: 0 },
+        { id: "pages", title: "Pages", depth: 0 },
+      ]
+    case "page":
+      return fromSections(route.page.sections)
+    case "agents":
+      return fromSections(agentPage.sections)
+    case "upcoming":
+      return upcoming.features.map((feature) => ({
+        id: feature.id,
+        title: feature.title,
+        depth: 0,
+      }))
+    case "group": {
+      const list = inGroup(route.group)
+      if (route.group.categories.length < 2)
+        return list.map((fn) => ({ id: fn.name, title: fn.name, depth: 0 }))
+      return route.group.categories.flatMap((category) => [
+        { id: `category-${category.id}`, title: category.title, depth: 0 },
+        ...list
+          .filter((fn) => fn.category === category.id)
+          .map((fn) => ({ id: fn.name, title: fn.name, depth: 1 })),
+      ])
+    }
+    default:
+      return []
+  }
+}
+
+// The heading whose top has passed under the sticky header; the last one once the page bottoms out.
+function useScrollSpy(key: string) {
+  const [active, setActive] = useState<string | undefined>(key.split("|")[0] || undefined)
+  useEffect(() => {
+    const ids = key ? key.split("|") : []
+    if (ids.length === 0) {
+      setActive(undefined)
+      return
+    }
+    let frame = 0
+    const update = () => {
+      frame = 0
+      const offset = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0
+      const atBottom =
+        window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2
+      let current = ids[0]
+      for (const id of ids) {
+        const element = document.getElementById(id)
+        if (!element) continue
+        const top = element.getBoundingClientRect().top
+        if (top <= offset + 8 || (atBottom && top < window.innerHeight)) current = id
+      }
+      setActive(current)
+    }
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(update)
+    }
+    update()
+    window.addEventListener("scroll", schedule, { passive: true })
+    window.addEventListener("resize", schedule)
+    window.addEventListener("hashchange", schedule)
+    return () => {
+      if (frame) cancelAnimationFrame(frame)
+      window.removeEventListener("scroll", schedule)
+      window.removeEventListener("resize", schedule)
+      window.removeEventListener("hashchange", schedule)
+    }
+  }, [key])
+  return active
 }
 
 function PageHeader({
@@ -250,11 +416,12 @@ function PageHeader({
   actions?: ReactNode
 }) {
   return (
-    <header className="space-y-2">
+    <header className="space-y-3">
       <Breadcrumbs items={crumbs} />
-      <h1 className="text-5xl font-bold">{title}</h1>
-      {subtitle && <p className="text-lg text-muted-foreground">{subtitle}</p>}
-      {actions && <div className="pt-1">{actions}</div>}
+      <h1 className="text-balance text-4xl font-bold leading-tight sm:text-[2.75rem]">{title}</h1>
+      {subtitle && <p className="text-pretty text-xl text-muted-foreground">{subtitle}</p>}
+      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+      <MobileToc />
     </header>
   )
 }
@@ -262,10 +429,10 @@ function PageHeader({
 function CodeBlock({ code }: { code: string }) {
   return (
     <div className="relative">
-      <pre className="overflow-x-auto rounded-lg border bg-background py-2 pl-4 pr-12 text-base">
+      <pre className="overflow-x-auto rounded-lg border bg-card py-2.5 pl-4 pr-12 text-base leading-relaxed">
         <code>{code}</code>
       </pre>
-      <div className="absolute right-1 top-1">
+      <div className="absolute right-1.5 top-1.5">
         <CopyButton text={code} label="Copy code" compact />
       </div>
     </div>
@@ -276,13 +443,13 @@ function BlockView({ block }: { block: Block }) {
   switch (block.type) {
     case "text":
       return (
-        <p className="text-lg">
+        <p className="text-lg leading-relaxed">
           <Inline text={block.text} />
         </p>
       )
     case "list":
       return (
-        <ul className="list-disc space-y-1 pl-6 text-lg">
+        <ul className="list-disc space-y-1.5 pl-6 text-lg leading-relaxed marker:text-muted-foreground">
           {block.items.map((item) => (
             <li key={item}>
               <Inline text={item} />
@@ -294,15 +461,15 @@ function BlockView({ block }: { block: Block }) {
       return <CodeBlock code={block.code} />
     case "steps":
       return (
-        <ol className="space-y-3">
+        <ol className="space-y-4">
           {block.items.map((step, index) => (
-            <li key={step.title} className="grid grid-cols-[2rem_1fr] gap-x-2">
+            <li key={step.title} className="grid grid-cols-[2rem_1fr] gap-x-3">
               <span className="flex h-7 w-7 items-center justify-center rounded-full border bg-card font-bold">
                 {index + 1}
               </span>
               <div className="min-w-0 space-y-2">
-                <p className="text-lg">
-                  <strong>{step.title}</strong>
+                <p className="text-lg leading-relaxed">
+                  <strong className="font-bold">{step.title}</strong>
                   {step.body && (
                     <>
                       {" · "}
@@ -318,29 +485,25 @@ function BlockView({ block }: { block: Block }) {
       )
     case "cards":
       return (
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {block.items.map((card) => {
+        <div className="grid gap-3 sm:grid-cols-2">
+          {block.items.map((item) => {
             const body = (
               <>
-                <p className="flex items-center justify-between gap-2 text-xl font-bold">
-                  {card.title}
-                  {card.href && <ChevronRight className="h-4 w-4 shrink-0" />}
+                <p className="flex items-center justify-between gap-2 text-lg font-bold">
+                  <span className={item.href ? cardTitle : undefined}>{item.title}</span>
+                  {item.href && <ArrowRight className={arrow} aria-hidden="true" />}
                 </p>
-                <p className="mt-1 break-words text-lg">
-                  <Inline text={card.body} />
+                <p className="mt-1 break-words text-base text-muted-foreground">
+                  <Inline text={item.body} />
                 </p>
               </>
             )
-            return card.href ? (
-              <Link
-                key={card.title}
-                to={card.href}
-                className="rounded-lg border bg-card p-4 hover:bg-accent hover:text-accent-foreground"
-              >
+            return item.href ? (
+              <Link key={item.title} to={item.href} className={`${linkCard} block p-4`}>
                 {body}
               </Link>
             ) : (
-              <div key={card.title} className="rounded-lg border bg-card p-4">
+              <div key={item.title} className={`${card} p-4`}>
                 {body}
               </div>
             )
@@ -350,11 +513,11 @@ function BlockView({ block }: { block: Block }) {
     case "table":
       return (
         <div className="overflow-x-auto rounded-lg border">
-          <table className="w-full text-left text-lg">
+          <table className="w-full text-left text-base">
             <thead className="bg-muted">
               <tr>
                 {block.head.map((cell) => (
-                  <th key={cell} className="px-4 py-2 font-bold">
+                  <th key={cell} scope="col" className="px-4 py-2 font-bold">
                     {cell}
                   </th>
                 ))}
@@ -380,17 +543,17 @@ function BlockView({ block }: { block: Block }) {
   }
 }
 
-// "In review" uses the page's text colour: the theme's secondary foreground is too light on its
-// amber (about 2:1).
+// Released: the app's primary fill with dark text in both themes (the theme's light text is
+// about 3.4:1 on dark mode's teal). In review: an outline in the page's text colour.
 function StatusBadge({ release }: { release: Release }) {
-  const released = release.status === "Released"
-  return (
-    <Badge
-      variant={released ? "default" : "secondary"}
-      className={released ? undefined : "text-foreground"}
-    >
+  return release.status === "Released" ? (
+    <span className="inline-flex items-center whitespace-nowrap rounded-full bg-primary px-2 py-0.5 text-sm font-semibold leading-tight text-primary-foreground dark:text-background">
       {release.status}
-    </Badge>
+    </span>
+  ) : (
+    <span className="inline-flex items-center whitespace-nowrap rounded-full border border-docs-accent px-2 py-0.5 text-sm font-semibold leading-tight text-foreground">
+      {release.status}
+    </span>
   )
 }
 
@@ -398,156 +561,189 @@ function ReleaseCard({ release }: { release: Release }) {
   return (
     <Link
       to={releasePath(release)}
-      className="flex items-center justify-between gap-4 rounded-lg border bg-card px-5 py-3 hover:bg-accent hover:text-accent-foreground"
+      className={`${linkCard} flex items-center justify-between gap-4 px-4 py-3`}
     >
-      <span className="flex flex-wrap items-baseline gap-x-3">
-        <span className="text-2xl font-bold">{versionLabel(release)}</span>
+      <span className="flex min-w-0 flex-wrap items-baseline gap-x-3">
+        <span className={`text-xl font-bold ${cardTitle}`}>{versionLabel(release)}</span>
         <span className="text-lg">{release.title}</span>
       </span>
       <span className="flex shrink-0 items-center gap-3">
         <span className="hidden text-muted-foreground sm:inline">{release.date}</span>
         <StatusBadge release={release} />
-        <ChevronRight className="h-5 w-5" />
+        <ArrowRight className={arrow} aria-hidden="true" />
       </span>
     </Link>
   )
 }
 
-type NavItem = { to: string; label: string }
-
-function partNav(part: Part): NavItem[] {
-  return [
-    { to: partPath(part.id), label: "Overview" },
-    ...part.pages.flatMap((page) => [
-      { to: pagePath(part.id, page.slug), label: page.title },
-      ...(page.slug === "functions"
-        ? functionGroups.map((group) => ({ to: functionsPath(group.id), label: group.title }))
-        : []),
-    ]),
-    ...(hasReleases(part.id) ? [{ to: releasesPath(part.id), label: "Releases" }] : []),
-  ]
-}
-
-function PageNav({ part, current }: { part: Part; current: string }) {
-  const items = partNav(part)
-  const index = items.findIndex((item) => item.to === current)
-  const previous = items[index - 1]
-  const next = items[index + 1]
+function NeighbourLinks({
+  label,
+  previous,
+  next,
+  previousLabel,
+  nextLabel,
+}: {
+  label: string
+  previous?: { to: string; label: string }
+  next?: { to: string; label: string }
+  previousLabel: string
+  nextLabel: string
+}) {
+  if (!previous && !next) return null
   return (
-    <nav className="grid gap-2 sm:grid-cols-2" aria-label="Page navigation">
+    <nav className="grid gap-3 border-t pt-8 sm:grid-cols-2" aria-label={label}>
       {previous ? (
-        <Link
-          to={previous.to}
-          className="flex items-center gap-2 rounded-lg border bg-card px-4 py-3 hover:bg-accent hover:text-accent-foreground"
-        >
-          <ArrowLeft className="h-5 w-5 shrink-0" />
-          <span>
-            <span className="block text-sm text-muted-foreground">Previous</span>
-            <span className="text-lg font-bold">{previous.label}</span>
+        <Link to={previous.to} className={`${linkCard} flex items-center gap-3 px-4 py-3`}>
+          <ArrowLeft
+            className="h-5 w-5 shrink-0 text-muted-foreground motion-safe:transition-transform motion-safe:group-hover:-translate-x-0.5"
+            aria-hidden="true"
+          />
+          <span className="min-w-0">
+            <span className="block text-sm text-muted-foreground">{previousLabel}</span>
+            <span className={`text-lg font-bold ${cardTitle}`}>{previous.label}</span>
           </span>
         </Link>
       ) : (
-        <span />
+        <span className="hidden sm:block" />
       )}
       {next && (
         <Link
           to={next.to}
-          className="flex items-center justify-end gap-2 rounded-lg border bg-card px-4 py-3 text-right hover:bg-accent hover:text-accent-foreground"
+          className={`${linkCard} flex items-center justify-end gap-3 px-4 py-3 text-right`}
         >
-          <span>
-            <span className="block text-sm text-muted-foreground">Next</span>
-            <span className="text-lg font-bold">{next.label}</span>
+          <span className="min-w-0">
+            <span className="block text-sm text-muted-foreground">{nextLabel}</span>
+            <span className={`text-lg font-bold ${cardTitle}`}>{next.label}</span>
           </span>
-          <ArrowRight className="h-5 w-5 shrink-0" />
+          <ArrowRight className={arrow} aria-hidden="true" />
         </Link>
       )}
     </nav>
   )
 }
 
-function OnThisPage({ items }: { items: { id: string; title: string }[] }) {
+function PageNav({ part, current }: { part: Part; current: string }) {
+  const items = sequence(part)
+  const index = items.findIndex((item) => item.to === current)
   return (
-    <nav aria-label="On this page" className="flex flex-wrap gap-2">
-      {items.map((item) => (
-        <a
-          key={item.id}
-          href={`#${item.id}`}
-          className="rounded-2xl border px-3 py-0.5 text-base hover:bg-accent hover:text-accent-foreground"
-        >
-          {item.title}
-        </a>
-      ))}
-    </nav>
+    <NeighbourLinks
+      label="Page navigation"
+      previous={index > 0 ? items[index - 1] : undefined}
+      next={index >= 0 ? items[index + 1] : undefined}
+      previousLabel="Previous"
+      nextLabel="Next"
+    />
   )
 }
 
-function RepoButton({ href, label = "GitHub" }: { href: string; label?: string }) {
+// ---------------------------------------------------------------------------------------------
+// Pages
+
+function ProductCard({ part }: { part: Part }) {
   return (
-    <Button variant="outline" size="sm" asChild>
-      <a href={href} target="_blank" rel="noopener noreferrer">
-        <BiLogoGithub />
-        {label}
-      </a>
-    </Button>
+    <div className={`${linkCard} relative flex flex-col gap-3 p-5`}>
+      <div>
+        <h3 className="text-2xl font-bold">
+          <Link
+            to={partPath(part.id)}
+            className={`${cardTitle} after:absolute after:inset-0 after:rounded-lg after:content-['']`}
+          >
+            {part.name}
+          </Link>
+        </h3>
+        <p className="font-semibold text-muted-foreground">{part.tagline}</p>
+      </div>
+      <p className="text-base leading-relaxed">
+        <Inline text={part.summary} />
+      </p>
+      <p className="text-sm text-muted-foreground">
+        Pages:{" "}
+        {[
+          ...part.pages.map((page) => page.title),
+          ...(hasReleases(part.id) ? ["Releases"] : []),
+        ].join(" · ")}
+      </p>
+      <div className="mt-auto flex flex-wrap items-center justify-between gap-2 pt-1">
+        <span className="inline-flex items-center gap-1.5 font-semibold" aria-hidden="true">
+          Read the docs
+          <ArrowRight className={arrow} />
+        </span>
+        <span className="relative z-10">
+          <RepoLink href={part.repo} />
+        </span>
+      </div>
+    </div>
   )
 }
 
 function HomePage() {
+  const more = [
+    { tab: tabById("agents")!, icon: Bot, title: agentPage.title, body: agentPage.summary },
+    { tab: tabById("upcoming")!, icon: MapIcon, title: upcoming.title, body: upcoming.summary },
+  ]
   return (
-    <div className="space-y-10">
-      <header className="text-center">
-        <h1 className="text-6xl sm:text-8xl">GTFS 🚉 Tools</h1>
-        <p className="mx-auto mt-2 max-w-3xl text-xl">{intro}</p>
-        <div className="mt-4 flex flex-wrap justify-center gap-2">
-          <Button asChild>
-            <a href={repos.app}>Open GTFS Viz</a>
-          </Button>
+    <div className="mx-auto max-w-6xl space-y-12">
+      <header className="max-w-3xl space-y-4 pt-2">
+        <h1 className="text-4xl font-bold leading-tight sm:text-5xl">GTFS 🚉 Tools</h1>
+        <p className="text-pretty text-xl leading-relaxed">{intro}</p>
+        <div className="flex flex-wrap gap-2">
+          <a href={repos.app} className={primaryButton}>
+            Open GTFS Viz
+            <ArrowUpRight />
+          </a>
         </div>
       </header>
 
-      <section className="space-y-4">
+      <section aria-labelledby="projects" className="space-y-4">
+        <h2 id="projects" className="text-2xl font-bold">
+          Projects
+        </h2>
+        <div className="grid gap-4 md:grid-cols-3">
+          {parts.map((part) => (
+            <ProductCard key={part.id} part={part} />
+          ))}
+        </div>
+        <div className="grid gap-4 pt-2 md:grid-cols-2">
+          {more.map(({ tab, icon: Icon, title, body }) => (
+            <Link key={tab.id} to={tab.to} className={`${linkCard} flex items-start gap-3 p-4`}>
+              <Icon className="mt-1 h-5 w-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm font-semibold text-muted-foreground">
+                  {tab.label}
+                </span>
+                <span className={`text-lg font-bold ${cardTitle}`}>{title}</span>
+                <span className="mt-0.5 block text-base text-muted-foreground">
+                  <Inline text={body} />
+                </span>
+              </span>
+              <ArrowRight className={`${arrow} mt-1`} aria-hidden="true" />
+            </Link>
+          ))}
+        </div>
+      </section>
+
+      <section aria-labelledby="goal" className="space-y-4">
         <div>
-          <h2 className="text-4xl font-bold">Goal</h2>
+          <h2 id="goal" className="text-2xl font-bold">
+            Goal
+          </h2>
           <p className="text-lg text-muted-foreground">
             Make GTFS data easy to work with for operators, AI agents and cloud pipelines alike.
           </p>
         </div>
-        <div className="grid gap-4 md:grid-cols-3">
+        <div className="grid gap-6 md:grid-cols-3">
           {goals.map((goal, index) => {
             const Icon = goalIcons[index]
             return (
-              <div key={goal.title} className="rounded-lg border bg-card p-5">
-                <h3 className="flex items-center gap-2 text-2xl font-bold">
-                  <Icon className="h-6 w-6 shrink-0 text-primary" />
+              <div key={goal.title} className="space-y-1">
+                <h3 className="flex items-center gap-2 text-xl font-bold">
+                  <Icon className="h-5 w-5 shrink-0 text-muted-foreground" aria-hidden="true" />
                   {goal.title}
                 </h3>
-                <p className="mt-1 text-lg">{goal.body}</p>
+                <p className="text-base leading-relaxed">{goal.body}</p>
               </div>
             )
           })}
-        </div>
-      </section>
-
-      <section className="space-y-4">
-        <h2 className="text-4xl font-bold">Projects</h2>
-        <div className="grid gap-4 md:grid-cols-3">
-          {parts.map((part) => (
-            <div key={part.id} className="flex flex-col gap-3 rounded-lg border bg-card p-5">
-              <div>
-                <h3 className="text-3xl font-bold">{part.name}</h3>
-                <p className="text-lg text-muted-foreground">{part.tagline}</p>
-              </div>
-              <p className="text-lg">
-                <Inline text={part.summary} />
-              </p>
-              <div className="mt-auto flex flex-wrap gap-2">
-                <Button size="sm" asChild>
-                  <Link to={partPath(part.id)}>Docs</Link>
-                </Button>
-                <RepoButton href={part.repo} label={part.repo.replace("https://github.com/", "")} />
-              </div>
-            </div>
-          ))}
         </div>
       </section>
     </div>
@@ -555,27 +751,27 @@ function HomePage() {
 }
 
 function PartPage({ part }: { part: Part }) {
-  const pages = partNav(part).filter(
+  const pages = sequence(part).filter(
     (item) =>
       item.to !== partPath(part.id) &&
       (item.to === functionsPath() || !item.to.startsWith(functionsPath())),
   )
   return (
-    <div className="space-y-6">
+    <div className="space-y-10">
       <PageHeader
         crumbs={[{ label: "Docs", to: docsBase }, { label: part.name }]}
         title={part.name}
         subtitle={<Inline text={part.summary} />}
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <RepoButton href={part.repo} label={part.repo.replace("https://github.com/", "")} />
+          <>
+            <RepoLink href={part.repo} />
             <MarkdownBar text={partMarkdown(part)} file={partFile(part.id)} />
-          </div>
+          </>
         }
       />
-      <section className="rounded-lg border bg-card p-5">
-        <h2 className="text-2xl font-bold">What it does</h2>
-        <ul className="mt-2 list-disc space-y-1 pl-6 text-lg">
+      <section id="what-it-does" className="space-y-3">
+        <h2 className="text-[1.75rem] font-bold leading-tight">What it does</h2>
+        <ul className="list-disc space-y-1.5 pl-6 text-lg leading-relaxed marker:text-muted-foreground">
           {part.does.map((item) => (
             <li key={item}>
               <Inline text={item} />
@@ -583,22 +779,16 @@ function PartPage({ part }: { part: Part }) {
           ))}
         </ul>
       </section>
-      <section className="space-y-3">
-        <h2 className="text-3xl font-bold">Pages</h2>
-        <div
-          className={`grid grid-cols-1 gap-3 ${pages.length % 3 === 0 ? "md:grid-cols-3" : "sm:grid-cols-2"}`}
-        >
+      <section id="pages" className="space-y-3">
+        <h2 className="text-[1.75rem] font-bold leading-tight">Pages</h2>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {pages.map((item) => {
             const page = part.pages.find((entry) => pagePath(part.id, entry.slug) === item.to)
             return (
-              <Link
-                key={item.to}
-                to={item.to}
-                className="flex flex-col gap-1 rounded-lg border bg-card p-5 hover:bg-accent hover:text-accent-foreground"
-              >
-                <span className="flex items-center justify-between gap-2 text-xl font-bold">
-                  {item.label}
-                  <ArrowRight className="h-5 w-5 shrink-0" />
+              <Link key={item.to} to={item.to} className={`${linkCard} flex flex-col gap-1 p-4`}>
+                <span className="flex items-center justify-between gap-2 text-lg font-bold">
+                  <span className={cardTitle}>{item.label}</span>
+                  <ArrowRight className={arrow} aria-hidden="true" />
                 </span>
                 <span className="text-base text-muted-foreground">
                   <Inline
@@ -610,6 +800,7 @@ function PartPage({ part }: { part: Part }) {
           })}
         </div>
       </section>
+      <PageNav part={part} current={partPath(part.id)} />
     </div>
   )
 }
@@ -621,20 +812,34 @@ const kindLabel: Record<FunctionKind, string> = {
 }
 
 function FunctionRow({ fn, open }: { fn: GtfsFunction; open: boolean }) {
+  const tags = (
+    <>
+      {fn.usedByViz && <Tag tone="muted">GTFS Viz</Tag>}
+      <Tag>{kindLabel[fn.kind]}</Tag>
+    </>
+  )
   return (
-    <details id={fn.name} open={open} className="group rounded-lg border bg-card">
-      <summary className="flex cursor-pointer list-none items-start gap-3 px-4 py-2 hover:bg-accent hover:text-accent-foreground">
-        <ChevronRight className="mt-1.5 h-4 w-4 shrink-0 transition-transform group-open:rotate-90" />
+    <details
+      id={fn.name}
+      open={open}
+      className={`group/fn ${card} transition-colors open:border-docs-accent/60`}
+    >
+      <summary className="group/sum flex cursor-pointer list-none items-start gap-3 rounded-lg px-4 py-3 [&::-webkit-details-marker]:hidden">
+        <ChevronRight
+          className="mt-1.5 h-4 w-4 shrink-0 text-muted-foreground motion-safe:transition-transform group-open/fn:rotate-90"
+          aria-hidden="true"
+        />
         <span className="min-w-0 flex-1">
-          <code className="break-all text-lg font-bold">{fn.name}</code>
+          <code className={`break-all text-lg font-bold ${underline} group-hover/sum:underline`}>
+            {fn.name}
+          </code>
           <span className="block text-base text-muted-foreground">
             <Inline text={fn.description} />
           </span>
+          {/* Narrow screens: tags under the description, so it keeps the row's full width. */}
+          <span className="mt-1.5 flex flex-wrap gap-1 sm:hidden">{tags}</span>
         </span>
-        <span className="mt-1 flex shrink-0 flex-wrap justify-end gap-1">
-          {fn.usedByViz && <Badge variant="secondary">GTFS Viz</Badge>}
-          <Badge variant="outline">{kindLabel[fn.kind]}</Badge>
-        </span>
+        <span className="mt-1 hidden shrink-0 flex-wrap justify-end gap-1 sm:flex">{tags}</span>
       </summary>
       <div className="space-y-3 border-t px-4 py-3">
         <p className="text-lg">
@@ -687,10 +892,10 @@ function FunctionSearch() {
         onChange={(event) => setQuery(event.target.value)}
         placeholder={`Search ${functions.length} functions`}
         aria-label="Search functions"
-        className="h-9 w-full rounded-md border bg-background px-3 text-lg sm:w-80"
+        className="h-10 w-full rounded-md border border-input bg-background px-3 text-lg placeholder:text-muted-foreground hover:border-docs-accent sm:w-80"
       />
       {needle && (
-        <ul className="space-y-1">
+        <ul className="space-y-0.5">
           {matches.length === 0 && (
             <li className="text-lg text-muted-foreground">No functions match “{query}”.</li>
           )}
@@ -698,9 +903,9 @@ function FunctionSearch() {
             <li key={fn.name}>
               <Link
                 to={`${functionsPath(fn.group)}#${fn.name}`}
-                className="flex flex-wrap items-baseline gap-2 rounded-md px-2 py-1 hover:bg-accent hover:text-accent-foreground"
+                className="group flex flex-wrap items-baseline gap-2 rounded-md px-2 py-1"
               >
-                <code className="font-bold">{fn.name}</code>
+                <code className={`font-bold ${cardTitle}`}>{fn.name}</code>
                 <span className="text-sm text-muted-foreground">{groupOf(fn).title}</span>
               </Link>
             </li>
@@ -717,27 +922,29 @@ function FunctionsOverview() {
       <FunctionSearch />
       <div className="grid gap-3 sm:grid-cols-2">
         {functionGroups.map((group) => (
-          <div key={group.id} className="flex flex-col gap-2 rounded-lg border bg-card p-4">
+          <div key={group.id} className={`${card} flex flex-col gap-2 p-4`}>
             <Link
               to={functionsPath(group.id)}
-              className="flex items-center justify-between text-2xl font-bold hover:underline"
+              className="group flex items-center justify-between gap-2 text-xl font-bold"
             >
               <span>
-                {group.title}{" "}
-                <span className="text-lg text-muted-foreground">{inGroup(group).length}</span>
+                <span className={cardTitle}>{group.title}</span>{" "}
+                <span className="text-base font-normal text-muted-foreground">
+                  {inGroup(group).length}
+                </span>
               </span>
-              <ArrowRight className="h-5 w-5" />
+              <ArrowRight className={arrow} aria-hidden="true" />
             </Link>
-            <p className="text-lg text-muted-foreground">
+            <p className="text-base text-muted-foreground">
               <Inline text={group.body} />
             </p>
             {group.categories.length > 1 && (
-              <div className="mt-auto flex flex-wrap gap-1">
+              <div className="mt-auto flex flex-wrap gap-1.5">
                 {group.categories.map((category) => (
                   <Link
                     key={category.id}
                     to={`${functionsPath(group.id)}#category-${category.id}`}
-                    className="rounded-2xl border px-2 py-0.5 text-base hover:bg-accent hover:text-accent-foreground"
+                    className="rounded-2xl border border-input bg-background px-2.5 py-0.5 text-sm text-foreground hover:border-docs-accent"
                   >
                     {category.title}
                   </Link>
@@ -772,28 +979,16 @@ function FunctionGroupView({ group }: { group: FunctionGroup }) {
   const list = inGroup(group)
   const multiple = group.categories.length > 1
   return (
-    <div className="space-y-6">
-      {multiple && (
-        <OnThisPage
-          items={group.categories.map((category) => ({
-            id: `category-${category.id}`,
-            title: category.title,
-          }))}
-        />
-      )}
+    <div className="space-y-10">
       {group.categories.map((category) => {
         const rows = list.filter((fn) => fn.category === category.id)
         return (
-          <section
-            key={category.id}
-            id={`category-${category.id}`}
-            className="scroll-mt-4 space-y-2"
-          >
+          <section key={category.id} id={`category-${category.id}`} className="space-y-2">
             {multiple && (
-              <div>
-                <h2 className="text-3xl font-bold">
+              <div className="pb-1">
+                <h2 className="text-[1.75rem] font-bold leading-tight">
                   {category.title}{" "}
-                  <span className="text-xl text-muted-foreground">{rows.length}</span>
+                  <span className="text-xl font-normal text-muted-foreground">{rows.length}</span>
                 </h2>
                 <p className="text-lg text-muted-foreground">
                   <Inline text={category.body} />
@@ -813,7 +1008,7 @@ function FunctionGroupView({ group }: { group: FunctionGroup }) {
 function FunctionGroupPage({ part, group }: { part: Part; group: FunctionGroup }) {
   const functionsPage = part.pages.find((page) => page.slug === "functions")!
   return (
-    <div className="space-y-6">
+    <div className="space-y-10">
       <PageHeader
         crumbs={[
           { label: "Docs", to: docsBase },
@@ -834,18 +1029,21 @@ function FunctionGroupPage({ part, group }: { part: Part; group: FunctionGroup }
 function SectionView({ section, depth }: { section: Section; depth: number }) {
   const Heading = depth === 0 ? "h2" : "h3"
   return (
-    <section
-      id={section.id}
-      className={`scroll-mt-4 space-y-3 ${depth > 0 ? "rounded-lg border bg-card p-4" : ""}`}
-    >
-      <Heading className={depth === 0 ? "text-3xl font-bold" : "text-2xl font-bold"}>
+    <section id={section.id} className={depth === 0 ? "space-y-4" : "space-y-3"}>
+      <Heading
+        className={
+          depth === 0
+            ? "text-balance text-[1.75rem] font-bold leading-tight"
+            : "text-balance text-xl font-bold leading-snug"
+        }
+      >
         {section.title}
       </Heading>
       {section.blocks.map((block, index) => (
         <BlockView key={index} block={block} />
       ))}
       {section.sub && (
-        <div className="grid grid-cols-1 gap-3">
+        <div className="space-y-8 pt-2">
           {section.sub.map((child) => (
             <SectionView key={child.id} section={child} depth={depth + 1} />
           ))}
@@ -857,18 +1055,17 @@ function SectionView({ section, depth }: { section: Section; depth: number }) {
 
 function Sections({ page }: { page: DocPage }) {
   return (
-    <>
-      {page.sections.length > 2 && <OnThisPage items={page.sections} />}
+    <div className="space-y-12">
       {page.sections.map((section) => (
         <SectionView key={section.id} section={section} depth={0} />
       ))}
-    </>
+    </div>
   )
 }
 
 function DocPageView({ part, page }: { part: Part; page: DocPage }) {
   return (
-    <div className="space-y-6">
+    <div className="space-y-10">
       <PageHeader
         crumbs={[
           { label: "Docs", to: docsBase },
@@ -881,10 +1078,8 @@ function DocPageView({ part, page }: { part: Part; page: DocPage }) {
           <MarkdownBar text={pageMarkdown(part, page)} file={pageFile(part.id, page.slug)} />
         }
       />
-      <div className="space-y-8">
-        {page.slug === "functions" && <FunctionsOverview />}
-        <Sections page={page} />
-      </div>
+      {page.slug === "functions" && <FunctionsOverview />}
+      <Sections page={page} />
       <PageNav part={part} current={pagePath(part.id, page.slug)} />
     </div>
   )
@@ -893,7 +1088,7 @@ function DocPageView({ part, page }: { part: Part; page: DocPage }) {
 function ReleasesPage({ part }: { part: Part }) {
   const list = releasesFor(part.id)
   return (
-    <div className="space-y-6">
+    <div className="space-y-10">
       <PageHeader
         crumbs={[
           { label: "Docs", to: docsBase },
@@ -921,8 +1116,10 @@ function ReleasePage({ part, release }: { part: Part; release: Release }) {
   const older = list[index + 1]
   const pr = pullRequest(release)
   const tag = githubRelease(release)
+  const link = (item?: Release) =>
+    item && { to: releasePath(item), label: `${versionLabel(item)}: ${item.title}` }
   return (
-    <div className="space-y-6">
+    <div className="space-y-10">
       <PageHeader
         crumbs={[
           { label: "Docs", to: docsBase },
@@ -938,20 +1135,21 @@ function ReleasePage({ part, release }: { part: Part; release: Release }) {
         }
         subtitle={`${release.title} · ${release.date}`}
         actions={
-          <div className="flex flex-wrap gap-2">
-            {pr && <ExternalButton href={pr.href} label={pr.label} github />}
-            {tag && <ExternalButton href={tag} label="GitHub release" github />}
-          </div>
+          <>
+            {pr && <ExternalLink href={pr.href} label={pr.label} github />}
+            {tag && <ExternalLink href={tag} label="GitHub release" github />}
+            <MarkdownBar text={releaseMarkdown(release)} file={releaseFile(release)} />
+          </>
         }
       />
-      <section className="rounded-lg border bg-card p-5">
-        <h2 className="text-2xl font-bold">Highlights</h2>
-        <ul className="mt-3 space-y-2">
+      <section className="space-y-3">
+        <h2 className="text-[1.75rem] font-bold leading-tight">Highlights</h2>
+        <ul className="space-y-3">
           {release.highlights.map((item) => (
-            <li key={item.text} className="flex items-start gap-3 text-lg">
-              <Badge variant="outline" className="mt-0.5 w-14 shrink-0 justify-center sm:w-24">
-                {item.area}
-              </Badge>
+            <li key={item.text} className="flex items-start gap-3 text-lg leading-relaxed">
+              <span className="mt-0.5 w-20 shrink-0 sm:w-24">
+                <Tag>{item.area}</Tag>
+              </span>
               <span>
                 <Inline text={item.text} />
               </span>
@@ -959,103 +1157,79 @@ function ReleasePage({ part, release }: { part: Part; release: Release }) {
           ))}
         </ul>
       </section>
-      <MarkdownBar text={releaseMarkdown(release)} file={releaseFile(release)} />
-      <nav className="grid gap-2 sm:grid-cols-2" aria-label="Release navigation">
-        {older ? (
-          <Link
-            to={releasePath(older)}
-            className="flex items-center gap-2 rounded-lg border bg-card px-4 py-3 hover:bg-accent hover:text-accent-foreground"
-          >
-            <ArrowLeft className="h-5 w-5 shrink-0" />
-            <span>
-              <span className="block text-sm text-muted-foreground">Older</span>
-              <span className="text-lg font-bold">
-                {versionLabel(older)}: {older.title}
-              </span>
-            </span>
-          </Link>
-        ) : (
-          <span />
-        )}
-        {newer && (
-          <Link
-            to={releasePath(newer)}
-            className="flex items-center justify-end gap-2 rounded-lg border bg-card px-4 py-3 text-right hover:bg-accent hover:text-accent-foreground"
-          >
-            <span>
-              <span className="block text-sm text-muted-foreground">Newer</span>
-              <span className="text-lg font-bold">
-                {versionLabel(newer)}: {newer.title}
-              </span>
-            </span>
-            <ArrowRight className="h-5 w-5 shrink-0" />
-          </Link>
-        )}
-      </nav>
+      <NeighbourLinks
+        label="Release navigation"
+        previous={link(older)}
+        next={link(newer)}
+        previousLabel="Older"
+        nextLabel="Newer"
+      />
     </div>
   )
 }
 
 function AgentsPage() {
   return (
-    <div className="space-y-6">
+    <div className="space-y-10">
       <PageHeader
         crumbs={[{ label: "Docs", to: docsBase }, { label: agentPage.title }]}
         title={agentPage.title}
         subtitle={<Inline text={agentPage.summary} />}
         actions={<MarkdownBar text={agentMarkdown()} file={agentFile} />}
       />
-      <div className="space-y-8">
-        <Sections page={agentPage} />
-      </div>
+      <Sections page={agentPage} />
     </div>
   )
 }
 
 function UpcomingPage() {
   return (
-    <div className="space-y-6">
+    <div className="space-y-10">
       <PageHeader
         crumbs={[{ label: "Docs", to: docsBase }, { label: upcoming.title }]}
         title={upcoming.title}
         subtitle={upcoming.summary}
         actions={<MarkdownBar text={upcomingMarkdown()} file={upcomingFile} />}
       />
-      <div className="grid grid-cols-1 gap-3">
+      <div className="space-y-3">
         {upcoming.features.map((feature) => (
           <section
             key={feature.id}
             id={feature.id}
-            className="flex scroll-mt-4 flex-col-reverse items-start gap-2 rounded-lg border bg-card p-5 sm:flex-row sm:justify-between sm:gap-4"
+            className={`${card} flex flex-col-reverse items-start gap-2 p-5 sm:flex-row sm:justify-between sm:gap-4`}
           >
             <div className="min-w-0">
-              <h2 className="flex items-center gap-2 text-2xl font-bold">
-                <Sparkles className="h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
+              <h2 className="flex items-center gap-2 text-xl font-bold">
+                <Sparkles className="h-5 w-5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 {feature.title}
               </h2>
               <p className="mt-1 text-lg text-muted-foreground">{feature.description}</p>
             </div>
-            <Badge variant="secondary" className="shrink-0">
-              {feature.category}
-            </Badge>
+            <Tag tone="muted">{feature.category}</Tag>
           </section>
         ))}
       </div>
-      <section className="space-y-3 rounded-lg border bg-card p-5 text-center">
+      <section className={`${card} space-y-3 p-5 text-center`}>
         <p className="text-lg text-muted-foreground">{upcoming.ideas}</p>
         <div className="flex flex-wrap justify-center gap-2">
-          <Button asChild>
-            <a href={upcoming.discussions} target="_blank" rel="noopener noreferrer">
-              <MessageSquare />
-              Share Your Ideas
-            </a>
-          </Button>
-          <Button variant="outline" asChild>
-            <a href={upcoming.issues} target="_blank" rel="noopener noreferrer">
-              <BiLogoGithub />
-              Report Bug
-            </a>
-          </Button>
+          <a
+            href={upcoming.discussions}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={primaryButton}
+          >
+            <MessageSquare />
+            Share Your Ideas
+          </a>
+          <a
+            href={upcoming.issues}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={`${outlineButton} h-10 px-4 text-base`}
+          >
+            <BiLogoGithub />
+            Report Bug
+          </a>
         </div>
       </section>
     </div>
@@ -1065,258 +1239,258 @@ function UpcomingPage() {
 function MissingPage() {
   return (
     <div className="space-y-4 py-16 text-center">
-      <h1 className="text-5xl font-bold">Page not found</h1>
-      <Button asChild>
-        <Link to={docsBase}>Back to the docs</Link>
-      </Button>
+      <h1 className="text-4xl font-bold">Page not found</h1>
+      <p className="text-lg text-muted-foreground">
+        Pick a product above, or search the docs with <kbd className="font-bold">/</kbd>.
+      </p>
+      <Link to={docsBase} className={primaryButton}>
+        Back to the docs
+      </Link>
     </div>
   )
 }
 
-const linkClass = (active: boolean) =>
-  `rounded-2xl px-3 py-1 hover:bg-accent hover:text-accent-foreground ${active ? "bg-accent font-bold text-accent-foreground" : ""}`
+// ---------------------------------------------------------------------------------------------
+// Navigation chrome: header with product tabs, the product's sidebar, the mobile sheet, search.
 
-type TreeNode = {
-  to: string
-  label: string
-  hint?: string
-  scroll?: boolean
-  children?: TreeNode[]
-}
-
-const sectionNode = (to: string, section: Section): TreeNode => ({
-  to: `${to}#${section.id}`,
-  label: section.title,
-  children: section.sub?.map((child) => sectionNode(to, child)),
-})
-
-function pageChildren(to: string, page: DocPage): TreeNode[] {
-  if (page.slug === "functions") {
-    return functionGroups.map((group) => ({
-      to: functionsPath(group.id),
-      label: group.title,
-      children:
-        group.categories.length > 1
-          ? group.categories.map((category) => ({
-              to: `${functionsPath(group.id)}#category-${category.id}`,
-              label: category.title,
-            }))
-          : undefined,
-    }))
-  }
-  return page.sections.map((section) => sectionNode(to, section))
-}
-
-function partTree(part: Part): TreeNode[] {
-  return [
-    { to: partPath(part.id), label: "Overview" },
-    ...part.pages.map((page) => {
-      const to = pagePath(part.id, page.slug)
-      return { to, label: page.title, children: pageChildren(to, page) }
-    }),
-    ...(hasReleases(part.id)
-      ? [
-          {
-            to: releasesPath(part.id),
-            label: "Releases",
-            scroll: true,
-            children: releasesFor(part.id).map((release) => ({
-              to: releasePath(release),
-              label: versionLabel(release),
-              hint: release.title,
-            })),
-          },
-        ]
-      : []),
-  ]
-}
-
-const agentNode: TreeNode = {
-  to: agentPath,
-  label: agentPage.title,
-  children: pageChildren(agentPath, agentPage),
-}
-
-const upcomingNode: TreeNode = {
-  to: upcomingPath,
-  label: upcoming.title,
-  children: upcoming.features.map((feature) => ({
-    to: `${upcomingPath}#${feature.id}`,
-    label: feature.title,
-  })),
-}
-
-const contains = (node: TreeNode, location: string): boolean =>
-  node.to === location || (node.children ?? []).some((child) => contains(child, location))
-
-function TreeItem({
-  node,
-  current,
-  location,
-  depth,
-  onLeaf,
-}: {
-  node: TreeNode
-  current: string
-  location: string
-  depth: number
-  onLeaf?: () => void
-}) {
-  const within = (!node.to.includes("#") && current.startsWith(node.to)) || contains(node, location)
-  const active = node.to.includes("#") ? location === node.to : current === node.to
-  const [open, setOpen] = useState(within)
-  useEffect(() => {
-    setOpen(within)
-  }, [within])
-  const list = useRef<HTMLUListElement>(null)
-  useEffect(() => {
-    const box = list.current
-    const item = box?.querySelector<HTMLElement>("[aria-current=page]")
-    if (!box || !item || !node.scroll) return
-    const top = item.offsetTop - box.offsetTop
-    if (top < box.scrollTop || top + item.offsetHeight > box.scrollTop + box.clientHeight) {
-      box.scrollTop = top - box.clientHeight / 2 + item.offsetHeight / 2
-    }
-  }, [open, location, node.scroll])
-  const children = node.children ?? []
+function ThemeToggle() {
+  const { theme, toggleTheme } = useThemeContext()
+  const label = `Switch to ${theme === "dark" ? "light" : "dark"} mode`
   return (
-    <li>
-      <div className="flex items-center gap-1">
-        <Link
-          to={node.to}
-          onSelect={() => (node.children?.length ? setOpen(true) : onLeaf?.())}
-          aria-current={active ? "page" : undefined}
-          className={`${linkClass(active)} min-w-0 flex-1 ${depth > 0 ? "py-0.5 text-base" : ""}`}
-        >
-          <span className="block truncate" title={node.hint ?? node.label}>
-            {node.label}
-            {node.hint && <span className="ml-2 text-sm text-muted-foreground">{node.hint}</span>}
-          </span>
-        </Link>
-        {children.length > 0 && (
-          <button
-            type="button"
-            aria-expanded={open}
-            aria-label={`${open ? "Collapse" : "Expand"} ${node.label}`}
-            onClick={() => setOpen(!open)}
-            className="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-accent-foreground"
-          >
-            <ChevronRight
-              className={`h-4 w-4 motion-safe:transition-transform ${open ? "rotate-90" : ""}`}
-            />
-          </button>
-        )}
-      </div>
-      {open && children.length > 0 && (
-        <ul
-          ref={list}
-          className={`ml-3 mt-0.5 flex flex-col gap-0.5 border-l pl-2 text-muted-foreground ${node.scroll ? "max-h-44 overflow-y-auto overscroll-contain pr-1 [scrollbar-width:thin]" : ""}`}
-        >
-          {children.map((child) => (
-            <TreeItem
-              key={child.to}
-              node={child}
-              current={current}
-              location={location}
-              depth={depth + 1}
-              onLeaf={onLeaf}
-            />
-          ))}
-        </ul>
-      )}
-    </li>
+    <button
+      type="button"
+      onClick={toggleTheme}
+      aria-label={label}
+      title={label}
+      className={iconButton}
+    >
+      {theme === "dark" ? <BiMoon aria-hidden="true" /> : <BiSun aria-hidden="true" />}
+    </button>
   )
 }
 
-function DocsNav({
-  current,
-  location,
-  onLeaf,
+function TabLinks({
+  active,
+  layout,
+  onSelect,
 }: {
-  current: string
-  location: string
-  onLeaf?: () => void
+  active?: TabId
+  layout: "bar" | "row" | "list"
+  onSelect?: () => void
 }) {
-  return (
-    <nav className="flex flex-col gap-4 text-lg" aria-label="Docs">
+  const products = tabs.filter((tab) => tab.id !== "agents" && tab.id !== "upcoming")
+  const extra = tabs.filter((tab) => tab.id === "agents" || tab.id === "upcoming")
+  const item = (tab: NavTab) => {
+    const current = tab.id === active
+    const className =
+      layout === "list"
+        ? `block rounded-md px-3 py-1.5 text-base hover:underline ${underline} ${current ? currentPage : "text-foreground"}`
+        : `relative inline-flex shrink-0 items-center whitespace-nowrap px-3 text-base after:absolute after:inset-x-3 after:bottom-0 after:h-0.5 after:rounded-full after:content-[''] hover:text-foreground ${layout === "bar" ? "h-14" : "h-11"} ${current ? "font-bold text-foreground after:bg-docs-accent" : "text-muted-foreground hover:after:bg-border"}`
+    return (
       <Link
-        to={docsBase}
-        onSelect={onLeaf}
-        aria-current={current === docsBase ? "page" : undefined}
-        className={linkClass(current === docsBase)}
+        key={tab.id}
+        to={tab.to}
+        onSelect={onSelect}
+        aria-current={current ? "page" : undefined}
+        className={className}
       >
-        Home
+        {tab.label}
       </Link>
-      {parts.map((part) => (
-        <div key={part.id} className="flex flex-col gap-0.5">
-          <Link
-            to={partPath(part.id)}
-            onSelect={onLeaf}
-            className="px-3 pb-1 text-sm font-bold uppercase tracking-wide text-muted-foreground hover:text-foreground"
-          >
-            {part.name}
-          </Link>
-          <ul className="flex flex-col gap-0.5">
-            {partTree(part).map((node) => (
-              <TreeItem
-                key={node.to}
-                node={node}
-                current={current}
-                location={location}
-                depth={0}
-                onLeaf={onLeaf}
-              />
-            ))}
-          </ul>
-        </div>
-      ))}
-      <div className="flex flex-col gap-0.5">
-        <span className="px-3 pb-1 text-sm font-bold uppercase tracking-wide text-muted-foreground">
-          AI agents
-        </span>
-        <ul>
-          <TreeItem
-            node={agentNode}
-            current={current}
-            location={location}
-            depth={0}
-            onLeaf={onLeaf}
-          />
-        </ul>
+    )
+  }
+  if (layout === "list") {
+    return (
+      <div className="space-y-0.5">
+        {products.map(item)}
+        <div className="my-2 border-t" />
+        {extra.map(item)}
       </div>
-      <div className="flex flex-col gap-0.5">
-        <span className="px-3 pb-1 text-sm font-bold uppercase tracking-wide text-muted-foreground">
-          Roadmap
-        </span>
-        <ul>
-          <TreeItem
-            node={upcomingNode}
-            current={current}
-            location={location}
-            depth={0}
-            onLeaf={onLeaf}
-          />
-        </ul>
-      </div>
+    )
+  }
+  return (
+    <>
+      {products.map(item)}
+      <span aria-hidden="true" className="mx-1 h-5 w-px shrink-0 self-center bg-border" />
+      {extra.map(item)}
+    </>
+  )
+}
+
+// Edge fades say the row scrolls: a side fades while more tabs lie beyond it. A mask, so it fades to whatever
+// the header's background is in either theme.
+const fadeWidth = 40
+function rowMask(left: boolean, right: boolean) {
+  if (!left && !right) return undefined
+  const start = left ? `transparent 0, #000 ${fadeWidth}px` : "#000 0"
+  const end = right ? `#000 calc(100% - ${fadeWidth}px), transparent 100%` : "#000 100%"
+  const image = `linear-gradient(to right, ${start}, ${end})`
+  return { maskImage: image, WebkitMaskImage: image }
+}
+
+function MobileTabRow({ active }: { active?: TabId }) {
+  const row = useRef<HTMLElement>(null)
+  const [edges, setEdges] = useState({ left: false, right: false })
+  // The current tab scrolls fully into view (clear of the fades) on load and on every tab change.
+  useEffect(() => {
+    const box = row.current
+    const item = box?.querySelector<HTMLElement>("[aria-current=page]")
+    if (!box || !item) return
+    const left =
+      item.getBoundingClientRect().left - box.getBoundingClientRect().left + box.scrollLeft
+    const right = left + item.offsetWidth
+    if (left - fadeWidth < box.scrollLeft) box.scrollLeft = Math.max(0, left - fadeWidth)
+    else if (right + fadeWidth > box.scrollLeft + box.clientWidth)
+      box.scrollLeft = right + fadeWidth - box.clientWidth
+  }, [active])
+  useEffect(() => {
+    const box = row.current
+    if (!box) return
+    const update = () => {
+      const max = box.scrollWidth - box.clientWidth
+      setEdges({ left: box.scrollLeft > 1, right: box.scrollLeft < max - 1 })
+    }
+    update()
+    box.addEventListener("scroll", update, { passive: true })
+    window.addEventListener("resize", update)
+    return () => {
+      box.removeEventListener("scroll", update)
+      window.removeEventListener("resize", update)
+    }
+  }, [active])
+  return (
+    <div className="border-t lg:hidden">
+      <nav
+        ref={row}
+        aria-label="Products"
+        data-fade-left={edges.left || undefined}
+        data-fade-right={edges.right || undefined}
+        style={rowMask(edges.left, edges.right)}
+        className="flex overflow-x-auto overscroll-x-contain px-1 [scrollbar-width:none]"
+      >
+        <TabLinks active={active} layout="row" />
+      </nav>
+    </div>
+  )
+}
+
+function SideNav({
+  tab,
+  current,
+  activeId,
+  onSelect,
+}: {
+  tab: NavTab
+  current: string
+  activeId?: string
+  onSelect?: () => void
+}) {
+  const childActive = (link: NavLink) => {
+    const [base, id] = link.to.split("#")
+    return id ? base === current && id === activeId : link.to === current
+  }
+  const overview = tab.items[0]?.to === tab.to && tab.items[0].label === "Overview"
+  const items = overview ? tab.items.slice(1) : tab.items
+  const onOverview = overview && current === tab.to
+  return (
+    <nav aria-label={`${tab.label} pages`}>
+      {overview ? (
+        <Link
+          to={tab.to}
+          onSelect={onSelect}
+          aria-current={onOverview ? "page" : undefined}
+          className={`group block rounded-md px-3 py-2 ${onOverview ? "bg-muted" : ""}`}
+        >
+          <span className={`block text-lg font-bold text-foreground ${cardTitle}`}>
+            {tab.label}
+          </span>
+          <span className="block text-sm text-muted-foreground">
+            Overview{tab.tagline ? ` · ${tab.tagline}` : ""}
+          </span>
+        </Link>
+      ) : (
+        <p className="px-3 py-2 text-lg font-bold text-foreground">{tab.label}</p>
+      )}
+      <ul className="mt-3 space-y-1">
+        {items.map((item) => {
+          const active = item.to === current
+          const within = !active && current.startsWith(item.to) && item.to !== tab.to
+          return (
+            <li key={item.to}>
+              <Link
+                to={item.to}
+                onSelect={onSelect}
+                aria-current={active ? "page" : undefined}
+                className={`block rounded-md px-3 py-1.5 text-base hover:underline ${underline} ${active ? currentPage : within ? "font-bold text-foreground" : "text-foreground"}`}
+              >
+                {item.label}
+              </Link>
+              {item.children && item.children.length > 0 && (
+                <ul className="mb-2 mt-1 space-y-0.5 border-l">
+                  {item.children.map((child) => {
+                    const on = childActive(child)
+                    return (
+                      <li key={child.to}>
+                        <Link
+                          to={child.to}
+                          onSelect={onSelect}
+                          aria-current={
+                            on ? (child.to.includes("#") ? "location" : "page") : undefined
+                          }
+                          className={`-ml-px block break-words border-l-2 py-1 pl-6 pr-2 text-base leading-snug hover:underline ${underline} ${!on ? "border-transparent text-muted-foreground" : child.to.includes("#") ? "border-docs-accent font-semibold text-foreground" : `rounded-md border-transparent ${currentPage}`}`}
+                        >
+                          {child.label}
+                          {child.hint && (
+                            <span className="text-muted-foreground"> · {child.hint}</span>
+                          )}
+                        </Link>
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </li>
+          )
+        })}
+      </ul>
     </nav>
   )
 }
 
-function Sidebar({ current, location }: { current: string; location: string }) {
+function Sidebar({ tab, current, activeId }: { tab: NavTab; current: string; activeId?: string }) {
+  const box = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const element = box.current
+    const item = element?.querySelector<HTMLElement>("[aria-current=page]")
+    if (!element || !item) return
+    const top = item.offsetTop - element.offsetTop
+    if (
+      top < element.scrollTop ||
+      top + item.offsetHeight > element.scrollTop + element.clientHeight
+    ) {
+      element.scrollTop = top - element.clientHeight / 3
+    }
+  }, [current])
   return (
-    <aside className="sticky top-6 hidden max-h-[calc(100vh-3rem)] w-64 shrink-0 overflow-y-auto overscroll-contain pb-6 pr-3 [scrollbar-gutter:stable] [scrollbar-width:thin] lg:block">
-      <Link to={docsBase} className="text-3xl font-bold">
-        GTFS 🚉 Tools
-      </Link>
-      <p className="text-muted-foreground">Docs</p>
-      <div className="mt-4">
-        <DocsNav current={current} location={location} />
-      </div>
+    <aside
+      ref={box}
+      className="sticky top-[var(--docs-header)] hidden h-[calc(100dvh-var(--docs-header))] w-64 shrink-0 overflow-y-auto overscroll-contain border-r py-8 pl-3 pr-3 [scrollbar-width:thin] lg:block"
+    >
+      <SideNav tab={tab} current={current} activeId={activeId} />
     </aside>
   )
 }
 
-function MobileMenu({ current, location }: { current: string; location: string }) {
+function MobileMenu({
+  tab,
+  active,
+  current,
+  activeId,
+}: {
+  tab?: NavTab
+  active?: TabId
+  current: string
+  activeId?: string
+}) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [open, setOpen] = useState(false)
   const close = () => dialog.current?.close()
@@ -1328,9 +1502,9 @@ function MobileMenu({ current, location }: { current: string; location: string }
   }, [])
   return (
     <>
-      <Button
-        variant="icon"
-        className="lg:hidden"
+      <button
+        type="button"
+        className={`${iconButton} lg:hidden`}
         aria-label="Open menu"
         aria-haspopup="dialog"
         aria-expanded={open}
@@ -1339,8 +1513,8 @@ function MobileMenu({ current, location }: { current: string; location: string }
           setOpen(true)
         }}
       >
-        <Menu />
-      </Button>
+        <Menu aria-hidden="true" />
+      </button>
       <dialog
         ref={dialog}
         aria-label="Docs menu"
@@ -1350,19 +1524,263 @@ function MobileMenu({ current, location }: { current: string; location: string }
       >
         <div className="flex h-full flex-col">
           <div className="flex items-center justify-between gap-2 border-b px-4 py-3">
-            <span className="text-2xl font-bold">GTFS 🚉 Tools</span>
-            <Button variant="icon" aria-label="Close menu" onClick={close}>
-              <X />
-            </Button>
+            <span className="text-xl font-bold">GTFS 🚉 Tools</span>
+            <button type="button" className={iconButton} aria-label="Close menu" onClick={close}>
+              <X aria-hidden="true" />
+            </button>
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-4">
-            {open && <DocsNav current={current} location={location} onLeaf={close} />}
-          </div>
+          {open && (
+            <div className="min-h-0 flex-1 space-y-6 overflow-y-auto overscroll-contain px-2 py-4">
+              <nav aria-label="Products">
+                <TabLinks active={active} layout="list" onSelect={close} />
+              </nav>
+              {tab && (
+                <div className="border-t pt-4">
+                  <SideNav tab={tab} current={current} activeId={activeId} onSelect={close} />
+                </div>
+              )}
+              <div className="border-t px-3 pt-4">
+                <a href={repos.app} className={primaryButton}>
+                  Open GTFS Viz
+                  <ArrowUpRight />
+                </a>
+              </div>
+            </div>
+          )}
         </div>
       </dialog>
     </>
   )
 }
+
+const kindOrder: Record<SearchEntry["kind"], string> = {
+  Page: "Page",
+  Section: "Section",
+  Function: "Function",
+  Release: "Release",
+}
+
+// Marks the first occurrence of the query in a result title (bold and an accent underline; the
+// colours stay the row's own).
+function Highlight({ text, query }: { text: string; query: string }) {
+  const needle = query.trim().toLowerCase()
+  const at = needle ? text.toLowerCase().indexOf(needle) : -1
+  if (at < 0) return <>{text}</>
+  return (
+    <>
+      {text.slice(0, at)}
+      <mark className={`bg-transparent font-bold text-inherit underline ${underline}`}>
+        {text.slice(at, at + needle.length)}
+      </mark>
+      {text.slice(at + needle.length)}
+    </>
+  )
+}
+
+function SearchDialog({ dialog }: { dialog: RefObject<HTMLDialogElement> }) {
+  const [query, setQuery] = useState("")
+  const [active, setActive] = useState(0)
+  const list = useRef<HTMLUListElement>(null)
+  const results = useMemo(() => searchDocs(query), [query])
+  useEffect(() => setActive(0), [query])
+  useEffect(() => {
+    list.current
+      ?.querySelector<HTMLElement>(`#search-option-${active}`)
+      ?.scrollIntoView({ block: "nearest" })
+  }, [active])
+  const go = (entry?: SearchEntry) => {
+    if (!entry) return
+    dialog.current?.close()
+    navigate(entry.to)
+  }
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "ArrowDown") {
+      event.preventDefault()
+      setActive((index) => Math.min(index + 1, results.length - 1))
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault()
+      setActive((index) => Math.max(index - 1, 0))
+    } else if (event.key === "Enter") {
+      event.preventDefault()
+      go(results[active])
+    } else if (event.key === "Escape") {
+      // Close on the first press, whatever the input holds.
+      event.preventDefault()
+      dialog.current?.close()
+    }
+  }
+  return (
+    <dialog
+      ref={dialog}
+      aria-label="Search docs"
+      onClick={(event) => event.target === dialog.current && dialog.current?.close()}
+      className="mx-auto mt-[8vh] w-[min(40rem,calc(100vw-1.5rem))] max-w-none rounded-xl border bg-background p-0 text-foreground shadow-xl backdrop:bg-black/50"
+    >
+      <div className="flex items-center gap-2 border-b pl-4 pr-2">
+        <Search className="h-5 w-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <input
+          type="text"
+          role="combobox"
+          autoComplete="off"
+          spellCheck={false}
+          enterKeyHint="go"
+          aria-label="Search docs"
+          aria-expanded={results.length > 0}
+          aria-controls="search-results"
+          aria-autocomplete="list"
+          aria-activedescendant={results.length ? `search-option-${active}` : undefined}
+          autoFocus
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={onKeyDown}
+          placeholder="Search pages, sections and functions"
+          className="h-14 min-w-0 flex-1 bg-transparent text-lg placeholder:text-muted-foreground focus-visible:shadow-[inset_0_-2px_0_hsl(var(--docs-accent))] focus-visible:outline-none"
+        />
+        <button
+          type="button"
+          onClick={() => dialog.current?.close()}
+          className={quietButton}
+          aria-label="Close search"
+        >
+          Esc
+        </button>
+      </div>
+      <div className="max-h-[min(60vh,32rem)] overflow-y-auto overscroll-contain p-2">
+        {!query.trim() && (
+          <p className="px-3 py-6 text-center text-base text-muted-foreground">
+            Search {searchEntries.length} page titles, section headings and function names.
+          </p>
+        )}
+        {query.trim() && results.length === 0 && (
+          <p className="px-3 py-6 text-center text-base text-muted-foreground" role="status">
+            No results for “{query.trim()}”.
+          </p>
+        )}
+        {results.length > 0 && (
+          <p className="px-3 pb-1 pt-1 text-sm text-muted-foreground" role="status">
+            {results.length === 40 ? "First 40 results" : `${results.length} results`}
+          </p>
+        )}
+        <ul
+          ref={list}
+          id="search-results"
+          role="listbox"
+          aria-label="Results"
+          className="space-y-0.5"
+        >
+          {results.map((entry, index) => (
+            <li
+              key={`${entry.kind}${entry.to}`}
+              id={`search-option-${index}`}
+              role="option"
+              aria-selected={index === active}
+              onClick={() => go(entry)}
+              onMouseMove={() => index !== active && setActive(index)}
+              className={`cursor-pointer rounded-md border px-3 py-2 ${index === active ? "border-docs-accent bg-muted" : "border-transparent"}`}
+            >
+              <span className="flex items-baseline justify-between gap-3">
+                <span
+                  className={`min-w-0 break-words font-semibold text-foreground ${entry.kind === "Function" ? "font-mono" : ""}`}
+                >
+                  <Highlight text={entry.title} query={query} />
+                </span>
+                <span className="shrink-0 text-sm text-muted-foreground">
+                  {kindOrder[entry.kind]}
+                </span>
+              </span>
+              <span className="block text-sm text-muted-foreground">{entry.context}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <p className="hidden gap-4 border-t px-4 py-2 text-sm text-muted-foreground sm:flex">
+        <span>
+          <kbd className="font-bold">↑</kbd> <kbd className="font-bold">↓</kbd> to move
+        </span>
+        <span>
+          <kbd className="font-bold">Enter</kbd> to open
+        </span>
+        <span>
+          <kbd className="font-bold">Esc</kbd> to close
+        </span>
+      </p>
+    </dialog>
+  )
+}
+
+function SearchButton({ onOpen }: { onOpen: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      aria-label="Search docs"
+      aria-keyshortcuts="/ Control+K Meta+K"
+      className="inline-flex h-9 w-9 shrink-0 items-center justify-center gap-2 rounded-full border border-input bg-background text-muted-foreground hover:border-docs-accent hover:text-foreground xl:w-52 xl:justify-start xl:rounded-md xl:px-3 [&_svg]:size-4"
+    >
+      <Search aria-hidden="true" />
+      <span className="hidden text-base xl:inline">Search docs</span>
+      <kbd className="ml-auto hidden min-w-6 rounded border border-foreground/40 bg-muted px-1.5 text-center font-sans text-base font-bold leading-6 text-foreground xl:inline">
+        /
+      </kbd>
+    </button>
+  )
+}
+
+function Header({
+  tab,
+  active,
+  current,
+  activeId,
+  onSearch,
+}: {
+  tab?: NavTab
+  active?: TabId
+  current: string
+  activeId?: string
+  onSearch: () => void
+}) {
+  return (
+    <header className="sticky top-0 z-40 border-b bg-background">
+      <div className="mx-auto flex h-14 max-w-[90rem] items-center gap-2 px-3 sm:px-5">
+        <MobileMenu tab={tab} active={active} current={current} activeId={activeId} />
+        <Link
+          to={docsBase}
+          className="flex shrink-0 items-center gap-2 whitespace-nowrap px-1 text-xl font-bold"
+        >
+          GTFS 🚉 Tools
+          <span className="rounded-md bg-muted px-2 py-0.5 text-base font-bold leading-tight text-foreground">
+            Docs
+          </span>
+        </Link>
+        <nav aria-label="Products" className="ml-4 hidden h-14 items-stretch lg:flex">
+          <TabLinks active={active} layout="bar" />
+        </nav>
+        <div className="ml-auto flex items-center gap-2">
+          <SearchButton onOpen={onSearch} />
+          <ThemeToggle />
+          <a href={repos.app} className={`${primaryButton} hidden h-9 text-sm xl:inline-flex`}>
+            Open GTFS Viz
+            <ArrowUpRight />
+          </a>
+          {/* 1024-1279 px: no room for the label and no menu sheet, so an icon link with its name. */}
+          <a
+            href={repos.app}
+            aria-label="Open GTFS Viz"
+            title="Open GTFS Viz"
+            className={`${iconButton} hidden lg:inline-flex xl:hidden`}
+          >
+            <ArrowUpRight aria-hidden="true" />
+          </a>
+        </div>
+      </div>
+      <MobileTabRow active={active} />
+    </header>
+  )
+}
+
+const isTyping = (target: EventTarget | null) =>
+  target instanceof HTMLElement &&
+  (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName))
 
 export default function App() {
   const raw = usePathname()
@@ -1372,14 +1790,37 @@ export default function App() {
   const pathname = moved ?? requested
   const route = resolve(pathname)
   const current = route.kind === "page" ? pagePath(route.part.id, route.page.slug) : pathname
-  const hash = useHash()
-  const location = `${current}${hash}`
+  useHash()
+  const activeTab = tabFor(route)
+  const tab = tabById(activeTab)
+  const toc = useMemo(() => tocFor(resolve(pathname)), [pathname])
+  const activeId = useScrollSpy(toc.map((item) => item.id).join("|"))
+  const search = useRef<HTMLDialogElement>(null)
+  const openSearch = useCallback(() => {
+    const element = search.current
+    if (!element) return
+    if (!element.open) element.showModal()
+    element.querySelector("input")?.select()
+  }, [])
   useEffect(() => {
     if (moved) window.history.replaceState(null, "", `${moved}${window.location.hash}`)
   }, [moved])
   useEffect(() => {
     document.title = titleFor(route)
   }, [route])
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault()
+        openSearch()
+      } else if (event.key === "/" && !event.metaKey && !event.ctrlKey && !isTyping(event.target)) {
+        event.preventDefault()
+        openSearch()
+      }
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [openSearch])
   const page = (() => {
     switch (route.kind) {
       case "home":
@@ -1410,24 +1851,52 @@ export default function App() {
         return <MissingPage />
     }
   })()
+  const footer = (
+    <footer className="mt-16 border-t pt-6 text-sm text-muted-foreground">
+      MIT License · Gabriel AHN
+    </footer>
+  )
   return (
-    <div className="mx-auto flex min-h-screen max-w-6xl gap-10 px-4 py-6">
-      <Sidebar current={current} location={location} />
-      <main className="min-w-0 flex-1 space-y-6">
-        <div className="flex items-center justify-between gap-2">
-          <Link to={docsBase} className="text-2xl font-bold lg:invisible">
-            GTFS 🚉 Tools
-          </Link>
-          <div className="flex gap-2">
-            <ThemeSwitcher />
-            <MobileMenu current={current} location={location} />
-          </div>
-        </div>
-        {page}
-        <footer className="pb-6 pt-6 text-center text-muted-foreground">
-          MIT License · Gabriel AHN
-        </footer>
-      </main>
-    </div>
+    <TocContext.Provider value={{ items: toc, activeId }}>
+      <a
+        href="#content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-2 focus:z-50 focus:rounded-md focus:bg-background focus:px-3 focus:py-2 focus:font-semibold"
+      >
+        Skip to content
+      </a>
+      <Header
+        tab={tab}
+        active={activeTab}
+        current={current}
+        activeId={activeId}
+        onSearch={openSearch}
+      />
+      <SearchDialog dialog={search} />
+      <div className="mx-auto flex w-full max-w-[90rem]">
+        {tab && <Sidebar tab={tab} current={current} activeId={activeId} />}
+        <main id="content" className="min-w-0 flex-1 px-4 pb-8 pt-8 sm:px-8 lg:px-10">
+          {tab ? (
+            <div className="flex gap-12">
+              <div className="min-w-0 max-w-[72ch] flex-1">
+                {page}
+                {footer}
+              </div>
+              {toc.length > 1 && (
+                <aside className="hidden w-56 shrink-0 xl:block">
+                  <div className="sticky top-[calc(var(--docs-header)+2rem)] max-h-[calc(100dvh-var(--docs-header)-4rem)] overflow-y-auto overscroll-contain pb-4 [scrollbar-width:thin]">
+                    <OnThisPage />
+                  </div>
+                </aside>
+              )}
+            </div>
+          ) : (
+            <>
+              {page}
+              <div className="mx-auto max-w-6xl">{footer}</div>
+            </>
+          )}
+        </main>
+      </div>
+    </TocContext.Provider>
   )
 }

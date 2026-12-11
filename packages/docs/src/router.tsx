@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import type { MouseEvent, ReactNode } from "react"
+import type { AnchorHTMLAttributes, MouseEvent, ReactNode } from "react"
 
 const listeners = new Set<() => void>()
 
@@ -53,16 +53,13 @@ export function useHash() {
 
 export function Link({
   to,
-  className,
   children,
   onSelect,
   ...rest
-}: {
+}: Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href" | "onClick" | "onSelect"> & {
   to: string
-  className?: string
   children: ReactNode
   onSelect?: () => void
-  "aria-current"?: "page"
 }) {
   const onClick = (event: MouseEvent<HTMLAnchorElement>) => {
     onSelect?.()
@@ -72,7 +69,7 @@ export function Link({
     navigate(to)
   }
   return (
-    <a href={to} className={className} onClick={onClick} {...rest}>
+    <a href={to} onClick={onClick} {...rest}>
       {children}
     </a>
   )

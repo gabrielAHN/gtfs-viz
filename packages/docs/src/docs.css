@@ -1,0 +1,40 @@
+/* Docs-only roles on top of the web app's theme (packages/web/src/styles/index.css).
+   --docs-accent marks state without carrying text: the active bar, hover borders and underlines, focus rings.
+   Light: a darker step of the app's mustard (4.12:1 on the page, 3.86:1 on cards, 3.64:1 on muted). Dark: a
+   lighter step of the app's teal (8.85:1 on the page, 7.98:1 on cards, 6.55:1 on muted). Text never sits on it.
+   Ratios: evidence/val-ux2/redesign/D/accent-contrast.txt. */
+:root {
+  --docs-accent: 46 80% 32%;
+  --docs-header: 3.5rem;
+}
+.dark {
+  --docs-accent: 176 40% 60%;
+  color-scheme: dark;
+}
+
+/* Below lg the product tabs take a second header row. */
+@media (max-width: 1023.98px) {
+  :root {
+    --docs-header: 6.25rem;
+  }
+}
+
+html {
+  scroll-padding-top: calc(var(--docs-header) + 1.5rem);
+}
+
+body {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+:where(a, button, summary, input, [tabindex]):focus-visible {
+  outline: 2px solid hsl(var(--docs-accent));
+  outline-offset: 2px;
+}
+
+@media (forced-colors: active) {
+  :where(a, button, summary, input, [tabindex]):focus-visible {
+    outline-color: Highlight;
+  }
+}
