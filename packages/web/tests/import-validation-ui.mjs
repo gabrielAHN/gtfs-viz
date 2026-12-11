@@ -5686,6 +5686,126 @@ try {
       }
     },
   )
+
+  await scenario(
+    "56 memory prompt keyboard: focus moves in on open, Tab and Shift+Tab stay inside, Escape is Cancel, focus back on the drop zone",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const { context, page } = await openHookedApp({ importLimit: BART_LIMIT })
+      const dialogSel = '[aria-labelledby="import-prompt-heading"]'
+      // Where focus is: inside the prompt, and what it is.
+      const focusInfo = () =>
+        page.evaluate((sel) => {
+          const dialog = document.querySelector(sel)
+          const el = document.activeElement
+          return {
+            inside: Boolean(dialog && el && dialog.contains(el)),
+            dialogItself: el === dialog,
+            role: el?.getAttribute("role") ?? el?.tagName.toLowerCase() ?? null,
+            name: el?.getAttribute("aria-label") ?? el?.textContent?.trim().slice(0, 40) ?? null,
+            testId: el?.getAttribute("data-testid") ?? null,
+          }
+        }, dialogSel)
+      // What a closed prompt left behind: the page, the stored validation, the mode, focus, the stops.
+      const leftBehind = async () => ({
+        path: new URL(page.url()).pathname,
+        stored: await stored(page),
+        mode: await modeChecked(page),
+        focus: await page.evaluate(
+          () => document.activeElement?.getAttribute("data-testid") ?? null,
+        ),
+        stops: await page.evaluate(async () => {
+          const { default: DuckDB } = await import("/context/duckdbConfig.tsx")
+          const { conn } = await DuckDB()
+          try {
+            const r = await conn.query("SELECT COUNT(*) AS n FROM StopsView")
+            return Number(r.toArray()[0].n)
+          } catch {
+            return "no table"
+          }
+        }),
+      })
+      // Opens the prompt from the drop zone (focused, as after a keyboard upload).
+      const openPrompt = async () => {
+        await dropZone(page).focus()
+        await upload(page, BART)
+        await promptHeading(page).waitFor({ timeout: 300_000 })
+        await page.waitForTimeout(500)
+      }
+      let validatingSeen = 0
+      const watch = setInterval(async () => {
+        validatingSeen += await page
+          .getByText(/^Validating /)
+          .count()
+          .catch(() => 0)
+      }, 250)
+      try {
+        await chooseMode(page, "Import + validate")
+        await openPrompt()
+        d.onOpen = await focusInfo()
+        assert.equal(d.onOpen.inside, true, "focus moves into the prompt")
+        assert.equal(d.onOpen.dialogItself, false)
+        assert.ok(
+          d.onOpen.role === "checkbox" || d.onOpen.testId === "import-prompt-start",
+          `the first checkbox or the start button has focus: ${JSON.stringify(d.onOpen)}`,
+        )
+        // 40 Tab presses, then 40 Shift+Tab presses: focus never leaves, and it moves.
+        for (const key of ["Tab", "Shift+Tab"]) {
+          const seen = new Set()
+          let outside = 0
+          for (let i = 0; i < 40; i++) {
+            await page.keyboard.press(key)
+            const f = await focusInfo()
+            if (!f.inside) outside++
+            seen.add(`${f.role}|${f.name}|${f.testId}`)
+          }
+          d[key] = { outside, distinct: seen.size }
+          assert.equal(outside, 0, `${key}: focus left the prompt ${outside} of 40 times`)
+          assert.ok(seen.size >= 5, `${key}: focus moved through ${seen.size} controls`)
+        }
+        await s.shot(page, "56-prompt-focus")
+
+        // Escape: the prompt closes as with Cancel.
+        await page.keyboard.press("Escape")
+        await page.locator(dialogSel).waitFor({ state: "detached", timeout: 30_000 })
+        await dropZone(page).waitFor({ timeout: 60_000 })
+        await page.waitForTimeout(1000)
+        d.afterEscape = await leftBehind()
+        assert.equal(d.afterEscape.path, "/")
+        assert.equal(d.afterEscape.stored, null, "nothing validated")
+        assert.ok(
+          d.afterEscape.stops === 0 || d.afterEscape.stops === "no table",
+          "nothing imported",
+        )
+        assert.deepEqual(d.afterEscape.mode, ["Import + validate"], "mode kept")
+        assert.equal(d.afterEscape.focus, "upload-dropzone", "focus back on the drop zone")
+
+        // Cancel leaves the same state.
+        await openPrompt()
+        await page.getByRole("button", { name: "Cancel", exact: true }).click()
+        await page.locator(dialogSel).waitFor({ state: "detached", timeout: 30_000 })
+        await dropZone(page).waitFor({ timeout: 60_000 })
+        await page.waitForTimeout(1000)
+        d.afterCancel = await leftBehind()
+        assert.deepEqual(d.afterEscape, d.afterCancel, "Escape == Cancel")
+
+        // The mode chosen on the landing page stays through Escape.
+        await chooseMode(page, "Import")
+        await openPrompt()
+        await page.keyboard.press("Escape")
+        await page.locator(dialogSel).waitFor({ state: "detached", timeout: 30_000 })
+        await dropZone(page).waitFor({ timeout: 60_000 })
+        await page.waitForTimeout(1000)
+        d.afterEscapeImport = await leftBehind()
+        assert.deepEqual(d.afterEscapeImport, { ...d.afterEscape, mode: ["Import"] })
+        d.validatingSeen = validatingSeen
+        assert.equal(validatingSeen, 0, "no validation ran")
+      } finally {
+        clearInterval(watch)
+        await context.close()
+      }
+    },
+  )
 } catch (error) {
   result.failure = String(error?.stack || error)
 } finally {

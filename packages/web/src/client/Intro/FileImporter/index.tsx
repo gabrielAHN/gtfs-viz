@@ -212,6 +212,10 @@ export default function FileImporter() {
   const skipControllerRef = useRef<AbortController | null>(null)
   const uploadButtonRef = useRef<HTMLButtonElement | null>(null)
   const viewReportButtonRef = useRef<HTMLButtonElement | null>(null)
+  // The memory prompt (the report dialog gives focus back to it when it opened over it).
+  const promptRef = useRef<HTMLDivElement>(null)
+  // Set while a cancelled prompt resets: the drop zone gets focus whenever it is back.
+  const focusDropZoneRef = useRef(false)
   const wipeOnLandingRef = useRef(false)
   useEffect(() => {
     if (!duckDB?.initialized || duckDB.isCliLaunch || LoadingState || wipeOnLandingRef.current)
@@ -1147,6 +1151,9 @@ export default function FileImporter() {
   }
 
   const showUploadComponents = !LoadingState && !importPrompt
+  useEffect(() => {
+    if (showUploadComponents && focusDropZoneRef.current) uploadButtonRef.current?.focus()
+  }, [showUploadComponents])
   const errorRecoveryMessage =
     errorTitle === "File Selection Error" || errorTitle === FILE_VALIDATION_ERROR_TITLE
       ? "Nothing was imported. Choose another GTFS zip."
@@ -1255,12 +1262,19 @@ export default function FileImporter() {
           onRecommended={setRecommended}
           onStart={() => startFromPrompt(importPrompt.file, promptSelection, promptValidation)}
           onCancel={async () => {
+            focusDropZoneRef.current = true
             answerPrompt(null)
             setImportPrompt(null)
             setImportSelection(null)
             setValidationSelection(null)
-            await resetBeforeNewUpload()
+            try {
+              await resetBeforeNewUpload()
+            } finally {
+              uploadButtonRef.current?.focus()
+              focusDropZoneRef.current = false
+            }
           }}
+          dialogRef={promptRef}
         />
       )}
       {showUploadComponents && (
@@ -1337,7 +1351,7 @@ export default function FileImporter() {
       <ValidationReportDialog
         validation={storedValidation}
         open={reportOpen && !LoadingState}
-        returnFocusTo={[viewReportButtonRef, uploadButtonRef]}
+        returnFocusTo={[viewReportButtonRef, uploadButtonRef, promptRef]}
         onClose={() => setReportOpen(false)}
       />
     </div>
