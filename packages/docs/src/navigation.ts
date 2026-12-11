@@ -52,7 +52,10 @@ function partItems(part: Part): NavLink[] {
             children: releasesFor(part.id).map((release) => ({
               to: releasePath(release),
               label: versionLabel(release),
-              hint: release.title,
+              hint:
+                release.status === "Released"
+                  ? release.title
+                  : `${release.title} (${release.status.toLowerCase()})`,
             })),
           },
         ]
@@ -145,7 +148,13 @@ export const searchEntries: SearchEntry[] = [
     ...part.pages.flatMap((page) => {
       const to = pagePath(part.id, page.slug)
       return [
-        { kind: "Page" as const, title: page.title, context: part.name, to, detail: plain(page.summary) },
+        {
+          kind: "Page" as const,
+          title: page.title,
+          context: part.name,
+          to,
+          detail: plain(page.summary),
+        },
         ...sectionEntries(to, `${part.name} › ${page.title}`, page.sections),
       ]
     }),
@@ -191,7 +200,13 @@ export const searchEntries: SearchEntry[] = [
     to: `${functionsPath(fn.group)}#${fn.name}`,
     detail: plain(fn.description),
   })),
-  { kind: "Page", title: agentPage.title, context: "AI agents", to: agentPath, detail: plain(agentPage.summary) },
+  {
+    kind: "Page",
+    title: agentPage.title,
+    context: "AI agents",
+    to: agentPath,
+    detail: plain(agentPage.summary),
+  },
   ...sectionEntries(agentPath, `AI agents › ${agentPage.title}`, agentPage.sections),
   { kind: "Page", title: upcoming.title, context: "Roadmap", to: upcomingPath },
   ...upcoming.features.map((feature) => ({

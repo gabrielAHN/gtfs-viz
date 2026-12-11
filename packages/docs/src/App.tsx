@@ -223,13 +223,7 @@ function MarkdownBar({ text, file }: { text: string; file: string }) {
   const href = `${docsBase}${file}`
   return (
     <div className="flex flex-wrap items-center gap-1">
-      <a
-        href={href}
-        target="_blank"
-        rel="noopener noreferrer"
-        title={href}
-        className={quietButton}
-      >
+      <a href={href} target="_blank" rel="noopener noreferrer" title={href} className={quietButton}>
         <FileText />
         Markdown
       </a>
@@ -346,7 +340,11 @@ function tocFor(route: Route): TocItem[] {
     case "agents":
       return fromSections(agentPage.sections)
     case "upcoming":
-      return upcoming.features.map((feature) => ({ id: feature.id, title: feature.title, depth: 0 }))
+      return upcoming.features.map((feature) => ({
+        id: feature.id,
+        title: feature.title,
+        depth: 0,
+      }))
     case "group": {
       const list = inGroup(route.group)
       if (route.group.categories.length < 2)
@@ -1257,7 +1255,13 @@ function ThemeToggle() {
   const { theme, toggleTheme } = useThemeContext()
   const label = `Switch to ${theme === "dark" ? "light" : "dark"} mode`
   return (
-    <button type="button" onClick={toggleTheme} aria-label={label} title={label} className={iconButton}>
+    <button
+      type="button"
+      onClick={toggleTheme}
+      aria-label={label}
+      title={label}
+      className={iconButton}
+    >
       {theme === "dark" ? <BiMoon aria-hidden="true" /> : <BiSun aria-hidden="true" />}
     </button>
   )
@@ -1398,7 +1402,9 @@ function SideNav({
                           className={`-ml-px block break-words border-l-2 py-1 pl-3 pr-2 text-base leading-snug hover:text-foreground hover:underline ${underline} ${on ? "border-docs-accent font-semibold text-foreground" : "border-transparent text-muted-foreground"}`}
                         >
                           {child.label}
-                          {child.hint && <span className="text-muted-foreground"> · {child.hint}</span>}
+                          {child.hint && (
+                            <span className="text-muted-foreground"> · {child.hint}</span>
+                          )}
                         </Link>
                       </li>
                     )
@@ -1420,7 +1426,10 @@ function Sidebar({ tab, current, activeId }: { tab: NavTab; current: string; act
     const item = element?.querySelector<HTMLElement>("[aria-current=page]")
     if (!element || !item) return
     const top = item.offsetTop - element.offsetTop
-    if (top < element.scrollTop || top + item.offsetHeight > element.scrollTop + element.clientHeight) {
+    if (
+      top < element.scrollTop ||
+      top + item.offsetHeight > element.scrollTop + element.clientHeight
+    ) {
       element.scrollTop = top - element.clientHeight / 3
     }
   }, [current])
@@ -1615,7 +1624,13 @@ function SearchDialog({ dialog }: { dialog: RefObject<HTMLDialogElement> }) {
             {results.length === 40 ? "First 40 results" : `${results.length} results`}
           </p>
         )}
-        <ul ref={list} id="search-results" role="listbox" aria-label="Results" className="space-y-0.5">
+        <ul
+          ref={list}
+          id="search-results"
+          role="listbox"
+          aria-label="Results"
+          className="space-y-0.5"
+        >
           {results.map((entry, index) => (
             <li
               key={`${entry.kind}${entry.to}`}
@@ -1632,7 +1647,9 @@ function SearchDialog({ dialog }: { dialog: RefObject<HTMLDialogElement> }) {
                 >
                   <Highlight text={entry.title} query={query} />
                 </span>
-                <span className="shrink-0 text-sm text-muted-foreground">{kindOrder[entry.kind]}</span>
+                <span className="shrink-0 text-sm text-muted-foreground">
+                  {kindOrder[entry.kind]}
+                </span>
               </span>
               <span className="block text-sm text-muted-foreground">{entry.context}</span>
             </li>
