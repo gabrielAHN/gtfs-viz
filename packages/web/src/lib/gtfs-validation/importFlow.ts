@@ -176,14 +176,14 @@ export type ImportMode = "both" | "import" | "validate"
 export const IMPORT_MODES: readonly ImportMode[] = ["both", "import", "validate"]
 
 export const IMPORT_MODE_LABELS: Record<ImportMode, string> = {
-  both: "Import and validate",
-  import: "Import only",
-  validate: "Validate only",
+  both: "Import + validate",
+  import: "Import",
+  validate: "Validate",
 }
 
 export const DEFAULT_IMPORT_MODE: ImportMode = "both"
 
-// The mode is the landing page's state only (not stored): "Import and validate" on every visit.
+// The mode is the landing page's state only (not stored): "Import + validate" on every visit.
 export const isImportMode = (value: unknown): value is ImportMode =>
   IMPORT_MODES.includes(value as ImportMode)
 
@@ -545,10 +545,11 @@ export type PromptAction =
   | "validate-only"
   | "import-validated"
 
+// The same words as the landing page's mode switch (IMPORT_MODE_LABELS).
 export const PROMPT_ACTION_LABELS: Record<PromptAction, string> = {
-  "import-and-validate": "Import and validate",
-  "import-only": "Import only",
-  "validate-only": "Validate only",
+  "import-and-validate": "Import + validate",
+  "import-only": "Import",
+  "validate-only": "Validate",
   // The prompt after an import ran out of memory: the files were validated by the first attempt.
   "import-validated": "Import",
 }
@@ -573,10 +574,15 @@ export type PromptState = {
   blocked: string | null
 }
 
-// Both numbers are estimates (memory.ts): the files' estimated memory, and the budget, which is
-// the validation database's limit (lowered by the device's memory when the browser tells it).
-const validationEstimateText = (check: { estimatedBytes: number; budgetBytes: number }) =>
-  `about ${formatMemory(check.estimatedBytes)} of an estimated ${formatMemory(check.budgetBytes)} the browser can use`
+// A column's chip: "856 MB / 4.3 GB · fits". Both numbers are estimates (memory.ts): the ticked
+// files' memory, and the column's limit (the validation budget is lowered by the device's memory
+// when the browser tells it). The way out of "too large" is in `blocked`, under the buttons.
+const chipText = (estimatedBytes: number, limitBytes: number, fits: boolean) =>
+  `${formatMemory(estimatedBytes)} / ${formatMemory(limitBytes)} · ${fits ? "fits" : "too large"}`
+
+// The file to untick first when a column is too large: stop_times.txt is by far the largest.
+const untickHint = (files: GTFSImportFileName[]) =>
+  files.includes("stop_times.txt") ? "stop_times.txt" : "the largest files"
 
 // The two columns' checks and the start button. `validatedLocked`: the Validation column shows what
 // an earlier attempt validated (the prompt after an import ran out of memory); it is not run again.
@@ -606,21 +612,15 @@ export const promptState = (
   const validationFits = validatedLocked || check.fits
   const importCheck =
     importedFiles.length === 0
-      ? "Nothing is imported."
-      : `About ${formatMemory(importEstimatedBytes)} of ${formatMemory(importLimitBytes)} estimated; ${
-          importFits ? "fits" : "too large"
-        }.`
+      ? "Nothing imported"
+      : chipText(importEstimatedBytes, importLimitBytes, importFits)
   const validationCheck = validatedLocked
     ? validatedFiles.length === 0
-      ? "Not validated."
-      : "Already validated; not run again."
+      ? "Not validated"
+      : "Already validated"
     : validatedFiles.length === 0
-      ? "Nothing is validated."
-      : check.fits
-        ? `Should fit (${validationEstimateText(check)}).`
-        : `Probably too large to validate (${validationEstimateText(check)}): untick ${
-            validatedFiles.includes("stop_times.txt") ? "stop_times.txt" : "the largest files"
-          } or use gtfs-tools validate.`
+      ? "Nothing validated"
+      : chipText(check.estimatedBytes, check.budgetBytes, check.fits)
 
   const importing = importedFiles.length > 0
   const validating = validatedFiles.length > 0
@@ -641,14 +641,14 @@ export const promptState = (
           : null
   const blocked = !action
     ? validatedLocked
-      ? "Choose the files to import."
-      : "Choose files to import or to validate."
+      ? "Tick the files to import."
+      : "Tick files to import or to validate."
     : importing && !importedFiles.includes("stops.txt")
       ? "GTFS Viz needs stops.txt to import."
       : importing && !importFits
-        ? "The GTFS Viz files are too large to import."
+        ? `Too large to import in the browser: untick ${untickHint(importedFiles)} or use gtfs-tools.`
         : validating && !validationFits
-          ? "The Validation files need more memory than the browser has for validation."
+          ? `Too large to validate in the browser: untick ${untickHint(validatedFiles)} or use gtfs-tools validate.`
           : null
   return {
     imported: importedFiles,

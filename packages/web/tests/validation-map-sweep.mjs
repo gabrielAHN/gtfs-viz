@@ -312,7 +312,9 @@ const openApp = async (viewport) => {
   await page.clock.setFixedTime(DAY)
   const seen = requests.length
   await page.goto(app)
-  await page.getByRole("button", { name: "Upload GTFS Zip File" }).waitFor({ timeout: 180_000 })
+  await page
+    .getByRole("button", { name: "Upload GTFS zip", exact: true })
+    .waitFor({ timeout: 180_000 })
   for (let waited = 0; !requests.slice(seen).some((url) => url.includes("gtfs.duckdb")); ) {
     if ((waited += 250) > 180_000) throw new Error("the app never loaded the gtfs extension")
     await page.waitForTimeout(250)

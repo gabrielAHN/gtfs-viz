@@ -38,7 +38,7 @@ export default function ValidationReportDialog({
       {validation && (
         <DialogContent
           hideCloseButton
-          className="max-w-2xl max-h-[90vh] flex flex-col"
+          className="flex max-h-[90vh] max-w-2xl flex-col gap-3 p-4 sm:p-5"
           onCloseAutoFocus={(event) => {
             const target = returnFocusTo.map((ref) => ref.current).find((el) => el?.isConnected)
             if (!target) return
@@ -52,21 +52,21 @@ export default function ValidationReportDialog({
             if (event.key === "Escape" && !event.defaultPrevented) onClose()
           }}
         >
-          <DialogHeader>
-            <DialogTitle>Validation report</DialogTitle>
-            <DialogDescription>
-              {validation.label}, checked against the MobilityData GTFS rules for the eight files
-              GTFS Viz imports, for service on {validation.outcome.date}.
+          <DialogHeader className="space-y-1">
+            <DialogTitle className="text-base">Validation report</DialogTitle>
+            <DialogDescription className="text-xs">
+              {validation.label}, checked against the MobilityData GTFS rules, for service on{" "}
+              {validation.outcome.date}.
             </DialogDescription>
           </DialogHeader>
 
           {importError && (
             <div
               role="alert"
-              className="rounded-md border-2 border-yellow-400 bg-yellow-50 dark:bg-yellow-900/20 px-3 py-2 text-sm text-yellow-900 dark:text-yellow-100"
+              className="rounded-md border border-yellow-400 bg-yellow-50 px-3 py-1.5 text-sm text-yellow-900 dark:bg-yellow-900/20 dark:text-yellow-100"
             >
               <span className="font-semibold">{importError.title}</span>: this feed could not be
-              imported. The report below lists the GTFS problems the validator found.
+              imported.
             </div>
           )}
 
@@ -76,7 +76,7 @@ export default function ValidationReportDialog({
 
           <DialogFooter className="gap-2 sm:gap-2 flex-wrap">
             {hasDownloads(validation) && <ValidationReportDownloads validation={validation} />}
-            <Button variant="ghost" onClick={onClose}>
+            <Button size="sm" variant="ghost" onClick={onClose}>
               Close
             </Button>
           </DialogFooter>

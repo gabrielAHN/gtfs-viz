@@ -887,7 +887,8 @@ export async function runIngestion(
       // spatial not available — skip geom columns
     }
 
-    onProgress?.({ percent: 90, message: "Validating data...", step: "complete" })
+    // "Checking", not "Validating": the GTFS validation is a separate step with its own messages.
+    onProgress?.({ percent: 90, message: "Checking data...", step: "complete" })
 
     const availability = await fetchGTFSDataAvailability(conn)
 

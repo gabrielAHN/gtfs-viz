@@ -192,28 +192,35 @@ test("the start button names what happens and is disabled when it cannot start",
   const none = only([])
 
   const both = m.promptState(plan, recommended, validated)
-  assert.equal(both.label, "Import and validate")
+  assert.equal(both.label, "Import + validate")
   assert.equal(both.disabled, false)
-  assert.match(both.importCheck, /^About .+ of .+ estimated; fits\.$/)
-  assert.match(
-    both.validationCheck,
-    /^Should fit \(about .+ of an estimated .+ the browser can use\)\.$/,
+  // The compact chips: the ticked files' estimate / the column's limit, then fits or too large.
+  assert.match(both.importCheck, /^\d+(\.\d+)? (MB|GB) \/ \d+(\.\d+)? (MB|GB) · fits$/)
+  assert.equal(
+    both.importCheck,
+    `${m.formatMemory(both.importEstimatedBytes)} / ${m.formatMemory(both.importLimitBytes)} · fits`,
   )
+  assert.equal(
+    both.validationCheck,
+    `${m.formatMemory(both.validationEstimatedBytes)} / ${m.formatMemory(both.validationBudgetBytes)} · fits`,
+  )
+  assert.equal(both.blocked, null)
 
   const importOnly = m.promptState(plan, recommended, none)
-  assert.equal(importOnly.label, "Import only")
+  assert.equal(importOnly.label, "Import")
   assert.equal(importOnly.disabled, false)
-  assert.equal(importOnly.validationCheck, "Nothing is validated.")
+  assert.equal(importOnly.validationCheck, "Nothing validated")
 
   const validateOnly = m.promptState(plan, none, validated)
-  assert.equal(validateOnly.label, "Validate only")
+  assert.equal(validateOnly.label, "Validate")
   assert.equal(validateOnly.disabled, false)
-  assert.equal(validateOnly.importCheck, "Nothing is imported.")
+  assert.equal(validateOnly.importCheck, "Nothing imported")
 
   // Both columns empty.
   const nothing = m.promptState(plan, none, none)
   assert.equal(nothing.disabled, true)
   assert.equal(nothing.action, null)
+  assert.equal(nothing.blocked, "Tick files to import or to validate.")
 
   // GTFS Viz files without stops.txt.
   const noStops = m.promptState(plan, only(["routes.txt"]), validated)
@@ -231,19 +238,29 @@ test("the start button names what happens and is disabled when it cannot start",
   )
   assert.equal(
     tooMuchValidation.validationCheck,
-    `Probably too large to validate (about ${m.formatMemory(tooMuch.estimatedBytes)} of an estimated ${m.formatMemory(tooMuch.budgetBytes)} the browser can use): untick stop_times.txt or use gtfs-tools validate.`,
+    `${m.formatMemory(tooMuch.estimatedBytes)} / ${m.formatMemory(tooMuch.budgetBytes)} · too large`,
+  )
+  // The way out is in the blocked line under the buttons.
+  assert.equal(
+    tooMuchValidation.blocked,
+    "Too large to validate in the browser: untick stop_times.txt or use gtfs-tools validate.",
   )
   const tooMuchImport = m.promptState(plan, everyFile, validated)
   assert.equal(tooMuchImport.importFits, false)
   assert.equal(tooMuchImport.disabled, true)
-  assert.match(tooMuchImport.importCheck, /; too large\.$/)
+  assert.match(tooMuchImport.importCheck, / · too large$/)
+  assert.equal(
+    tooMuchImport.blocked,
+    "Too large to import in the browser: untick stop_times.txt or use gtfs-tools.",
+  )
 
   // The prompt after an out-of-memory import: the validation is not run again.
   const locked = m.promptState(plan, recommended, validated, true)
   assert.equal(locked.label, "Import")
   assert.equal(locked.disabled, false)
-  assert.equal(locked.validationCheck, "Already validated; not run again.")
+  assert.equal(locked.validationCheck, "Already validated")
   assert.equal(m.promptState(plan, none, validated, true).disabled, true)
+  assert.equal(m.promptState(plan, none, validated, true).blocked, "Tick the files to import.")
 })
 
 test("the column checks use the column's own numbers", () => {
@@ -260,7 +277,7 @@ test("the column checks use the column's own numbers", () => {
   assert.equal(state.validationEstimatedBytes, expected.estimatedBytes)
   assert.equal(
     state.validationCheck,
-    `Should fit (about ${m.formatMemory(expected.estimatedBytes)} of an estimated ${m.formatMemory(plan.validation.budgetBytes)} the browser can use).`,
+    `${m.formatMemory(expected.estimatedBytes)} / ${m.formatMemory(plan.validation.budgetBytes)} · fits`,
   )
   assert.equal(state.importLimitBytes, plan.duckdbWasmLimitBytes)
 })
@@ -415,10 +432,10 @@ test("the gtfs-tools dashboard (no validator): no prompt, every file imported", 
 
 // ---------------------------------------------------------------- the landing page's mode
 
-test("the mode: labels and default; not persisted (Import and validate on every visit)", () => {
+test("the mode: labels and default; not persisted (Import + validate on every visit)", () => {
   assert.deepEqual(
     m.IMPORT_MODES.map((mode) => m.IMPORT_MODE_LABELS[mode]),
-    ["Import and validate", "Import only", "Validate only"],
+    ["Import + validate", "Import", "Validate"],
   )
   assert.equal(m.DEFAULT_IMPORT_MODE, "both")
   // The choice is the landing page's state only: nothing reads or writes it in storage.
@@ -435,12 +452,12 @@ test("the start button's labels match the mode toggle", () => {
   )
 })
 
-test("the prompt after an out-of-memory Import only run: nothing marked validated, Import only", () => {
+test("the prompt after an out-of-memory Import only run: nothing marked validated, Import", () => {
   const paris = m.createGTFSWebImportPlan(zipCheckOf(PARIS), 0)
   const none = only([])
   const state = m.promptState(paris, paris.recommendedSelection, none, true)
-  assert.equal(state.validationCheck, "Not validated.")
-  assert.equal(state.label, "Import only")
+  assert.equal(state.validationCheck, "Not validated")
+  assert.equal(state.label, "Import")
   assert.equal(state.disabled, false)
 })
 
@@ -472,13 +489,13 @@ test("the mode decides whether the prompt shows and presets its columns", () => 
   const importOnly = m.modePreset(paris, "import")
   assert.deepEqual(importOnly.imported, paris.recommendedSelection)
   assert.deepEqual(tickedOf(importOnly.validated), [])
-  assert.equal(m.promptState(paris, importOnly.imported, importOnly.validated).label, "Import only")
+  assert.equal(m.promptState(paris, importOnly.imported, importOnly.validated).label, "Import")
   const validateOnly = m.modePreset(paris, "validate")
   assert.deepEqual(tickedOf(validateOnly.imported), [])
   assert.deepEqual(validateOnly.validated, paris.validation.recommendedSelection)
   assert.equal(
     m.promptState(paris, validateOnly.imported, validateOnly.validated).label,
-    "Validate only",
+    "Validate",
   )
 })
 
