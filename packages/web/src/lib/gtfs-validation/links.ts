@@ -205,24 +205,29 @@ export const noticeLinkTarget = (
         (pathway.fromStopId && stationOfStop(pathway.fromStopId, lookup)) ||
         (pathway.toStopId && stationOfStop(pathway.toStopId, lookup)) ||
         null
-      // The flow draws no station, no boarding area and no end that is not a stop of the feed, so a
-      // pathway with such an end has no edge there and nothing could be selected: the notice opens
-      // the station's pathways view and says why.
+      // The flow draws no station, no boarding area, no end that is not a stop of the feed and only
+      // the pathways with both ends in its station, so a pathway with such an end, or between two
+      // stations, has no edge there and nothing could be selected: the notice opens the station's
+      // pathways view, whose status lists the pathway, and says why.
       const ends = [pathway.fromStopId, pathway.toStopId]
       const unseen = ends.find((end) => end && !lookup.stops.has(end))
       const hidden = ends.find((end) => {
         const type = end ? lookup.stops.get(end)?.locationType : undefined
         return type === STATION || type === BOARDING_AREA
       })
-      if (station && (unseen || hidden)) {
+      const stations = ends.map((end) => (end ? stationOfStop(end, lookup) : null))
+      const crossing = Boolean(stations[0] && stations[1] && stations[0] !== stations[1])
+      if (station && (unseen || hidden || crossing)) {
         return {
           to: "/stations/pathways/flow/column",
           search: { selectedStationId: station },
           note: unseen
             ? "Pathway not shown: one end is not a stop of the feed"
-            : lookup.stops.get(hidden as string)?.locationType === STATION
-              ? "Pathway not shown: one end is a station, which the pathways view does not draw"
-              : "Pathway not shown: one end is a boarding area, which the pathways view does not draw",
+            : hidden
+              ? lookup.stops.get(hidden)?.locationType === STATION
+                ? "Pathway not shown: one end is a station, which the pathways view does not draw"
+                : "Pathway not shown: one end is a boarding area, which the pathways view does not draw"
+              : "Pathway not shown: its ends are in two stations",
         }
       }
       return station

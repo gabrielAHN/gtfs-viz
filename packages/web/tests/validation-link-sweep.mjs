@@ -5,7 +5,8 @@
 // `yarn test`.
 //
 //   GTFS_VALIDATION_REPOSITORY=<staged repo> GTFS_SWEEP_FEEDS=<feeds.json> [GTFS_CHROMIUM=<exe>] \
-//     [GTFS_SWEEP_ONLY=<feed names, comma separated>] [GTFS_SWEEP_RECOMMENDED=1] \
+//     [GTFS_SWEEP_ONLY=<feed names, comma separated>] [GTFS_SWEEP_CODES=<codes>] \
+//     [GTFS_SWEEP_RECOMMENDED=1] \
 //     [GTFS_SWEEP_ROWS=<rows per code, default 3>] \
 //     node packages/web/tests/validation-link-sweep.mjs <new out dir> <new tables dir>
 //
@@ -72,6 +73,8 @@ const server = await createServer({
 const DAY = new Date(2026, 11, 1, 12, 0, 0)
 const log = (line) => console.log(line)
 const only = (env.GTFS_SWEEP_ONLY || undefined)?.split(",").map((part) => part.trim())
+// GTFS_SWEEP_CODES: check only these notice codes (to look again at a few rows).
+const onlyCodes = (env.GTFS_SWEEP_CODES || undefined)?.split(",").map((part) => part.trim())
 let browser
 let app
 
@@ -364,6 +367,7 @@ const sweepFeed = async (entry, feedOut) => {
     const codes = await codeRows(page)
     log(`  ${entry.name}: ${codes.length} codes`)
     for (const { severity, code, count } of codes) {
+      if (onlyCodes && !onlyCodes.includes(code)) continue
       let picks = [0]
       for (let pick = 0; pick < picks.length; pick++) {
         const row = { feed: entry.name, code, severity, count, mapPreview: MAP_PREVIEW.has(code) }

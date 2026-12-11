@@ -160,6 +160,32 @@ test("pathway links: the pathway selected, or the station only with its note", (
   )
 })
 
+test("a pathway between two stations: neither flow draws it, its from station opens with a note", () => {
+  const data = lookup({
+    stops: { ...station, ST2: stop(1), Q1: stop(0, "ST2") },
+    pathways: {
+      PC: { fromStopId: "P1", toStopId: "Q1" },
+      PD: { fromStopId: "Q1", toStopId: "P1" },
+    },
+  })
+  assert.deepEqual(
+    l.focusedNoticeLink("missing_recommended_field", [{ kind: "pathway", id: "PC" }], data).target,
+    {
+      to: "/stations/pathways/flow/column",
+      search: {
+        selectedStationId: "ST",
+        noticeCode: "missing_recommended_field",
+        noticeSubject: "pathway:PC",
+      },
+      note: "Pathway not shown: its ends are in two stations",
+    },
+  )
+  assert.equal(
+    l.noticeLinkTarget({ kind: "pathway", id: "PD" }, data).search.selectedStationId,
+    "ST2",
+  )
+})
+
 test("two-trip links: the notice names the trip the view selects", () => {
   const data = lookup({ trips: ["A", "B"] })
   const subjects = [
