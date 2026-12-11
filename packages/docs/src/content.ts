@@ -209,7 +209,7 @@ export const parts: Part[] = [
             blocks: [
               {
                 type: "text",
-                text: "Open the web app and choose **Upload GTFS Zip File**, or pick one from **Example Datasets**. The feed is loaded into DuckDB-WASM and saved in the browser's private storage when it is available, so a reload reopens it.",
+                text: "Open the web app and click **Upload GTFS zip** or drop a zip on it, or pick a feed under **Or try an example**. The feed is loaded into DuckDB-WASM and saved in the browser's private storage when it is available, so a reload reopens it.",
               },
               {
                 type: "cards",
@@ -225,7 +225,7 @@ export const parts: Part[] = [
             blocks: [
               {
                 type: "text",
-                text: "By default, every feed you upload or open from **Example Datasets** is validated before it is imported. GTFS DuckDB runs the MobilityData GTFS validator's rules in DuckDB-WASM, so the feed never leaves your machine. One progress bar covers both steps: validation takes a few seconds for a small feed and up to a minute for a large one, then the import runs. **Skip validation** imports the feed without a report, and **Cancel** stops both. Above the upload button, **What to do with the feed** chooses **Import and validate** (the default), **Import only** or **Validate only** for the next feed; it goes back to **Import and validate** when the page is opened again. **Validate only** shows the report without importing the feed.",
+                text: "By default, every feed you upload or open from the examples is validated before it is imported. GTFS DuckDB runs the MobilityData GTFS validator's rules in DuckDB-WASM, so the feed never leaves your machine. One progress bar covers both steps: validation takes a few seconds for a small feed and up to a minute for a large one, then the import runs. **Skip validation** imports the feed without a report, and **Cancel** stops both. Above the upload area, a switch chooses **Import + validate** (the default), **Import** or **Validate** for the next feed; it goes back to **Import + validate** when the page is opened again. **Validate** shows the report without importing the feed.",
               },
               {
                 type: "text",
