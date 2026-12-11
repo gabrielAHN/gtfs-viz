@@ -23,7 +23,6 @@ import { useThemeContext } from "@/context/theme.client"
 import {
   agentFile,
   agentPage,
-  agentPath,
   docsBase,
   functionsPath,
   githubRelease,
@@ -47,7 +46,6 @@ import {
   repos,
   upcoming,
   upcomingFile,
-  upcomingPath,
   versionLabel,
 } from "./content"
 import type { Block, DocPage, Part, Release, Section } from "./content"
