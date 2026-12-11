@@ -1316,25 +1316,60 @@ function TabLinks({
   )
 }
 
+// Edge fades say the row scrolls: a side fades while more tabs lie beyond it. A mask, so it fades to whatever
+// the header's background is in either theme.
+const fadeWidth = 40
+function rowMask(left: boolean, right: boolean) {
+  if (!left && !right) return undefined
+  const start = left ? `transparent 0, #000 ${fadeWidth}px` : "#000 0"
+  const end = right ? `#000 calc(100% - ${fadeWidth}px), transparent 100%` : "#000 100%"
+  const image = `linear-gradient(to right, ${start}, ${end})`
+  return { maskImage: image, WebkitMaskImage: image }
+}
+
 function MobileTabRow({ active }: { active?: TabId }) {
   const row = useRef<HTMLElement>(null)
+  const [edges, setEdges] = useState({ left: false, right: false })
+  // The current tab scrolls fully into view (clear of the fades) on load and on every tab change.
   useEffect(() => {
     const box = row.current
     const item = box?.querySelector<HTMLElement>("[aria-current=page]")
     if (!box || !item) return
-    const left = item.offsetLeft - box.offsetLeft
-    if (left < box.scrollLeft || left + item.offsetWidth > box.scrollLeft + box.clientWidth) {
-      box.scrollLeft = left - 16
+    const left =
+      item.getBoundingClientRect().left - box.getBoundingClientRect().left + box.scrollLeft
+    const right = left + item.offsetWidth
+    if (left - fadeWidth < box.scrollLeft) box.scrollLeft = Math.max(0, left - fadeWidth)
+    else if (right + fadeWidth > box.scrollLeft + box.clientWidth)
+      box.scrollLeft = right + fadeWidth - box.clientWidth
+  }, [active])
+  useEffect(() => {
+    const box = row.current
+    if (!box) return
+    const update = () => {
+      const max = box.scrollWidth - box.clientWidth
+      setEdges({ left: box.scrollLeft > 1, right: box.scrollLeft < max - 1 })
+    }
+    update()
+    box.addEventListener("scroll", update, { passive: true })
+    window.addEventListener("resize", update)
+    return () => {
+      box.removeEventListener("scroll", update)
+      window.removeEventListener("resize", update)
     }
   }, [active])
   return (
-    <nav
-      ref={row}
-      aria-label="Products"
-      className="flex overflow-x-auto overscroll-x-contain border-t px-1 [scrollbar-width:none] lg:hidden"
-    >
-      <TabLinks active={active} layout="row" />
-    </nav>
+    <div className="border-t lg:hidden">
+      <nav
+        ref={row}
+        aria-label="Products"
+        data-fade-left={edges.left || undefined}
+        data-fade-right={edges.right || undefined}
+        style={rowMask(edges.left, edges.right)}
+        className="flex overflow-x-auto overscroll-x-contain px-1 [scrollbar-width:none]"
+      >
+        <TabLinks active={active} layout="row" />
+      </nav>
+    </div>
   )
 }
 
