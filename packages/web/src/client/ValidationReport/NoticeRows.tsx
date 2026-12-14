@@ -12,8 +12,8 @@ import { fieldLabel } from "@/lib/gtfs-validation/fieldLabels"
 import {
   emptyLinkLookup,
   linkIds,
+  focusedNoticeLink,
   linkSubjects,
-  noticeLink,
   type LinkLookup,
 } from "@/lib/gtfs-validation/links"
 import type { NoticeRow } from "@/lib/gtfs-validation/report"
@@ -104,7 +104,9 @@ function NoticeTable({ id, code, visible, total, onShowMore, lookup }: NoticeTab
             {visible.map((row, index) => {
               const subject = noticeSubjects(row)[0]
               const fields = noticeFields(row)
-              const link = lookup ? noticeLink(row.code, noticeSubjects(row), lookup, fields) : null
+              const link = lookup
+                ? focusedNoticeLink(row.code, noticeSubjects(row), lookup, fields)
+                : null
               return (
                 <Fragment key={index}>
                   <tr className="border-b last:border-0 align-top">

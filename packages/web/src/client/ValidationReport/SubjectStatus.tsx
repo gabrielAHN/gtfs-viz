@@ -1,8 +1,10 @@
-// The validation status of a selection (a trip, a stop, a station with its parts and pathways, a
-// station part, a route): "Validation: no issues" or its counts, with a disclosure listing the
-// notices and links to the Validation page. Shows nothing when the dataset was not validated.
+// The validation status of a selection (a trip with its shape, a stop with the stops under it, a
+// station with its parts and pathways, a route, a service, a pathway): "Validation: no issues" or its
+// counts, with a disclosure listing the notices and links to the Validation page. Shows nothing when
+// the dataset was not validated. Arriving from an Open link on the Validation page (the URL's
+// noticeCode and noticeSubject), the status that lists that notice opens by itself with it first.
 import { useMemo, useState } from "react"
-import { Link } from "@tanstack/react-router"
+import { Link, useRouterState } from "@tanstack/react-router"
 import { useQuery } from "@tanstack/react-query"
 import { BiChevronDown, BiChevronUp } from "react-icons/bi"
 import { Badge } from "@/components/ui/badge"
@@ -20,12 +22,19 @@ import { useRecheckState } from "@/lib/gtfs-validation/recheckState"
 import { useValidationStatus } from "@/lib/gtfs-validation/status"
 import {
   MAX_LISTED_NOTICES,
+  focusApplies,
   groupSubjectNotices,
+  listedSections,
   otherSubjectText,
+  parseNoticeFocus,
+  stopStatusSubjects,
+  subjectNotices,
   subjectState,
   subjectStatusText,
+  tripStatusSubjects,
   useSubjectNotices,
   validationPageSearch,
+  type NoticeFocus,
 } from "@/lib/gtfs-validation/subjectStatus"
 
 const SEVERITY_LABELS: Record<Severity, string> = {
@@ -87,6 +96,18 @@ function NoticeItem({ notice, subject }: { notice: NoticeRow; subject: EntityRef
   )
 }
 
+// The notice the current view was opened for (an Open link on the Validation page), or null.
+const useNoticeFocus = (): NoticeFocus | null => {
+  const code = useRouterState({ select: (state) => (state.location.search as any)?.noticeCode })
+  const subject = useRouterState({
+    select: (state) => (state.location.search as any)?.noticeSubject,
+  })
+  return useMemo(
+    () => parseNoticeFocus({ noticeCode: code, noticeSubject: subject }),
+    [code, subject],
+  )
+}
+
 export default function SubjectStatus({
   subjects,
   className,
@@ -98,13 +119,27 @@ export default function SubjectStatus({
   const found = useSubjectNotices(refs)
   const stored = useValidationStatus()
   const { running } = useRecheckState()
-  const [open, setOpen] = useState(false)
+  const focus = useNoticeFocus()
+  // null until the user opens or closes it: then it opens by itself only for the linked notice.
+  const [toggled, setToggled] = useState<boolean | null>(null)
   const grouped = subjects.length > 1
   const key = refs.map((ref) => `${ref.kind}:${ref.id}`).join("\n")
   const groups = useMemo(
     () => (grouped && found.state === "issues" ? groupSubjectNotices(stored, refs) : []),
     [grouped, found.state, stored, key],
   )
+
+  const allSections = useMemo(
+    () =>
+      grouped
+        ? groups
+        : found.state === "issues"
+          ? [{ ref: { kind: refs[0].kind, id: refs[0].id }, notices: found.notices }]
+          : [],
+    [grouped, groups, found, key],
+  )
+  const focused = focusApplies(allSections, focus)
+  const open = toggled ?? focused
 
   const text = subjectStatusText(found)
   if (!text) return null
@@ -126,35 +161,24 @@ export default function SubjectStatus({
     )
   }
 
-  // Up to ten notices in all, under the name of the part they are about when there are several.
-  let room = MAX_LISTED_NOTICES
-  const sections = (
-    grouped
-      ? groups.map((group) => ({
-          ref: group.ref,
-          label: subjects.find((s) => s.kind === group.ref.kind && s.id === group.ref.id)?.label,
-          notices: group.notices,
-        }))
-      : [{ ref: primary, label: undefined, notices: found.notices }]
-  )
-    .map((section) => {
-      const shown = section.notices.slice(0, Math.max(0, room))
-      room -= shown.length
-      return { ...section, shown }
-    })
-    .filter((section) => section.shown.length > 0)
-  const listed = sections.reduce((sum, section) => sum + section.shown.length, 0)
-  const total = grouped
-    ? groups.reduce((sum, group) => sum + group.notices.length, 0)
-    : found.notices.length
+  // Up to ten notices in all, under the name of the part they are about when there are several;
+  // the linked notice first, so it is never behind "and N more".
+  const { sections, listed, total } = listedSections(allSections, focus, MAX_LISTED_NOTICES)
+  const labelOf = (ref: EntityRef) =>
+    subjects.find((s) => s.kind === ref.kind && s.id === ref.id)?.label ?? subjectLabel(ref)
 
   return (
-    <div className={base} data-validation-status data-state="issues">
+    <div
+      className={base}
+      data-validation-status
+      data-state="issues"
+      data-notice-focus={focused ? `${focus!.code}` : undefined}
+    >
       <button
         type="button"
         className="flex w-full items-center justify-between gap-2 text-left font-medium"
         aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => setToggled(!open)}
       >
         <span>
           {text}
@@ -170,9 +194,7 @@ export default function SubjectStatus({
         <div className="mt-2 space-y-2">
           {sections.map((section) => (
             <div key={`${section.ref.kind}:${section.ref.id}`} className="space-y-1">
-              {grouped && (
-                <div className="font-medium">{section.label ?? subjectLabel(section.ref)}</div>
-              )}
+              {grouped && <div className="font-medium">{labelOf(section.ref)}</div>}
               <ul className="space-y-1">
                 {section.shown.map((notice, index) => (
                   <NoticeItem key={index} notice={notice} subject={section.ref} />
@@ -194,45 +216,74 @@ export default function SubjectStatus({
   )
 }
 
-type StationParts = { stops: { id: string; name: string }[]; pathways: string[] }
+type StopRow = { id: string; name: string }
+type StationParts = { stops: StopRow[]; pathways: string[] }
 
-// A station's parts (its child stops, and their children) and the pathways touching them, from the
-// app's current data, which holds the edits (StopsView, pathway_network).
+const sqlText = (value: string) => `'${value.replace(/'/g, "''")}'`
+
+const queryRows = async (conn: any, sql: string): Promise<Record<string, unknown>[]> => {
+  const result = await conn.query(sql)
+  return result.toArray().map((row: any) => row.toJSON())
+}
+
+// A stop and the stops under it (children, grandchildren), from the app's current data (StopsView
+// holds the edits).
+const stopTreeSql = (stopId: string) => `
+  WITH RECURSIVE parts(stop_id, stop_name) AS (
+    SELECT stop_id, stop_name FROM StopsView WHERE stop_id = ${sqlText(stopId)}
+    UNION
+    SELECT s.stop_id, s.stop_name FROM StopsView s JOIN parts p ON s.parent_station = p.stop_id
+  )
+  SELECT DISTINCT stop_id, stop_name FROM parts
+`
+
+const stopRows = (rows: Record<string, unknown>[]): StopRow[] =>
+  rows.map((row) => ({ id: String(row.stop_id), name: String(row.stop_name ?? row.stop_id) }))
+
+// A station's parts (its child stops, and their children) and every pathway with an end among
+// them: also one whose other end is not a stop of the feed, or is the station itself, which the
+// pathways views do not draw (pathway_network leaves such pathways out).
 const fetchStationParts = async (conn: any, stationId: string): Promise<StationParts> => {
-  const id = `'${stationId.replace(/'/g, "''")}'`
-  const rows = async (sql: string): Promise<Record<string, unknown>[]> => {
-    const result = await conn.query(sql)
-    return result.toArray().map((row: any) => row.toJSON())
+  const stops = stopRows(await queryRows(conn, stopTreeSql(stationId)))
+  const pathways = new Set<string>()
+  const ids = stops.map((stop) => sqlText(stop.id)).join(", ") || sqlText(stationId)
+  const queries = [
+    `SELECT DISTINCT pathway_id FROM PathwaysView
+     WHERE from_stop_id IN (${ids}) OR to_stop_id IN (${ids})`,
+    `SELECT DISTINCT pathway_id FROM pathway_network
+     WHERE from_parent_station = ${sqlText(stationId)} OR to_parent_station = ${sqlText(stationId)}`,
+  ]
+  for (const sql of queries) {
+    try {
+      for (const row of await queryRows(conn, sql)) pathways.add(String(row.pathway_id))
+    } catch {
+      // The app has no pathways (no pathways.txt): nothing to add.
+    }
   }
-  const stops = (
-    await rows(`
-      WITH RECURSIVE parts(stop_id, stop_name) AS (
-        SELECT stop_id, stop_name FROM StopsView WHERE stop_id = ${id}
-        UNION
-        SELECT s.stop_id, s.stop_name FROM StopsView s JOIN parts p ON s.parent_station = p.stop_id
-      )
-      SELECT DISTINCT stop_id, stop_name FROM parts
-    `)
-  ).map((row) => ({ id: String(row.stop_id), name: String(row.stop_name ?? row.stop_id) }))
-  let pathways: string[] = []
-  try {
-    pathways = (
-      await rows(`
-        SELECT DISTINCT pathway_id FROM pathway_network
-        WHERE from_parent_station = ${id} OR to_parent_station = ${id}
-      `)
-    ).map((row) => String(row.pathway_id))
-  } catch {
-    // The app has no pathways (no pathways.txt): nothing to add.
-  }
-  return { stops, pathways }
+  return { stops, pathways: [...pathways].sort() }
+}
+
+const useValidated = () => {
+  const stored = useValidationStatus()
+  return subjectState(stored, isCliSession()) !== "not-validated"
+}
+
+// The entities shown through a selection that have notices of their own (the others would only
+// add empty names to its list).
+const useWithNotices = (refs: readonly StatusSubject[]): StatusSubject[] => {
+  const stored = useValidationStatus()
+  const cli = isCliSession()
+  const key = refs.map((ref) => `${ref.kind}:${ref.id}`).join("\n")
+  return useMemo(
+    () => refs.filter((ref) => subjectNotices(stored, [ref], cli).state === "issues"),
+    [stored, key, cli],
+  )
 }
 
 // The station itself, then its parts and pathways, each part's notices under its name.
 export function StationStatus({ stationId, className }: { stationId: string; className?: string }) {
   const { conn, initialized } = useDuckDB() ?? {}
-  const stored = useValidationStatus()
-  const validated = subjectState(stored, isCliSession()) !== "not-validated"
+  const validated = useValidated()
   const { data } = useQuery({
     queryKey: ["validationStationParts", stationId],
     queryFn: () => fetchStationParts(conn, stationId),
@@ -240,14 +291,12 @@ export function StationStatus({ stationId, className }: { stationId: string; cla
     retry: false,
   })
   const subjects = useMemo<StatusSubject[]>(() => {
-    const stopLabel = (stop: { id: string; name: string }) =>
-      stop.name && stop.name !== stop.id ? `${stop.name} (${stop.id})` : stop.id
     const station = data?.stops.find((stop) => stop.id === stationId)
     return [
-      { kind: "stop", id: stationId, label: station ? stopLabel(station) : stationId },
-      ...(data?.stops ?? [])
-        .filter((stop) => stop.id !== stationId)
-        .map<StatusSubject>((stop) => ({ kind: "stop", id: stop.id, label: stopLabel(stop) })),
+      ...stopStatusSubjects(
+        { id: stationId, name: station?.name },
+        (data?.stops ?? []).filter((stop) => stop.id !== stationId),
+      ),
       ...(data?.pathways ?? []).map<StatusSubject>((pathway) => ({
         kind: "pathway",
         id: pathway,
@@ -255,5 +304,64 @@ export function StationStatus({ stationId, className }: { stationId: string; cla
       })),
     ]
   }, [data, stationId])
+  return <SubjectStatus subjects={subjects} className={className} />
+}
+
+// A stop (a platform, an entrance, a node, a stop) with the stops under it, each under its name: a
+// view that shows a stop but not its children (a platform's boarding areas on the parts map) lists
+// their notices here.
+export function StopStatus({ stopId, className }: { stopId: string; className?: string }) {
+  const { conn, initialized } = useDuckDB() ?? {}
+  const validated = useValidated()
+  const { data } = useQuery({
+    queryKey: ["validationStopTree", stopId],
+    queryFn: async () => stopRows(await queryRows(conn, stopTreeSql(stopId))),
+    enabled: Boolean(conn && initialized && stopId && validated),
+    retry: false,
+  })
+  const [self, ...children] = useMemo<StatusSubject[]>(() => {
+    const stop = data?.find((row) => row.id === stopId)
+    return stopStatusSubjects(
+      { id: stopId, name: stop?.name },
+      (data ?? []).filter((row) => row.id !== stopId),
+    )
+  }, [data, stopId])
+  const shown = useWithNotices(children)
+  // Alone, the stop's notices are listed without a name, as before.
+  const subjects = useMemo<StatusSubject[]>(
+    () => (shown.length === 0 ? [{ kind: "stop", id: stopId }] : [self, ...shown]),
+    [self, shown, stopId],
+  )
+  return <SubjectStatus subjects={subjects} className={className} />
+}
+
+// A trip with its shape, the shape's notices under its name (the trips view has no shape page).
+export function TripStatus({ tripId, className }: { tripId: string; className?: string }) {
+  const { conn, initialized } = useDuckDB() ?? {}
+  const validated = useValidated()
+  const { data: shapeId } = useQuery({
+    queryKey: ["validationTripShape", tripId],
+    queryFn: async () => {
+      try {
+        const rows = await queryRows(
+          conn,
+          `SELECT shape_id FROM TripsView WHERE trip_id = ${sqlText(tripId)} LIMIT 1`,
+        )
+        const value = rows[0]?.shape_id
+        return value === null || value === undefined || value === "" ? null : String(value)
+      } catch {
+        return null
+      }
+    },
+    enabled: Boolean(conn && initialized && tripId && validated),
+    retry: false,
+  })
+  const [trip, ...shape] = useMemo(() => tripStatusSubjects(tripId, shapeId), [tripId, shapeId])
+  const shown = useWithNotices(shape)
+  // Without shape notices, the trip's notices are listed without a name, as before.
+  const subjects = useMemo<StatusSubject[]>(
+    () => (shown.length === 0 ? [{ kind: "trip", id: tripId }] : [trip, ...shown]),
+    [trip, shown, tripId],
+  )
   return <SubjectStatus subjects={subjects} className={className} />
 }

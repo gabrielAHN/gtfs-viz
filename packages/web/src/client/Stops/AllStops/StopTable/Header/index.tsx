@@ -7,7 +7,7 @@ import { useDuckDB } from "@/context/duckdb.client"
 import { createStopsTable, createStopsView } from "@/lib/extensions"
 import TableSelectionHeader from "@/components/table/TableSelectionHeader"
 import { RouteChipsForStop } from "@/components/routes/RouteChips"
-import SubjectStatus from "@/client/ValidationReport/SubjectStatus"
+import { StopStatus } from "@/client/ValidationReport/SubjectStatus"
 
 function Header({ setOpen, ClickInfo, setClickInfo }) {
   const duckDB = useDuckDB()
@@ -40,9 +40,7 @@ function Header({ setOpen, ClickInfo, setClickInfo }) {
       onClose={() => setClickInfo(undefined)}
       emptyMessage="Select a stop row to view actions"
     >
-      {ClickInfo?.stop_id && (
-        <SubjectStatus subjects={[{ kind: "stop", id: String(ClickInfo.stop_id) }]} />
-      )}
+      {ClickInfo?.stop_id && <StopStatus stopId={String(ClickInfo.stop_id)} />}
       {hasStopTimes && ClickInfo?.stop_id && (
         <div className="rounded-md border p-2">
           <div className="mb-2 text-xs font-medium text-muted-foreground">Routes</div>

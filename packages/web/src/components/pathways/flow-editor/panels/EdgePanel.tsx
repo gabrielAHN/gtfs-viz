@@ -5,6 +5,7 @@ import { rgbToHex } from "@/components/colorUtil"
 import PathwayConnectionForm from "@/components/forms/PathwayConnectionForm"
 import { EditIndicator } from "@/components/ui/EditIndicator"
 import { Button } from "@/components/ui/button"
+import SubjectStatus from "@/client/ValidationReport/SubjectStatus"
 import { getPathwayColor } from "@/components/style"
 
 import type {
@@ -190,6 +191,32 @@ function ConnectionSummaryCard({
   )
 }
 
+// The validation status of the edge's pathways, the selected one first, each under its id.
+function PathwaysStatus({
+  connections,
+  selectedConnectionId,
+}: {
+  connections: any[]
+  selectedConnectionId: string | null
+}) {
+  const ids = connections
+    .map((connection) => connection.pathway_id)
+    .filter((id) => id !== null && id !== undefined && id !== "")
+    .map(String)
+  const selected = connections.find(
+    (connection) => getConnectionId(connection) === selectedConnectionId,
+  )?.pathway_id
+  const ordered = selected
+    ? [String(selected), ...ids.filter((id) => id !== String(selected))]
+    : ids
+  if (ordered.length === 0) return null
+  return (
+    <SubjectStatus
+      subjects={ordered.map((id) => ({ kind: "pathway", id, label: `Pathway ${id}` }))}
+    />
+  )
+}
+
 export function PathwayFlowEdgePanel({
   theme,
   edgePanelMode,
@@ -363,6 +390,10 @@ export function PathwayFlowEdgePanel({
     >
       {isListMode ? (
         <div className="space-y-2 text-xs">
+          <PathwaysStatus
+            connections={edgePanelConnections}
+            selectedConnectionId={selectedConnectionId}
+          />
           {edgePanelConnections.map((connection: any, idx: number) => (
             <ConnectionSummaryCard
               key={connection.pathway_id || idx}

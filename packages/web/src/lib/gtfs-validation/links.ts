@@ -6,6 +6,7 @@
 // parent, which trip uses a shape, ...) comes in as a `LinkLookup`, which
 // lib/duckdb/DataFetching/fetchValidationLinks.ts reads from the app's current data, edits included.
 import { entityKey, parseEntityKey, subjectLabel, type EntityRef } from "./entities"
+import { noticeFocusSearch } from "./noticeFocus"
 
 // A TanStack Router target: `to` is the route's path pattern (with `$param`s in `params`).
 export type LinkTarget = {
@@ -191,8 +192,8 @@ export const noticeLinkTarget = (
     case "shape": {
       const tripId = lookup.shapeTrips.get(ref.id)
       const target = tripId === undefined ? null : tripTarget(tripId, lookup)
-      // The trips view has no shape page and its selection status lists the trip's own notices, not
-      // the shape's: the notice opens a trip that uses the shape, and says so.
+      // The trips view has no shape page: the notice opens a trip that uses the shape, and says so.
+      // The trip's selection status also lists its shape's notices, under the shape's name.
       return target
         ? { ...target, note: `Shape ${ref.id} has no page: a trip that uses it is opened` }
         : null
@@ -204,24 +205,29 @@ export const noticeLinkTarget = (
         (pathway.fromStopId && stationOfStop(pathway.fromStopId, lookup)) ||
         (pathway.toStopId && stationOfStop(pathway.toStopId, lookup)) ||
         null
-      // The flow draws no station, no boarding area and no end that is not a stop of the feed, so a
-      // pathway with such an end has no edge there and nothing could be selected: the notice opens
-      // the station's pathways view and says why.
+      // The flow draws no station, no boarding area, no end that is not a stop of the feed and only
+      // the pathways with both ends in its station, so a pathway with such an end, or between two
+      // stations, has no edge there and nothing could be selected: the notice opens the station's
+      // pathways view, whose status lists the pathway, and says why.
       const ends = [pathway.fromStopId, pathway.toStopId]
       const unseen = ends.find((end) => end && !lookup.stops.has(end))
       const hidden = ends.find((end) => {
         const type = end ? lookup.stops.get(end)?.locationType : undefined
         return type === STATION || type === BOARDING_AREA
       })
-      if (station && (unseen || hidden)) {
+      const stations = ends.map((end) => (end ? stationOfStop(end, lookup) : null))
+      const crossing = Boolean(stations[0] && stations[1] && stations[0] !== stations[1])
+      if (station && (unseen || hidden || crossing)) {
         return {
           to: "/stations/pathways/flow/column",
           search: { selectedStationId: station },
           note: unseen
             ? "Pathway not shown: one end is not a stop of the feed"
-            : lookup.stops.get(hidden as string)?.locationType === STATION
-              ? "Pathway not shown: one end is a station, which the pathways view does not draw"
-              : "Pathway not shown: one end is a boarding area, which the pathways view does not draw",
+            : hidden
+              ? lookup.stops.get(hidden)?.locationType === STATION
+                ? "Pathway not shown: one end is a station, which the pathways view does not draw"
+                : "Pathway not shown: one end is a boarding area, which the pathways view does not draw"
+              : "Pathway not shown: its ends are in two stations",
         }
       }
       return station
@@ -314,6 +320,30 @@ export const noticeLink = (
   }
   const target = noticeLinkTarget(first, lookup, code)
   return target ? { target, label: `Open ${subjectLabel(first)}` } : null
+}
+
+// The entity whose selection status lists the notice on the landing view: the trip a two-trip link
+// selects (the notice is about both trips), else the notice's primary subject (a station, trip or
+// stop status lists it under that subject: a pathway, a shape or a child stop too).
+const focusSubject = (link: NoticeLink, first: EntityRef): EntityRef => {
+  const tripId = link.target.search?.selectedTripId
+  return first.kind === "trip" && link.target.to === "/trips/table" && tripId
+    ? { kind: "trip", id: tripId }
+    : first
+}
+
+// A notice's link carrying the notice (`noticeCode`, `noticeSubject`): arriving from it, the landing
+// view's selection status opens by itself with this notice listed first.
+export const focusedNoticeLink = (
+  code: string,
+  subjects: readonly EntityRef[],
+  lookup: LinkLookup,
+  fields?: Readonly<Record<string, unknown>>,
+): NoticeLink | null => {
+  const link = noticeLink(code, subjects, lookup, fields)
+  if (!link) return null
+  const focus = noticeFocusSearch(code, focusSubject(link, subjects[0]))
+  return { ...link, target: { ...link.target, search: { ...link.target.search, ...focus } } }
 }
 
 // The Validation page's search parameters: `code` (a notice code) and `subject` (`kind:id`).
