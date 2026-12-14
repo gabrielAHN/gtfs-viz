@@ -6034,7 +6034,7 @@ try {
           m.requests = fixtureRequests.slice(before)
           assert.deepEqual(m.requests, ["GET /cors/bart-ok.zip"], "one download, on the submit")
           assert.ok(
-            run.phases.some((text) => /^Downloading bart-ok\.zip/.test(text ?? "")),
+            run.phases.some((text) => (text ?? "").startsWith("Downloading bart-ok.zip")),
             "download progress",
           )
           assert.ok(run.monotonic, "the bar never goes backwards")
@@ -6058,7 +6058,7 @@ try {
             assert.equal(m.stored.label, "bart-ok.zip")
             assert.equal(m.stored.skipped, true, "Import: no validation")
             assert.ok(
-              !run.phases.some((text) => /^Validating /.test(text ?? "")),
+              !run.phases.some((text) => (text ?? "").startsWith("Validating ")),
               "no validation ran",
             )
           } else {

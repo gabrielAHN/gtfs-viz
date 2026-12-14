@@ -22,7 +22,7 @@ const code = Buffer.from(result.outputFiles[0].contents).toString("utf8")
 const m = await import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`)
 
 const ZIP = Uint8Array.from([0x50, 0x4b, 0x03, 0x04, 1, 2, 3, 4, 5, 6])
-const EMPTY_ZIP = Uint8Array.from([0x50, 0x4b, 0x05, 0x06, ...new Array(18).fill(0)])
+const EMPTY_ZIP = Uint8Array.from([0x50, 0x4b, 0x05, 0x06, ...Array.from({ length: 18 }, () => 0)])
 const HTML = new TextEncoder().encode("<!doctype html><title>Not found</title>")
 
 // A fetch that answers every call with `answer(url, init)`, recording the calls.
