@@ -1,8 +1,9 @@
-// The landing page's mode for the next dataset picked (upload or example): "Import + validate"
-// (default), "Import", "Validate". A small segmented control with radio-group semantics: one tab
-// stop, the arrow keys (and Home/End) move the choice. The selected option is the inverted one
-// (foreground on background, semibold): clear in light and dark, not by colour alone. One line per
-// option; as wide as the drop zone below it. The group's name is read out, not shown.
+// The landing page's mode for the next dataset picked (a file, a URL or an example): "Import +
+// validate" (default), "Import", "Validate". A small segmented control with radio-group semantics:
+// one tab stop, the arrow keys (and Home/End) move the choice. The selected option is the inverted
+// one (foreground on background, semibold): clear in light and dark, not by colour alone. Hover
+// outlines an option; its text and background stay. It sits beside the Examples menu in the import
+// bar. The group's name is read out, not shown.
 import { useRef, type KeyboardEvent } from "react"
 import { IMPORT_MODES, IMPORT_MODE_LABELS, type ImportMode } from "@/lib/gtfs-validation/importFlow"
 
@@ -39,7 +40,7 @@ export default function ImportModeControl({
     buttons.current[next]?.focus()
   }
   return (
-    <div className="w-full min-w-0" data-testid="import-mode">
+    <div className="min-w-0" data-testid="import-mode">
       <p id="import-mode-label" className="sr-only">
         {IMPORT_MODE_GROUP_LABEL}
       </p>
@@ -47,7 +48,7 @@ export default function ImportModeControl({
         role="radiogroup"
         aria-labelledby="import-mode-label"
         onKeyDown={move}
-        className="grid grid-cols-[1.4fr_1fr_1fr] gap-0.5 rounded-lg border border-border bg-muted/50 p-0.5 text-center text-sm"
+        className="flex h-8 items-stretch gap-0.5 rounded-lg border border-muted-foreground/70 bg-muted/50 p-0.5 text-center text-sm"
       >
         {IMPORT_MODES.map((value, index) => {
           const checked = mode === value
@@ -63,10 +64,10 @@ export default function ImportModeControl({
               tabIndex={checked ? 0 : -1}
               data-mode={value}
               onClick={() => onChange(value)}
-              className={`min-w-0 whitespace-nowrap rounded-md px-2 py-1 leading-tight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 ${
+              className={`min-w-0 whitespace-nowrap rounded-md border px-2 leading-tight transition-[border-color] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 ${
                 checked
-                  ? "bg-foreground font-semibold text-background shadow-sm"
-                  : "font-normal text-foreground hover:bg-background/70"
+                  ? "border-foreground bg-foreground font-semibold text-background shadow-sm"
+                  : "border-transparent font-normal text-foreground hover:border-muted-foreground"
               }`}
             >
               {IMPORT_MODE_LABELS[value]}

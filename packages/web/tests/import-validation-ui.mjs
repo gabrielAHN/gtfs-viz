@@ -99,6 +99,21 @@
 //   54 the memory prompt: one-sentence reason, two chips, a one-line row per file, Details collapsed,
 //     at most 60% of 1280x900
 //   55 the progress card (Skip validation, Cancel) and the error card (Details collapsed, Try again)
+//   56 the memory prompt by keyboard: focus moves in, Tab stays inside, Escape is Cancel
+//   57-63 the import bar (agent/landing-url): a URL field with Load, Choose file, the mode and an
+//     Examples menu; a second server on another port serves the URL fixtures (/cors/* with CORS,
+//     /plain/* without):
+//   57 a URL with CORS lands like a chosen file in each mode (Import + validate, Import, Validate)
+//     and gets the memory prompt over the import limit; nothing fetched before the submit or from
+//     the page's query string
+//   58 a URL without CORS: the inline CORS error (download the zip, then Choose file), nothing imported
+//   59 inline errors: HTTP 404, not a zip, network error, another scheme, empty
+//   60 the Examples menu by keyboard (Enter, arrows, Escape, Enter loads the example, answered by
+//     page.route with bart-ok.zip)
+//   61 a zip dropped anywhere on the landing page: the overlay while dragging, then the import
+//   62 the storage note (OPFS blocked by the test): one line, Retry storage reopens storage
+//   63 layout: at most 140 px under the tagline at 1280, one row for the URL and the file, focus
+//     rings, hover keeps text and background colours, text >= 4.5:1 and edges >= 3:1, light and dark
 // Writes <out>/result.json, the screenshots and the downloaded report files.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
@@ -183,9 +198,7 @@ const openApp = async (viewport = { width: 1280, height: 900 }) => {
   await page.clock.setFixedTime(DAY)
   const seen = requests.length
   await page.goto(app)
-  await page
-    .getByRole("button", { name: "Upload GTFS zip", exact: true })
-    .waitFor({ timeout: 180_000 })
+  await page.getByRole("button", { name: "Choose file", exact: true }).waitFor({ timeout: 180_000 })
   // The app loads gtfs into its database at start; wait for that before importing.
   for (let waited = 0; !requests.slice(seen).some((url) => url.includes("gtfs.duckdb")); ) {
     if ((waited += 250) > 180_000) throw new Error("the app never loaded the gtfs extension")
@@ -196,6 +209,11 @@ const openApp = async (viewport = { width: 1280, height: 900 }) => {
 }
 
 const upload = (page, path) => page.locator('input[type="file"]').setInputFiles(path)
+// The Examples menu has run its open effects (focus on an item, Escape and outside clicks handled).
+const menuReady = (page) =>
+  page.waitForFunction(() => document.activeElement?.getAttribute("role") === "menuitem", null, {
+    timeout: 10_000,
+  })
 
 const menuButton = (page) => page.getByRole("button", { name: /^Menu/ })
 
@@ -1316,7 +1334,7 @@ try {
     await s.shot(page, "6-validating")
     await page.getByRole("button", { name: "Cancel" }).click()
     await page
-      .getByRole("button", { name: "Upload GTFS zip", exact: true })
+      .getByRole("button", { name: "Choose file", exact: true })
       .waitFor({ timeout: 120_000 })
     await page.waitForTimeout(3000)
     s.entry.data = {
@@ -1653,7 +1671,7 @@ try {
       const clicked = Date.now()
       await item.click()
       await page
-        .getByRole("button", { name: "Upload GTFS zip", exact: true })
+        .getByRole("button", { name: "Choose file", exact: true })
         .waitFor({ timeout: 60_000 })
       await untilClosed(run, wholeMs + 10_000)
       s.entry.data = {
@@ -2729,7 +2747,7 @@ try {
     const seen = requests.length
     await page.goto(app)
     await page
-      .getByRole("button", { name: "Upload GTFS zip", exact: true })
+      .getByRole("button", { name: "Choose file", exact: true })
       .waitFor({ timeout: 180_000 })
     for (let waited = 0; !requests.slice(seen).some((url) => url.includes("gtfs.duckdb")); ) {
       if ((waited += 250) > 180_000) throw new Error("the app never loaded the gtfs extension")
@@ -2891,7 +2909,7 @@ try {
       if (o.cancel) {
         await page.getByRole("button", { name: "Cancel" }).click()
         await page
-          .getByRole("button", { name: "Upload GTFS zip", exact: true })
+          .getByRole("button", { name: "Choose file", exact: true })
           .waitFor({ timeout: 60_000 })
         await page.waitForTimeout(3000)
         d.afterCancel = {
@@ -3839,7 +3857,7 @@ try {
     const seen = requests.length
     await page.goto(app)
     await page
-      .getByRole("button", { name: "Upload GTFS zip", exact: true })
+      .getByRole("button", { name: "Choose file", exact: true })
       .waitFor({ timeout: 180_000 })
     for (let waited = 0; !requests.slice(seen).some((url) => url.includes("gtfs.duckdb")); ) {
       if ((waited += 250) > 180_000) throw new Error("the app never loaded the gtfs extension")
@@ -3922,7 +3940,7 @@ try {
     await modeRadio(page, name).click()
     assert.deepEqual(await modeChecked(page), [name], `${name} chosen`)
   }
-  // The toggle, the Upload drop zone and the example list: their boxes.
+  // The toggle, the import bar, its Choose file button and its Examples menu button: their boxes.
   const landingBoxes = (page) =>
     page.evaluate(() => {
       const box = (el) => {
@@ -3930,15 +3948,16 @@ try {
         return { left: Math.round(r.left), right: Math.round(r.right), width: Math.round(r.width) }
       }
       const group = document.querySelector('[role="radiogroup"]')
-      const upload = document.querySelector('[data-testid="upload-dropzone"]')
+      const bar = document.querySelector('[data-testid="import-bar"]')
+      const upload = document.querySelector('[data-testid="upload-file"]')
       const examples = document.querySelector('[data-testid="example-datasets"]')
       return {
         viewport: window.innerWidth,
         scroll: document.documentElement.scrollWidth,
         group: box(group),
+        bar: box(bar),
         upload: box(upload),
         examples: examples ? box(examples) : null,
-        groupAbove: group.getBoundingClientRect().bottom <= upload.getBoundingClientRect().top,
       }
     })
   // A column's chip: "<the ticked files' estimate> / <the column's limit> · fits | too large".
@@ -4039,7 +4058,7 @@ try {
         assert.deepEqual(d.overflow390, { page: true, dialog: true, outside: 0 })
         await s.shot(page, "32-prompt-390")
         await page.getByRole("button", { name: "Cancel", exact: true }).click()
-        await page.getByRole("button", { name: "Upload GTFS zip", exact: true }).waitFor()
+        await page.getByRole("button", { name: "Choose file", exact: true }).waitFor()
         assert.equal(await stored(page), null)
       } finally {
         await context.close()
@@ -4054,8 +4073,8 @@ try {
       // bart-ok.zip over the (lowered) import limit: Validate only does not need the import.
       const { context, page } = await openHookedApp({ importLimit: BART_LIMIT })
       try {
-        // The toggle: Import and validate checked by default; the same width as Upload and the
-        // select, above them, nothing wider than the screen.
+        // The toggle: Import and validate checked by default; inside the import bar with Choose file
+        // and Examples, nothing wider than the screen.
         d.radios = await modeGroup(page).getByRole("radio").count()
         assert.equal(d.radios, 3)
         assert.deepEqual(await modeChecked(page), ["Import + validate"])
@@ -4068,9 +4087,15 @@ try {
         await page.setViewportSize({ width: 1280, height: 900 })
         for (const at of [d.landing1280, d.landing390]) {
           assert.ok(at.scroll <= at.viewport, "no horizontal scroll")
-          assert.ok(at.groupAbove, "the toggle comes before the dataset choices")
-          assert.ok(Math.abs(at.group.width - at.upload.width) <= 2, "toggle width = Upload")
-          assert.ok(Math.abs(at.group.width - at.examples.width) <= 2, "toggle width = examples")
+          for (const [name, part] of Object.entries({
+            toggle: at.group,
+            upload: at.upload,
+            examples: at.examples,
+          }))
+            assert.ok(
+              part.left >= at.bar.left && part.right <= at.bar.right,
+              `${name} inside the bar`,
+            )
           assert.ok(at.group.right <= at.viewport)
         }
         // The arrow keys move the choice.
@@ -4083,7 +4108,7 @@ try {
         await chooseMode(page, "Validate")
         await page.reload()
         await page
-          .getByRole("button", { name: "Upload GTFS zip", exact: true })
+          .getByRole("button", { name: "Choose file", exact: true })
           .waitFor({ timeout: 180_000 })
         await page.waitForTimeout(1500)
         assert.deepEqual(await modeChecked(page), ["Import + validate"], "reset on reload")
@@ -4126,7 +4151,7 @@ try {
         })
         assert.ok(d.stopsRows === 0 || d.stopsRows === "no table", `stops: ${d.stopsRows}`)
         await page.keyboard.press("Escape")
-        await page.getByRole("button", { name: "Upload GTFS zip", exact: true }).waitFor()
+        await page.getByRole("button", { name: "Choose file", exact: true }).waitFor()
         // The landing page stays, the toggle still on Validate only.
         d.afterReport = await modeChecked(page)
         assert.deepEqual(d.afterReport, ["Validate"])
@@ -5444,10 +5469,11 @@ try {
         height: Math.round(r.height),
       }
     }, selector)
-  const dropZone = (page) => page.getByRole("button", { name: "Upload GTFS zip", exact: true })
+  // The import bar's Choose file button (the drop zone before agent/landing-url).
+  const dropZone = (page) => page.getByRole("button", { name: "Choose file", exact: true })
 
   await scenario(
-    "53 compact landing: wordmark title and tagline, one-line mode switch, drop zone (click, keys, drop), example list, small corner buttons; 1280 and 390 px",
+    "53 compact landing: wordmark title and tagline, one-line mode switch, Choose file (keys), a zip dropped on the page, the Examples menu, small corner buttons; 1280 and 390 px",
     async (s) => {
       const d = (s.entry.data = {})
       const { context, page } = await openHookedApp()
@@ -5477,7 +5503,7 @@ try {
                 text: r.textContent,
                 height: Math.round(r.getBoundingClientRect().height),
               })),
-              zone: box(document.querySelector('[data-testid="upload-dropzone"]')),
+              zone: box(document.querySelector('[data-testid="import-bar"]')),
               examples: box(examples),
               corner: ["GitHub", "Docs"]
                 .map((name) => document.querySelector(`[aria-label="${name}"]`))
@@ -5507,7 +5533,7 @@ try {
           )
           for (const radio of at.radios)
             assert.ok(radio.height <= 32, `${width}: ${radio.text} on one line`)
-          assert.ok(at.zone.width <= 400, `${width}: the panel is compact`)
+          assert.ok(at.zone.width <= 480, `${width}: the panel is compact`)
           assert.ok(at.content <= 420, `${width}: title to examples ${at.content}px`)
           for (const w of at.corner)
             assert.ok(w <= at.h8, `${width}: corner button ${w}px (h-8 ${at.h8}px)`)
@@ -5517,9 +5543,11 @@ try {
         }
         await page.setViewportSize({ width: 1280, height: 900 })
 
-        // The examples: a list of six buttons under "Or try an example".
-        const examples = page.getByRole("list", { name: "Or try an example" })
-        d.examples = await examples.getByRole("button").allTextContents()
+        // The examples: six items in the Examples menu.
+        await page.getByRole("button", { name: "Examples", exact: true }).click()
+        const examples = page.getByRole("menu", { name: "Examples" })
+        await menuReady(page)
+        d.examples = await examples.getByRole("menuitem").allTextContents()
         assert.deepEqual(d.examples, [
           "NYC Subway",
           "Chicago CTA",
@@ -5528,19 +5556,17 @@ try {
           "Budapest Metro",
           "Paris Metro",
         ])
+        await page.keyboard.press("Escape")
+        await examples.waitFor({ state: "detached", timeout: 10_000 })
 
-        // The drop zone by keyboard: Tab from the mode switch, a focus ring, Enter opens the picker.
-        await modeRadio(page, "Import + validate").focus()
+        // Choose file by keyboard: Tab from Load, a focus ring, Enter opens the picker.
+        await page.getByRole("button", { name: "Load URL", exact: true }).focus()
         await page.keyboard.press("Tab")
         d.focused = await page.evaluate(() => ({
-          name: document.activeElement?.getAttribute("aria-label"),
-          description: document.getElementById(
-            document.activeElement?.getAttribute("aria-describedby") ?? "",
-          )?.textContent,
+          name: document.activeElement?.textContent?.trim(),
           ring: getComputedStyle(document.activeElement).boxShadow,
         }))
-        assert.equal(d.focused.name, "Upload GTFS zip")
-        assert.equal(d.focused.description, "or drop it here")
+        assert.equal(d.focused.name, "Choose file")
         assert.notEqual(d.focused.ring, "none", "a focus ring")
         await s.shot(page, "53-dropzone-focus")
         const chooser = page.waitForEvent("filechooser", { timeout: 10_000 })
@@ -5548,8 +5574,8 @@ try {
         d.chooserOpened = Boolean(await chooser)
         assert.ok(d.chooserOpened, "Enter opens the file picker")
 
-        // A zip dropped on the zone: the highlight while it is over it, then the import starts
-        // with the mode chosen; Cancel brings the landing page back.
+        // A zip dropped on the import bar: the page's drop overlay while it is over it, then the
+        // import starts with the mode chosen; Cancel brings the landing page back.
         const bytes = (await readFile(BART)).toString("base64")
         const dataTransfer = await page.evaluateHandle((b64) => {
           const raw = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
@@ -5557,11 +5583,11 @@ try {
           transfer.items.add(new File([raw], "bart-ok.zip", { type: "application/zip" }))
           return transfer
         }, bytes)
-        const zone = page.getByTestId("upload-dropzone")
+        const zone = page.getByTestId("import-bar")
         await zone.dispatchEvent("dragenter", { dataTransfer })
         await zone.dispatchEvent("dragover", { dataTransfer })
-        d.dragging = await zone.getAttribute("data-dragging")
-        assert.equal(d.dragging, "true")
+        d.dragging = await page.getByTestId("drop-overlay").isVisible()
+        assert.equal(d.dragging, true)
         await s.shot(page, "53-dropzone-dragging")
         await zone.dispatchEvent("drop", { dataTransfer })
         await page
@@ -5782,7 +5808,7 @@ try {
           "nothing imported",
         )
         assert.deepEqual(d.afterEscape.mode, ["Import + validate"], "mode kept")
-        assert.equal(d.afterEscape.focus, "upload-dropzone", "focus back on the drop zone")
+        assert.equal(d.afterEscape.focus, "upload-file", "focus back on Choose file")
 
         // Cancel leaves the same state.
         await openPrompt()
@@ -6059,6 +6085,671 @@ try {
       assert.match(d.linked.text, /and \d+ more/)
       await statusShots(s, page, "61-over-ten")
       await context.close()
+    },
+  )
+  // --- agent/landing-url scenarios ---
+  // The import bar: one row with the URL field (Load submits it) and Choose file; under it the mode
+  // and the Examples menu; a zip dropped anywhere on the landing page; the storage note. A second
+  // server, on another port (another origin), serves the fixtures: /cors/* with
+  // Access-Control-Allow-Origin, /plain/* without it, so the browser's CORS check blocks those.
+  const URL_FIELD = "Paste a GTFS zip URL"
+  const URL_MESSAGES = {
+    empty: "Paste a URL first.",
+    scheme: "Use an http:// or https:// link.",
+    cors: "This server does not allow downloads from other sites (CORS). Download the zip, then use Choose file.",
+    network: "Could not reach the server. Check the link and your connection.",
+    notZip: "The link did not return a zip file. Use a direct link to the GTFS zip.",
+    notFound: "The server answered HTTP 404 (Not Found). Check the link.",
+  }
+  const EXAMPLE_LABELS = [
+    "NYC Subway",
+    "Chicago CTA",
+    "Boston MBTA",
+    "San Diego Metro",
+    "Budapest Metro",
+    "Paris Metro",
+  ]
+  const CTA_URL =
+    "https://storage.googleapis.com/storage/v1/b/mdb-latest/o/us-illinois-chicago-transit-authority-cta-gtfs-389.zip?alt=media"
+  // The landing page at af7a5e5 (the mode switch, the drop zone and the example list) with the
+  // storage note, measured by redesign2/U2/scripts/landing-states.mjs at 390x844 (and 1280x900):
+  // 367 px from the tagline's bottom to the importer's bottom (redesign2/U2/runs/before-1/result.json,
+  // "before-storage-light-390"). The import bar must not be taller there.
+  const BEFORE_BLOCK_390 = 367
+  const bartBytes = await readFile(BART)
+  const fixtureRequests = []
+  const fixture = httpServer((req, res) => {
+    fixtureRequests.push(`${req.method} ${req.url}`)
+    const [, policy, name] = /^\/(cors|plain)\/([^?]+)/.exec(req.url) ?? []
+    if (policy === "cors") res.setHeader("Access-Control-Allow-Origin", "*")
+    const body =
+      name === "bart-ok.zip"
+        ? bartBytes
+        : name === "page.zip"
+          ? Buffer.from("<!doctype html><title>Feeds</title><p>Download the feed below.</p>")
+          : null
+    if (!body) {
+      res.writeHead(404, { "Content-Type": "text/plain" })
+      res.end(req.method === "HEAD" ? undefined : "Not found")
+      return
+    }
+    res.writeHead(200, {
+      "Content-Type": body === bartBytes ? "application/zip" : "text/html",
+      "Content-Length": body.length,
+    })
+    res.end(req.method === "HEAD" ? undefined : body)
+  })
+  await new Promise((r) => fixture.listen(0, "127.0.0.1", r))
+  fixture.unref()
+  const fixtureUrl = (path) => `http://127.0.0.1:${fixture.address().port}${path}`
+
+  // The app with the test hooks of openHookedApp, a theme, and OPFS blocked until the page sets
+  // window.__opfsBlocked = false (the app then runs in memory: the storage note).
+  const openBarApp = async ({ importLimit, theme, noOpfs, viewport, search = "" } = {}) => {
+    const context = await browser.newContext({
+      viewport: viewport ?? { width: 1280, height: 900 },
+      acceptDownloads: true,
+    })
+    await context.addInitScript(
+      ({ importLimit, theme, noOpfs }) => {
+        if (importLimit) window.__GTFS_VIZ_TEST_IMPORT_LIMIT_BYTES__ = importLimit
+        if (theme) localStorage.setItem("gtfs-viz-theme", theme)
+        if (noOpfs) {
+          window.__opfsBlocked = true
+          const original = StorageManager.prototype.getDirectory
+          StorageManager.prototype.getDirectory = function () {
+            if (window.__opfsBlocked)
+              return Promise.reject(new DOMException("blocked by the test", "SecurityError"))
+            return original.call(this)
+          }
+        }
+      },
+      { importLimit, theme, noOpfs },
+    )
+    const page = await context.newPage()
+    current = page
+    page.on("pageerror", (error) => result.errors.push(String(error)))
+    page.on("console", (message) => {
+      if (message.type() === "error") result.console.push(message.text().slice(0, 500))
+    })
+    await page.clock.setFixedTime(DAY)
+    const seen = requests.length
+    await page.goto(`${app}${search}`)
+    await page
+      .getByRole("button", { name: "Choose file", exact: true })
+      .waitFor({ timeout: 180_000 })
+    for (let waited = 0; !requests.slice(seen).some((url) => url.includes("gtfs.duckdb")); ) {
+      if ((waited += 250) > 180_000) throw new Error("the app never loaded the gtfs extension")
+      await page.waitForTimeout(250)
+    }
+    await page.waitForTimeout(1500)
+    return { context, page }
+  }
+  const urlField = (page) => page.getByRole("textbox", { name: URL_FIELD, exact: true })
+  const fileButton = (page) => page.getByRole("button", { name: "Choose file", exact: true })
+  const urlError = (page) => page.getByTestId("url-error")
+  const examplesButton = (page) => page.getByRole("button", { name: "Examples", exact: true })
+  const examplesMenu = (page) => page.getByRole("menu", { name: "Examples" })
+  const focusedText = (page) =>
+    page.evaluate(() => document.activeElement?.textContent?.trim() ?? null)
+  // Types `value` (which clears an earlier error) and submits it with Enter.
+  const submitUrl = async (page, value) => {
+    await urlField(page).fill(value)
+    assert.equal(await urlError(page).count(), 0, "typing clears the error")
+    await urlField(page).press("Enter")
+  }
+  // A URL that must fail inline: the error under the field, nothing imported or stored.
+  const failsInline = async (page, value, message) => {
+    const before = fixtureRequests.length
+    await submitUrl(page, value)
+    await urlError(page).waitFor({ timeout: 60_000 })
+    const out = {
+      text: await urlError(page).textContent(),
+      role: await urlError(page).getAttribute("role"),
+      invalid: await urlField(page).getAttribute("aria-invalid"),
+      describedBy: await urlField(page).getAttribute("aria-describedby"),
+      errorId: await urlError(page).getAttribute("id"),
+      value: await urlField(page).inputValue(),
+      path: new URL(page.url()).pathname,
+      stored: await stored(page),
+      requests: fixtureRequests.slice(before),
+    }
+    assert.equal(out.text, message)
+    assert.equal(out.role, "alert")
+    assert.equal(out.invalid, "true")
+    assert.ok(out.describedBy?.split(" ").includes(out.errorId), "the field names its error")
+    assert.equal(out.value, value, "the URL stays in the field")
+    assert.equal(out.path, "/")
+    assert.equal(out.stored, null, "nothing validated or imported")
+    return out
+  }
+  const stopsCount = (page) =>
+    page.evaluate(async () => {
+      const { default: DuckDB } = await import("/context/duckdbConfig.tsx")
+      const { conn } = await DuckDB()
+      try {
+        const r = await conn.query("SELECT COUNT(*) AS n FROM StopsView")
+        return Number(r.toArray()[0].n)
+      } catch {
+        return "no table"
+      }
+    })
+  // A zip in a DataTransfer, for dispatched drag events.
+  const bartTransfer = (page) =>
+    page.evaluateHandle((b64) => {
+      const raw = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
+      const transfer = new DataTransfer()
+      transfer.items.add(new File([raw], "bart-ok.zip", { type: "application/zip" }))
+      return transfer
+    }, bartBytes.toString("base64"))
+
+  await scenario(
+    "62 URL import with CORS: lands like a chosen file in each mode (Import + validate, Import, Validate), the memory prompt too; nothing fetched before the submit or from the query string",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const url = fixtureUrl("/cors/bart-ok.zip")
+      // The page's query string is never read, and nothing is fetched before a submit.
+      {
+        const before = fixtureRequests.length
+        const { context, page } = await openBarApp({ search: `?url=${encodeURIComponent(url)}` })
+        try {
+          await page.waitForTimeout(1500)
+          d.queryString = {
+            field: await urlField(page).inputValue(),
+            requests: fixtureRequests.slice(before),
+            progress: await page.getByTestId("import-progress").count(),
+          }
+          assert.deepEqual(d.queryString, { field: "", requests: [], progress: 0 })
+        } finally {
+          await context.close()
+        }
+      }
+      for (const mode of ["Import + validate", "Import", "Validate"]) {
+        const m = (d[mode] = {})
+        const before = fixtureRequests.length
+        const { context, page } = await openBarApp()
+        try {
+          await chooseMode(page, mode)
+          assert.deepEqual(fixtureRequests.slice(before), [], "nothing fetched before the submit")
+          await startSampler(page)
+          await submitUrl(page, url)
+          await page.getByTestId("import-mode-progress").waitFor({ timeout: 60_000 })
+          m.progressMode = await page.getByTestId("import-mode-progress").textContent()
+          assert.equal(m.progressMode, `Mode: ${mode}`)
+          if (mode === "Validate") {
+            const report = page.getByRole("dialog", { name: "Validation report" })
+            await report.waitFor({ timeout: 600_000 })
+            await page.waitForTimeout(500)
+          } else {
+            await waitForApp(page)
+          }
+          const run = await endSampler(page)
+          m.phases = run.phases.slice(0, 12)
+          m.monotonic = run.monotonic
+          m.requests = fixtureRequests.slice(before)
+          assert.deepEqual(m.requests, ["GET /cors/bart-ok.zip"], "one download, on the submit")
+          assert.ok(
+            run.phases.some((text) => (text ?? "").startsWith("Downloading bart-ok.zip")),
+            "download progress",
+          )
+          assert.ok(run.monotonic, "the bar never goes backwards")
+          const full = await storedFull(page)
+          m.stored = full && {
+            label: full.label,
+            skipped: full.skipped ?? false,
+            validationOnly: full.validationOnly ?? false,
+            status: full.outcome.status,
+            counts: full.outcome.counts ?? null,
+          }
+          m.path = new URL(page.url()).pathname
+          // What a chosen bart-ok.zip gives in the same mode (scenarios 1, 34, 33).
+          if (mode === "Import + validate") {
+            assert.notEqual(m.path, "/", "the app opened")
+            assert.equal(m.stored.label, "bart-ok.zip")
+            assert.equal(m.stored.skipped, false)
+            assert.deepEqual(m.stored.counts, { errors: 0, warnings: 146, infos: 45 })
+          } else if (mode === "Import") {
+            assert.notEqual(m.path, "/", "the app opened")
+            assert.equal(m.stored.label, "bart-ok.zip")
+            assert.equal(m.stored.skipped, true, "Import: no validation")
+            assert.ok(
+              !run.phases.some((text) => (text ?? "").startsWith("Validating ")),
+              "no validation ran",
+            )
+          } else {
+            assert.equal(m.path, "/", "Validate: nothing imported, the landing page stays")
+            assert.equal(m.stored.validationOnly, true)
+            assert.equal(m.stored.status, "complete")
+            assert.deepEqual(m.stored.counts, { errors: 0, warnings: 146, infos: 45 })
+            m.stops = await stopsCount(page)
+            assert.ok(m.stops === 0 || m.stops === "no table", `stops: ${m.stops}`)
+            await s.shot(page, "62-validate-report")
+          }
+        } finally {
+          await context.close()
+        }
+      }
+      // Over the (lowered) import limit: the URL's zip gets the memory prompt, as a chosen one does.
+      const { context, page } = await openBarApp({ importLimit: BART_LIMIT })
+      try {
+        await submitUrl(page, url)
+        await promptHeading(page).waitFor({ timeout: 300_000 })
+        d.prompt = await promptChecks(page)
+        assert.equal(d.prompt.label, "Import + validate")
+        assert.equal(await stored(page), null, "nothing validated before the answer")
+        await s.shot(page, "62-url-prompt")
+        await page.getByRole("button", { name: "Cancel", exact: true }).click()
+        await fileButton(page).waitFor({ timeout: 60_000 })
+        assert.equal(await stored(page), null)
+      } finally {
+        await context.close()
+      }
+    },
+  )
+
+  await scenario(
+    "63 URL without CORS: an inline error that says the server blocks downloads from other sites and suggests Choose file; nothing imported",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const { context, page } = await openBarApp()
+      try {
+        d.cors = await failsInline(page, fixtureUrl("/plain/bart-ok.zip"), URL_MESSAGES.cors)
+        // The download, then the probe that tells CORS from a network error.
+        assert.deepEqual(d.cors.requests, ["GET /plain/bart-ok.zip", "HEAD /plain/bart-ok.zip"])
+        d.stops = await stopsCount(page)
+        assert.ok(d.stops === 0 || d.stops === "no table", `stops: ${d.stops}`)
+        d.focusAfter = await page.evaluate(() => document.activeElement?.getAttribute("aria-label"))
+        await s.shot(page, "63-cors-error")
+      } finally {
+        await context.close()
+      }
+    },
+  )
+
+  await scenario(
+    "64 URL errors inline: 404, not a zip, network error, other scheme, empty (no request for the last two)",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const { context, page } = await openBarApp()
+      try {
+        d.notFound = await failsInline(page, fixtureUrl("/cors/missing.zip"), URL_MESSAGES.notFound)
+        assert.deepEqual(d.notFound.requests, ["GET /cors/missing.zip"])
+        await s.shot(page, "64-404")
+        d.notZip = await failsInline(page, fixtureUrl("/cors/page.zip"), URL_MESSAGES.notZip)
+        assert.deepEqual(d.notZip.requests, ["GET /cors/page.zip"])
+        // A port nothing listens on (bound, then closed): the connection is refused.
+        const closed = httpServer()
+        await new Promise((r) => closed.listen(0, "127.0.0.1", r))
+        const closedPort = closed.address().port
+        await new Promise((r) => closed.close(r))
+        d.network = await failsInline(
+          page,
+          `http://127.0.0.1:${closedPort}/feed.zip`,
+          URL_MESSAGES.network,
+        )
+        d.scheme = await failsInline(page, "ftp://example.com/feed.zip", URL_MESSAGES.scheme)
+        assert.deepEqual(d.scheme.requests, [])
+        // Empty: Load (the button) with nothing typed.
+        await urlField(page).fill("")
+        await page.getByRole("button", { name: "Load URL", exact: true }).click()
+        await urlError(page).waitFor({ timeout: 10_000 })
+        d.empty = await urlError(page).textContent()
+        assert.equal(d.empty, URL_MESSAGES.empty)
+        await s.shot(page, "64-empty")
+      } finally {
+        await context.close()
+      }
+    },
+  )
+
+  await scenario(
+    "65 Examples menu by keyboard: Enter opens it on the first example, the arrows move, Escape closes to the button, Enter loads the example",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const { context, page } = await openBarApp()
+      // The example's public URL answered here with bart-ok.zip (no internet in the suite).
+      const routed = []
+      await page.route(CTA_URL, (route) => {
+        routed.push(route.request().url())
+        return route.fulfill({
+          status: 200,
+          headers: { "Access-Control-Allow-Origin": "*", "Content-Type": "application/zip" },
+          body: bartBytes,
+        })
+      })
+      try {
+        const button = examplesButton(page)
+        d.closed = {
+          expanded: await button.getAttribute("aria-expanded"),
+          haspopup: await button.getAttribute("aria-haspopup"),
+        }
+        assert.deepEqual(d.closed, { expanded: "false", haspopup: "menu" })
+        await button.focus()
+        await page.keyboard.press("Enter")
+        await examplesMenu(page).waitFor({ timeout: 10_000 })
+        await menuReady(page)
+        d.items = await examplesMenu(page).getByRole("menuitem").allTextContents()
+        assert.deepEqual(d.items, EXAMPLE_LABELS)
+        assert.equal(await button.getAttribute("aria-expanded"), "true")
+        d.first = await focusedText(page)
+        assert.equal(d.first, "NYC Subway", "focus on the first example")
+        await page.keyboard.press("ArrowDown")
+        d.second = await focusedText(page)
+        assert.equal(d.second, "Chicago CTA")
+        await page.keyboard.press("ArrowUp")
+        await page.keyboard.press("ArrowUp")
+        d.wrapped = await focusedText(page)
+        assert.equal(d.wrapped, "Paris Metro", "ArrowUp from the first goes to the last")
+        await s.shot(page, "65-examples-open")
+        await page.keyboard.press("Escape")
+        await examplesMenu(page).waitFor({ state: "detached", timeout: 10_000 })
+        d.afterEscape = await focusedText(page)
+        assert.equal(d.afterEscape, "Examples", "Escape: focus back on the button")
+        assert.deepEqual(routed, [], "nothing downloaded yet")
+
+        // Open, ArrowDown to Chicago CTA, Enter: its download starts, with the mode.
+        await page.keyboard.press("Enter")
+        await examplesMenu(page).waitFor({ timeout: 10_000 })
+        await menuReady(page)
+        await page.keyboard.press("ArrowDown")
+        await page.keyboard.press("Enter")
+        await page
+          .getByText(/^Validating /)
+          .first()
+          .waitFor({ timeout: 120_000 })
+        d.routed = routed
+        assert.deepEqual(routed, [CTA_URL])
+        d.mode = await page.getByTestId("import-mode-progress").textContent()
+        assert.equal(d.mode, "Mode: Import + validate")
+        await page.getByRole("button", { name: "Cancel", exact: true }).click()
+        await fileButton(page).waitFor({ timeout: 120_000 })
+        assert.equal(await stored(page), null, "cancelled: nothing stored")
+      } finally {
+        await context.close()
+      }
+    },
+  )
+
+  await scenario(
+    "66 drop anywhere on the landing page: the overlay while dragging, a drop on the title imports the zip; leaving the window hides the overlay",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const { context, page } = await openBarApp()
+      try {
+        const overlay = page.getByTestId("drop-overlay")
+        assert.equal(await overlay.count(), 0, "no overlay before a drag")
+        // Dragged over the page, then out of the window: the overlay comes and goes.
+        const transfer = await bartTransfer(page)
+        await page.locator("h1").dispatchEvent("dragenter", { dataTransfer: transfer })
+        await overlay.waitFor({ timeout: 5_000 })
+        await page.evaluate(() =>
+          document.documentElement.dispatchEvent(
+            new DragEvent("dragleave", { bubbles: true, relatedTarget: null }),
+          ),
+        )
+        await overlay.waitFor({ state: "detached", timeout: 5_000 })
+        // Dragged over the title (far from the bar), dropped there.
+        await chooseMode(page, "Import")
+        const again = await bartTransfer(page)
+        await page.locator("h1").dispatchEvent("dragenter", { dataTransfer: again })
+        await page.locator("h1").dispatchEvent("dragover", { dataTransfer: again })
+        await overlay.waitFor({ timeout: 5_000 })
+        d.overlay = {
+          text: (await overlay.innerText()).split("\n").filter(Boolean),
+          box: await overlay.boundingBox(),
+        }
+        assert.ok(d.overlay.text.includes("Drop the GTFS zip"), JSON.stringify(d.overlay.text))
+        assert.ok(d.overlay.text.includes("Mode: Import"), "the overlay names the mode")
+        assert.ok(d.overlay.box.width >= 1200 && d.overlay.box.height >= 800, "covers the page")
+        await s.shot(page, "66-dragging")
+        await page.locator("h1").dispatchEvent("drop", { dataTransfer: again })
+        await page.getByTestId("import-mode-progress").waitFor({ timeout: 60_000 })
+        d.mode = await page.getByTestId("import-mode-progress").textContent()
+        assert.equal(d.mode, "Mode: Import")
+        assert.equal(await overlay.count(), 0, "the overlay goes on the drop")
+        await waitForApp(page)
+        const full = await storedFull(page)
+        d.stored = { label: full.label, skipped: full.skipped ?? false }
+        assert.deepEqual(d.stored, { label: "bart-ok.zip", skipped: true })
+      } finally {
+        await context.close()
+      }
+    },
+  )
+
+  await scenario(
+    "67 storage note: one line with Retry storage when the app runs in memory; Retry storage opens storage again and the note goes",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const { context, page } = await openBarApp({ noOpfs: true })
+      try {
+        const note = page.getByTestId("storage-note")
+        await note.waitFor({ timeout: 60_000 })
+        d.note = {
+          text: (await note.innerText()).replace(/\s+/g, " ").trim(),
+          role: await note.getAttribute("role"),
+          box: await note.boundingBox(),
+          lineHeight: await note.evaluate((el) => parseFloat(getComputedStyle(el).lineHeight)),
+          button: await note.getByRole("button", { name: "Retry storage", exact: true }).count(),
+        }
+        assert.equal(d.note.text, "Storage unavailable: large feeds may fail. Retry storage")
+        assert.equal(d.note.role, "alert")
+        assert.equal(d.note.button, 1)
+        assert.ok(d.note.box.height <= d.note.lineHeight * 1.6, `one line: ${d.note.box.height}px`)
+        await s.shot(page, "67-storage-note")
+        await page.setViewportSize({ width: 390, height: 844 })
+        await page.waitForTimeout(300)
+        await s.shot(page, "67-storage-note-390")
+        await page.setViewportSize({ width: 1280, height: 900 })
+        // Storage is free again: Retry storage reopens the database with it.
+        await page.evaluate(() => {
+          window.__opfsBlocked = false
+        })
+        await note.getByRole("button", { name: "Retry storage", exact: true }).click()
+        await note.waitFor({ state: "detached", timeout: 60_000 })
+        d.retried = true
+        await fileButton(page).waitFor({ timeout: 60_000 })
+      } finally {
+        await context.close()
+      }
+    },
+  )
+
+  await scenario(
+    "68 import bar layout: at most 140 px under the tagline at 1280 (storage note included), not taller than before at 390; one row for URL, Load and Choose file; focus rings; hover keeps colours; contrast in light and dark",
+    async (s) => {
+      const d = (s.entry.data = {})
+      for (const theme of ["light", "dark"]) {
+        const t = (d[theme] = {})
+        const { context, page } = await openBarApp({ noOpfs: true, theme })
+        try {
+          await page.getByTestId("storage-note").waitFor({ timeout: 60_000 })
+          for (const [width, height] of [
+            [1280, 900],
+            [390, 844],
+          ]) {
+            await page.setViewportSize({ width, height })
+            await page.waitForTimeout(300)
+            const at = await page.evaluate(() => {
+              const box = (el) => {
+                const r = el.getBoundingClientRect()
+                return {
+                  top: Math.round(r.top),
+                  bottom: Math.round(r.bottom),
+                  left: Math.round(r.left),
+                  right: Math.round(r.right),
+                  height: Math.round(r.height),
+                }
+              }
+              const tagline = document.querySelector("h1").nextElementSibling
+              const bar = document.querySelector('[data-testid="import-bar"]')
+              const block = tagline.parentElement.nextElementSibling
+              return {
+                tagline: box(tagline),
+                block: box(block),
+                bar: box(bar),
+                field: box(document.querySelector('input[type="url"]')),
+                load: box(document.querySelector('button[aria-label="Load URL"]')),
+                file: box(document.querySelector('[data-testid="upload-file"]')),
+                mode: box(document.querySelector('[role="radiogroup"]')),
+                examples: box(document.querySelector('[data-testid="example-datasets"]')),
+                note: box(document.querySelector('[data-testid="storage-note"]')),
+                scrollX: document.documentElement.scrollWidth > window.innerWidth,
+              }
+            })
+            at.underTagline = at.block.bottom - at.tagline.bottom
+            t[`at${width}`] = at
+            assert.equal(at.scrollX, false, `${width}: no horizontal scroll`)
+            // One row: the field, Load and Choose file share a line.
+            const mid = (b) => (b.top + b.bottom) / 2
+            assert.ok(
+              Math.abs(mid(at.field) - mid(at.file)) <= 2,
+              `${width}: field and file in a row`,
+            )
+            assert.ok(Math.abs(mid(at.field) - mid(at.load)) <= 2, `${width}: Load in the row`)
+            assert.ok(at.note.top >= at.bar.top && at.note.bottom <= at.block.bottom)
+            if (width === 1280) {
+              assert.ok(at.underTagline <= 140, `1280: ${at.underTagline}px under the tagline`)
+              assert.ok(
+                Math.abs(mid(at.mode) - mid(at.examples)) <= 2,
+                "mode and Examples in a row",
+              )
+            } else {
+              assert.ok(
+                at.underTagline <= BEFORE_BLOCK_390,
+                `390: ${at.underTagline}px under the tagline (before: ${BEFORE_BLOCK_390}px)`,
+              )
+            }
+            await s.shot(page, `68-bar-${theme}-${width}`)
+          }
+          await page.setViewportSize({ width: 1280, height: 900 })
+
+          // Contrast: text against what is behind it (>= 4.5), control edges against the page (>= 3).
+          t.contrast = await page.evaluate(() => {
+            const parse = (c) => {
+              const m = c.match(/rgba?\(([^)]+)\)/)
+              if (!m) return null
+              const [r, g, b, a = 1] = m[1]
+                .split(/[ ,/]+/)
+                .filter(Boolean)
+                .map(Number)
+              return [r, g, b, a]
+            }
+            const lum = ([r, g, b]) => {
+              const f = (v) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+              return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
+            }
+            const ratio = (a, b) => {
+              const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p)
+              return Math.round(((x + 0.05) / (y + 0.05)) * 100) / 100
+            }
+            const blend = (top, under) =>
+              [0, 1, 2].map((i) => top[i] * top[3] + under[i] * (1 - top[3]))
+            // The colour behind `el`: its ancestors' backgrounds, blended from the page up.
+            const behind = (el) => {
+              const layers = []
+              for (let node = el; node; node = node.parentElement) {
+                const bg = parse(getComputedStyle(node).backgroundColor)
+                if (bg && bg[3] > 0) layers.push(bg)
+              }
+              let colour = [255, 255, 255]
+              for (const layer of layers.reverse()) colour = blend(layer, colour)
+              return colour
+            }
+            const block = document.querySelector("h1").parentElement.nextElementSibling
+            const text = []
+            for (const el of block.querySelectorAll("*")) {
+              const own = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())
+              const placeholder = el.tagName === "INPUT" && el.placeholder
+              if (!own && !placeholder) continue
+              const style = getComputedStyle(el, placeholder ? "::placeholder" : undefined)
+              const fg = parse(style.color)
+              const under = behind(el)
+              text.push({
+                text: (placeholder ? el.placeholder : el.textContent).trim().slice(0, 40),
+                ratio: ratio(blend(fg, under), under),
+              })
+            }
+            const page = behind(block)
+            const edges = [
+              ["URL field", document.querySelector('[data-testid="url-group"]')],
+              ["Choose file", document.querySelector('[data-testid="upload-file"]')],
+              ["Examples", document.querySelector('[data-testid="example-datasets"]')],
+              ["mode", document.querySelector('[role="radiogroup"]')],
+            ].map(([name, el]) => {
+              const border = parse(getComputedStyle(el).borderTopColor)
+              return { name, ratio: ratio(blend(border, page), page) }
+            })
+            return { text, edges }
+          })
+          for (const item of t.contrast.text)
+            assert.ok(item.ratio >= 4.5, `${theme}: "${item.text}" ${item.ratio}:1`)
+          for (const edge of t.contrast.edges)
+            assert.ok(edge.ratio >= 3, `${theme}: ${edge.name} edge ${edge.ratio}:1`)
+
+          // Focus: Tab from the field reaches Load, Choose file, the mode and Examples, each with a ring.
+          await urlField(page).focus()
+          const ringOf = () =>
+            page.evaluate(() => {
+              const el = document.activeElement
+              const group = el.closest('[data-testid="url-group"]')
+              const style = getComputedStyle(el.tagName === "INPUT" && group ? group : el)
+              return {
+                name: el.getAttribute("aria-label") ?? el.textContent.trim(),
+                ring: style.boxShadow !== "none" || style.outlineStyle !== "none",
+              }
+            })
+          t.focus = [await ringOf()]
+          for (let i = 0; i < 4; i++) {
+            await page.keyboard.press("Tab")
+            t.focus.push(await ringOf())
+          }
+          assert.deepEqual(
+            t.focus.map((f) => f.name),
+            [URL_FIELD, "Load URL", "Choose file", "Import + validate", "Examples"],
+          )
+          for (const f of t.focus) assert.ok(f.ring, `${theme}: a focus ring on ${f.name}`)
+          if (theme === "light") await s.shot(page, "68-focus-examples")
+
+          // Hover: text and background colours stay; the cue is the border, underline or shadow.
+          await page.mouse.move(5, 5)
+          await page.evaluate(() => document.activeElement?.blur())
+          t.hover = []
+          for (const [name, locator] of [
+            ["Load URL", page.getByRole("button", { name: "Load URL", exact: true })],
+            ["Choose file", fileButton(page)],
+            ["Examples", examplesButton(page)],
+            ["Import", modeRadio(page, "Import")],
+            ["Retry storage", page.getByRole("button", { name: "Retry storage", exact: true })],
+          ]) {
+            const read = () =>
+              locator.evaluate((el) => {
+                const style = getComputedStyle(el)
+                return {
+                  color: style.color,
+                  background: style.backgroundColor,
+                  cue: `${style.borderTopColor}|${style.textDecorationLine}|${style.boxShadow}`,
+                }
+              })
+            const idle = await read()
+            await locator.hover()
+            await page.waitForTimeout(250)
+            const hovered = await read()
+            await page.mouse.move(5, 5)
+            await page.waitForTimeout(250)
+            t.hover.push({ name, idle, hovered })
+            assert.equal(hovered.color, idle.color, `${theme}: ${name} text colour on hover`)
+            assert.equal(
+              hovered.background,
+              idle.background,
+              `${theme}: ${name} background on hover`,
+            )
+            assert.notEqual(hovered.cue, idle.cue, `${theme}: ${name} shows a hover cue`)
+          }
+        } finally {
+          await context.close()
+        }
+      }
     },
   )
 } catch (error) {
