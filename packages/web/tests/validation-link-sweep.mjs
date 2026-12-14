@@ -438,7 +438,9 @@ const sweepFeed = async (entry, feedOut) => {
             // The URL keeps a numeric-looking id as a JSON string ("1965216"): the view shows it bare.
             ?.replace(/^"(.*)"$/, "$1")
           const ids = params.get("compareTripIds")
-            ? [params.get("selectedTripId"), ...params.get("compareTripIds").split(",")]
+            ? [params.get("selectedTripId"), ...params.get("compareTripIds").split(",")].map(
+                (id) => id?.replace(/^"(.*)"$/, "$1"),
+              )
             : [selectedParam]
           // A subject whose id is in the path (a station, a route): the label names it.
           const labelId = /^Open \w+ (.+?)(?: compared)?$/.exec(row.label ?? "")?.[1]
