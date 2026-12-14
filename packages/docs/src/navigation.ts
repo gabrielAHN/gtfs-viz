@@ -9,18 +9,29 @@ import {
   partPath,
   parts,
   releasePath,
+  releaseSlug,
   releasesFor,
   releasesPath,
   upcoming,
   upcomingPath,
   versionLabel,
 } from "./content"
-import type { Part, Section } from "./content"
+import type { Part, Release, Section } from "./content"
 import { functionGroups, functions } from "./functions"
 
 export type TabId = Part["id"] | "agents" | "upcoming"
 
-export type NavLink = { to: string; label: string; hint?: string; children?: NavLink[] }
+export type NavLink = {
+  to: string
+  label: string
+  hint?: string
+  children?: NavLink[]
+  // "all-releases": the menu's link to the releases page under Releases (never marked as the current page,
+  // since its parent already is there).
+  kind?: "all-releases"
+  // Drawn after a gap, because the releases between it and the entry above are not listed.
+  gapBefore?: boolean
+}
 
 export type NavTab = {
   id: TabId
@@ -32,6 +43,84 @@ export type NavTab = {
 
 const sectionLinks = (to: string, sections: Section[]): NavLink[] =>
   sections.map((section) => ({ to: `${to}#${section.id}`, label: section.title }))
+
+// The menu lists only the latest releases; the releases page lists them all.
+export const menuReleaseCount = 3
+
+const releaseLink = (release: Release, gapBefore?: boolean): NavLink => ({
+  to: releasePath(release),
+  label: versionLabel(release),
+  hint:
+    release.status === "Released"
+      ? release.title
+      : `${release.title} (${release.status.toLowerCase()})`,
+  ...(gapBefore ? { gapBefore } : {}),
+})
+
+// Releases in the menu: the latest few, the current page when it is an older release, then
+// "All releases (N)".
+function releaseMenu(id: Part["id"], current?: string): NavLink[] {
+  const list = releasesFor(id)
+  const latest = list.slice(0, menuReleaseCount)
+  const older = list
+    .slice(menuReleaseCount)
+    .find((release) => current !== undefined && releasePath(release) === current)
+  return [
+    ...latest.map((release) => releaseLink(release)),
+    ...(older ? [releaseLink(older, true)] : []),
+    {
+      to: releasesPath(id),
+      label: `All releases (${list.length})`,
+      kind: "all-releases" as const,
+    },
+  ]
+}
+
+// A tab's sidebar for the page at `current`: the tab's items, with an older release added under
+// Releases when it is the current page.
+export function sidebarItems(tab: NavTab, current: string): NavLink[] {
+  const part = parts.find((item) => item.id === tab.id)
+  if (!part || !hasReleases(part.id)) return tab.items
+  const path = releasesPath(part.id)
+  return tab.items.map((item) =>
+    item.to === path && item.label === "Releases"
+      ? { ...item, children: releaseMenu(part.id, current) }
+      : item,
+  )
+}
+
+// A release's neighbours in its product, newest first: `newer` above it, `older` below it.
+export function releaseNeighbours(release: Release): { older?: Release; newer?: Release } {
+  const list = releasesFor(release.repo)
+  const index = list.indexOf(release)
+  return { newer: index > 0 ? list[index - 1] : undefined, older: list[index + 1] }
+}
+
+// The anchor of a release on the releases page: its URL slug (v1.5.4, unreleased).
+export const releaseAnchor = (release: Release) => releaseSlug(release)
+
+export type ReleaseGroup = { id: string; label: string; releases: Release[] }
+
+// The releases page's groups: one per minor version (v1.5 holds 1.5.0 to 1.5.5), newest first.
+export function releaseGroups(id: Part["id"]): ReleaseGroup[] {
+  const groups: ReleaseGroup[] = []
+  for (const release of releasesFor(id)) {
+    const minor =
+      release.version === "Unreleased"
+        ? "unreleased"
+        : release.version.split(".").slice(0, 2).join(".")
+    const groupId = `minor-${minor}`
+    const group = groups.find((item) => item.id === groupId)
+    if (group) group.releases.push(release)
+    else
+      groups.push({
+        id: groupId,
+        label: minor === "unreleased" ? "Unreleased" : `v${minor}`,
+        releases: [release],
+      })
+  }
+  return groups
+}
 
 function partItems(part: Part): NavLink[] {
   return [
@@ -45,20 +134,7 @@ function partItems(part: Part): NavLink[] {
       return { to, label: page.title, children }
     }),
     ...(hasReleases(part.id)
-      ? [
-          {
-            to: releasesPath(part.id),
-            label: "Releases",
-            children: releasesFor(part.id).map((release) => ({
-              to: releasePath(release),
-              label: versionLabel(release),
-              hint:
-                release.status === "Released"
-                  ? release.title
-                  : `${release.title} (${release.status.toLowerCase()})`,
-            })),
-          },
-        ]
+      ? [{ to: releasesPath(part.id), label: "Releases", children: releaseMenu(part.id) }]
       : []),
   ]
 }
