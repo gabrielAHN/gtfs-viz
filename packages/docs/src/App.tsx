@@ -427,11 +427,13 @@ function PageHeader({
   title,
   subtitle,
   actions,
+  note,
 }: {
   crumbs: { label: string; to?: string }[]
   title: ReactNode
   subtitle?: ReactNode
   actions?: ReactNode
+  note?: ReactNode
 }) {
   return (
     <header className="space-y-3">
@@ -439,6 +441,7 @@ function PageHeader({
       <h1 className="text-balance text-4xl font-bold leading-tight sm:text-[2.75rem]">{title}</h1>
       {subtitle && <p className="text-pretty text-xl text-muted-foreground">{subtitle}</p>}
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+      {note && <p className="text-base text-muted-foreground">{note}</p>}
       <MobileToc />
     </header>
   )
@@ -575,8 +578,9 @@ function StatusBadge({ release }: { release: Release }) {
   )
 }
 
-// One line per release on the releases page: version, title (with "In review" when it is not out yet) and
-// date. On phones the title moves under the version and date. The row's anchor is the release's URL slug.
+// One line per release on the releases page: version, date, then the title (with "In review" when it is not out
+// yet), in fixed columns so the date sits next to the title and versions and dates line up down the list. A long
+// title wraps in its own column. The row's anchor is the release's URL slug.
 function ReleaseRow({ release }: { release: Release }) {
   return (
     <li
@@ -585,17 +589,13 @@ function ReleaseRow({ release }: { release: Release }) {
     >
       <Link
         to={releasePath(release)}
-        className="group grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-0.5 px-4 py-2.5 sm:grid-cols-[5.5rem_minmax(0,1fr)_auto]"
+        className="group grid grid-cols-[4.5rem_6.5rem_minmax(0,1fr)] items-baseline gap-x-3 px-4 py-1.5 text-base leading-6"
       >
-        <span className={`order-1 text-lg font-bold tabular-nums ${cardTitle}`}>
-          {versionLabel(release)}
-        </span>
-        <span className="order-3 col-span-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-lg sm:order-2 sm:col-span-1">
+        <span className={`font-bold tabular-nums ${cardTitle}`}>{versionLabel(release)}</span>
+        <span className="tabular-nums text-muted-foreground">{release.date}</span>
+        <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           {release.title}
           {release.status !== "Released" && <StatusBadge release={release} />}
-        </span>
-        <span className="order-2 justify-self-end text-base tabular-nums text-muted-foreground sm:order-3">
-          {release.date}
         </span>
       </Link>
     </li>
@@ -1132,15 +1132,12 @@ function ReleasesPage({ part }: { part: Part }) {
         title={`${part.name} releases`}
         subtitle="Each release has its own page with its highlights and the pull request it shipped in."
         actions={<MarkdownBar text={releasesMarkdown(part)} file={`${part.id}/releases.md`} />}
+        note={`${releasesFor(part.id).length} releases, newest first, grouped by minor version. All are released unless marked In review.`}
       />
-      <div className="space-y-8">
-        <p className="text-base text-muted-foreground">
-          {releasesFor(part.id).length} releases, newest first, grouped by minor version. All are
-          released unless marked In review.
-        </p>
+      <div className="space-y-6">
         {groups.map((group) => (
           <section key={group.id} id={group.id} className="space-y-2">
-            <h2 className="flex items-baseline gap-3 text-[1.75rem] font-bold leading-tight">
+            <h2 className="flex items-baseline gap-3 text-2xl font-bold leading-tight">
               {group.label}
               <span className="text-base font-normal text-muted-foreground">
                 {group.releases.length === 1 ? "1 release" : `${group.releases.length} releases`}
@@ -1500,9 +1497,15 @@ function SideNav({
                           aria-current={
                             on ? (child.to.includes("#") ? "location" : "page") : undefined
                           }
-                          className={`-ml-px block break-words border-l-2 py-1 pl-6 pr-2 text-base leading-snug hover:underline ${underline} ${!on ? `border-transparent ${child.kind === "all-releases" ? "font-semibold text-foreground" : "text-muted-foreground"}` : child.to.includes("#") ? "border-docs-accent font-semibold text-foreground" : `rounded-md border-transparent ${currentPage}`}`}
+                          className={`-ml-px block break-words border-l-2 py-1 pl-6 pr-2 text-base leading-snug hover:underline ${underline} ${!on ? "border-transparent text-muted-foreground" : child.to.includes("#") ? "border-docs-accent font-semibold text-foreground" : `rounded-md border-transparent ${currentPage}`}`}
                         >
                           {child.label}
+                          {child.kind === "all-releases" && (
+                            <ArrowRight
+                              className="ml-1 inline h-4 w-4 align-[-0.125em]"
+                              aria-hidden="true"
+                            />
+                          )}
                           {child.hint && (
                             <span className="text-muted-foreground"> · {child.hint}</span>
                           )}
