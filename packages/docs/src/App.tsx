@@ -11,6 +11,7 @@ import {
   Cloud,
   Copy,
   FileText,
+  List,
   Map as MapIcon,
   Menu,
   MessageSquare,
@@ -60,7 +61,17 @@ import {
   releasesMarkdown,
   upcomingMarkdown,
 } from "./markdown"
-import { searchDocs, searchEntries, sequence, tabById, tabs } from "./navigation"
+import {
+  releaseAnchor,
+  releaseGroups,
+  releaseNeighbours,
+  searchDocs,
+  searchEntries,
+  sequence,
+  sidebarItems,
+  tabById,
+  tabs,
+} from "./navigation"
 import type { NavLink, NavTab, SearchEntry, TabId } from "./navigation"
 import { Link, navigate, useHash, usePathname } from "./router"
 
@@ -342,6 +353,12 @@ function tocFor(route: Route): TocItem[] {
       return fromSections(route.page.sections)
     case "agents":
       return fromSections(agentPage.sections)
+    case "releases":
+      return releaseGroups(route.part.id).map((group) => ({
+        id: group.id,
+        title: group.label,
+        depth: 0,
+      }))
     case "upcoming":
       return upcoming.features.map((feature) => ({
         id: feature.id,
@@ -558,22 +575,30 @@ function StatusBadge({ release }: { release: Release }) {
   )
 }
 
-function ReleaseCard({ release }: { release: Release }) {
+// One line per release on the releases page: version, title (with "In review" when it is not out yet) and
+// date. On phones the title moves under the version and date. The row's anchor is the release's URL slug.
+function ReleaseRow({ release }: { release: Release }) {
   return (
-    <Link
-      to={releasePath(release)}
-      className={`${linkCard} flex items-center justify-between gap-4 px-4 py-3`}
+    <li
+      id={releaseAnchor(release)}
+      className="[&:target]:shadow-[inset_3px_0_0_hsl(var(--docs-accent))]"
     >
-      <span className="flex min-w-0 flex-wrap items-baseline gap-x-3">
-        <span className={`text-xl font-bold ${cardTitle}`}>{versionLabel(release)}</span>
-        <span className="text-lg">{release.title}</span>
-      </span>
-      <span className="flex shrink-0 items-center gap-3">
-        <span className="hidden text-muted-foreground sm:inline">{release.date}</span>
-        <StatusBadge release={release} />
-        <ArrowRight className={arrow} aria-hidden="true" />
-      </span>
-    </Link>
+      <Link
+        to={releasePath(release)}
+        className="group grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-0.5 px-4 py-2.5 sm:grid-cols-[5.5rem_minmax(0,1fr)_auto]"
+      >
+        <span className={`order-1 text-lg font-bold tabular-nums ${cardTitle}`}>
+          {versionLabel(release)}
+        </span>
+        <span className="order-3 col-span-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-lg sm:order-2 sm:col-span-1">
+          {release.title}
+          {release.status !== "Released" && <StatusBadge release={release} />}
+        </span>
+        <span className="order-2 justify-self-end text-base tabular-nums text-muted-foreground sm:order-3">
+          {release.date}
+        </span>
+      </Link>
+    </li>
   )
 }
 
@@ -583,14 +608,16 @@ function NeighbourLinks({
   next,
   previousLabel,
   nextLabel,
+  footer,
 }: {
   label: string
   previous?: { to: string; label: string }
   next?: { to: string; label: string }
   previousLabel: string
   nextLabel: string
+  footer?: ReactNode
 }) {
-  if (!previous && !next) return null
+  if (!previous && !next && !footer) return null
   return (
     <nav className="grid gap-3 border-t pt-8 sm:grid-cols-2" aria-label={label}>
       {previous ? (
@@ -619,6 +646,7 @@ function NeighbourLinks({
           <ArrowRight className={arrow} aria-hidden="true" />
         </Link>
       )}
+      {footer && <div className="flex justify-center sm:col-span-2">{footer}</div>}
     </nav>
   )
 }
@@ -1087,7 +1115,12 @@ function DocPageView({ part, page }: { part: Part; page: DocPage }) {
 }
 
 function ReleasesPage({ part }: { part: Part }) {
-  const list = releasesFor(part.id)
+  const hash = useHash()
+  const groups = releaseGroups(part.id)
+  // An old link to a release's row (#v1.5.4) or a group (#minor-1.5) lands on it.
+  useEffect(() => {
+    if (hash) document.getElementById(hash.slice(1))?.scrollIntoView()
+  }, [hash])
   return (
     <div className="space-y-10">
       <PageHeader
@@ -1100,9 +1133,25 @@ function ReleasesPage({ part }: { part: Part }) {
         subtitle="Each release has its own page with its highlights and the pull request it shipped in."
         actions={<MarkdownBar text={releasesMarkdown(part)} file={`${part.id}/releases.md`} />}
       />
-      <div className="space-y-2">
-        {list.map((release) => (
-          <ReleaseCard key={release.version} release={release} />
+      <div className="space-y-8">
+        <p className="text-base text-muted-foreground">
+          {releasesFor(part.id).length} releases, newest first, grouped by minor version. All are
+          released unless marked In review.
+        </p>
+        {groups.map((group) => (
+          <section key={group.id} id={group.id} className="space-y-2">
+            <h2 className="flex items-baseline gap-3 text-[1.75rem] font-bold leading-tight">
+              {group.label}
+              <span className="text-base font-normal text-muted-foreground">
+                {group.releases.length === 1 ? "1 release" : `${group.releases.length} releases`}
+              </span>
+            </h2>
+            <ol className={`${card} divide-y`}>
+              {group.releases.map((release) => (
+                <ReleaseRow key={release.version} release={release} />
+              ))}
+            </ol>
+          </section>
         ))}
       </div>
       <PageNav part={part} current={releasesPath(part.id)} />
@@ -1111,10 +1160,8 @@ function ReleasesPage({ part }: { part: Part }) {
 }
 
 function ReleasePage({ part, release }: { part: Part; release: Release }) {
-  const list = releasesFor(part.id)
-  const index = list.indexOf(release)
-  const newer = list[index - 1]
-  const older = list[index + 1]
+  const { older, newer } = releaseNeighbours(release)
+  const count = releasesFor(part.id).length
   const pr = pullRequest(release)
   const tag = githubRelease(release)
   const link = (item?: Release) =>
@@ -1164,6 +1211,12 @@ function ReleasePage({ part, release }: { part: Part; release: Release }) {
         next={link(newer)}
         previousLabel="Older"
         nextLabel="Newer"
+        footer={
+          <Link to={releasesPath(part.id)} className={outlineButton}>
+            <List aria-hidden="true" />
+            All releases ({count})
+          </Link>
+        }
       />
     </div>
   )
@@ -1389,8 +1442,9 @@ function SideNav({
     const [base, id] = link.to.split("#")
     return id ? base === current && id === activeId : link.to === current
   }
-  const overview = tab.items[0]?.to === tab.to && tab.items[0].label === "Overview"
-  const items = overview ? tab.items.slice(1) : tab.items
+  const all = sidebarItems(tab, current)
+  const overview = all[0]?.to === tab.to && all[0].label === "Overview"
+  const items = overview ? all.slice(1) : all
   const onOverview = overview && current === tab.to
   return (
     <nav aria-label={`${tab.label} pages`}>
@@ -1428,16 +1482,25 @@ function SideNav({
               {item.children && item.children.length > 0 && (
                 <ul className="mb-2 mt-1 space-y-0.5 border-l">
                   {item.children.map((child) => {
-                    const on = childActive(child)
+                    // "All releases (N)" opens the page its parent names, which carries the current mark.
+                    const on = child.kind !== "all-releases" && childActive(child)
                     return (
-                      <li key={child.to}>
+                      <li key={child.to} className={child.gapBefore ? "pt-1" : undefined}>
+                        {child.gapBefore && (
+                          <span
+                            aria-hidden="true"
+                            className="block py-0.5 pl-6 text-base leading-none text-muted-foreground"
+                          >
+                            ⋯
+                          </span>
+                        )}
                         <Link
                           to={child.to}
                           onSelect={onSelect}
                           aria-current={
                             on ? (child.to.includes("#") ? "location" : "page") : undefined
                           }
-                          className={`-ml-px block break-words border-l-2 py-1 pl-6 pr-2 text-base leading-snug hover:underline ${underline} ${!on ? "border-transparent text-muted-foreground" : child.to.includes("#") ? "border-docs-accent font-semibold text-foreground" : `rounded-md border-transparent ${currentPage}`}`}
+                          className={`-ml-px block break-words border-l-2 py-1 pl-6 pr-2 text-base leading-snug hover:underline ${underline} ${!on ? `border-transparent ${child.kind === "all-releases" ? "font-semibold text-foreground" : "text-muted-foreground"}` : child.to.includes("#") ? "border-docs-accent font-semibold text-foreground" : `rounded-md border-transparent ${currentPage}`}`}
                         >
                           {child.label}
                           {child.hint && (
