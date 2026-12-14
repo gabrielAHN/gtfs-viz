@@ -179,13 +179,16 @@ export default function ImportBar({
         <div
           aria-hidden="true"
           data-testid="drop-overlay"
-          className="pointer-events-none fixed inset-3 z-50 flex flex-col items-center justify-center gap-1 rounded-2xl border-2 border-dashed border-foreground bg-background/95 text-foreground"
+          className="pointer-events-none fixed inset-0 z-50 bg-background p-3 text-foreground"
         >
-          <BiUpload className="h-8 w-8" />
-          <p className="text-lg font-semibold">{DROP_LABEL}</p>
-          {showMode && (
-            <p className="text-sm text-muted-foreground">Mode: {IMPORT_MODE_LABELS[mode]}</p>
-          )}
+          {/* Opaque: the page under it would show through the message. */}
+          <div className="flex h-full w-full flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-foreground">
+            <BiUpload className="h-10 w-10" />
+            <p className="text-2xl font-semibold">{DROP_LABEL}</p>
+            {showMode && (
+              <p className="text-base text-muted-foreground">Mode: {IMPORT_MODE_LABELS[mode]}</p>
+            )}
+          </div>
         </div>
       )}
     </div>

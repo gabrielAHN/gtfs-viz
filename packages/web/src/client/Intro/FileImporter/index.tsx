@@ -1410,7 +1410,7 @@ export default function FileImporter() {
                 onClick={() => {
                   void duckDB?.resetDb?.()
                 }}
-                className="whitespace-nowrap rounded border border-amber-900/50 px-1.5 font-medium leading-4 ring-offset-background transition-[border-color] hover:border-amber-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 dark:border-amber-200/50 dark:hover:border-amber-200"
+                className="inline-flex h-6 items-center whitespace-nowrap rounded border border-amber-900/50 px-2 align-middle font-medium ring-offset-background transition-[border-color] hover:border-amber-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 dark:border-amber-200/50 dark:hover:border-amber-200"
               >
                 Retry storage
               </button>

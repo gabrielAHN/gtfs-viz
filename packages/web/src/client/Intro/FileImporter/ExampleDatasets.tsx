@@ -65,6 +65,14 @@ export default function ExampleDatasets({
     Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])
 
   const onMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    // Escape closes the menu here, not only through Radix: on the landing page Radix's own Escape
+    // handler often did not take the menu for its top layer and ignored the key (20 of 24 mouse
+    // opens, redesign2/U2/logs/probe-1.log). Closing returns focus to the Examples button.
+    if (event.key === "Escape") {
+      event.preventDefault()
+      setOpen(false)
+      return
+    }
     const all = items()
     if (all.length === 0) return
     const at = all.indexOf(document.activeElement as HTMLElement)

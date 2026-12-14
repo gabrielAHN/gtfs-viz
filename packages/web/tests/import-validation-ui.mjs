@@ -209,6 +209,11 @@ const openApp = async (viewport = { width: 1280, height: 900 }) => {
 }
 
 const upload = (page, path) => page.locator('input[type="file"]').setInputFiles(path)
+// The Examples menu has run its open effects (focus on an item, Escape and outside clicks handled).
+const menuReady = (page) =>
+  page.waitForFunction(() => document.activeElement?.getAttribute("role") === "menuitem", null, {
+    timeout: 10_000,
+  })
 
 const menuButton = (page) => page.getByRole("button", { name: /^Menu/ })
 
@@ -5537,6 +5542,7 @@ try {
         // The examples: six items in the Examples menu.
         await page.getByRole("button", { name: "Examples", exact: true }).click()
         const examples = page.getByRole("menu", { name: "Examples" })
+        await menuReady(page)
         d.examples = await examples.getByRole("menuitem").allTextContents()
         assert.deepEqual(d.examples, [
           "NYC Subway",
@@ -6166,6 +6172,7 @@ try {
         await button.focus()
         await page.keyboard.press("Enter")
         await examplesMenu(page).waitFor({ timeout: 10_000 })
+        await menuReady(page)
         d.items = await examplesMenu(page).getByRole("menuitem").allTextContents()
         assert.deepEqual(d.items, EXAMPLE_LABELS)
         assert.equal(await button.getAttribute("aria-expanded"), "true")
@@ -6188,6 +6195,7 @@ try {
         // Open, ArrowDown to Chicago CTA, Enter: its download starts, with the mode.
         await page.keyboard.press("Enter")
         await examplesMenu(page).waitFor({ timeout: 10_000 })
+        await menuReady(page)
         await page.keyboard.press("ArrowDown")
         await page.keyboard.press("Enter")
         await page
