@@ -5,6 +5,7 @@ import { useDuckDB } from "@/context/duckdb.client"
 import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
 import { logger } from "@/lib/logger"
+import { BiError } from "react-icons/bi"
 
 import {
   clearGTFSAvailabilityStorage,
@@ -55,10 +56,15 @@ import { stopRechecks } from "@/lib/gtfs-validation/recheck"
 import { localDate } from "@/lib/gtfs-validation/client"
 import { validationStatusText } from "@/client/ValidationReport/ValidationReportView"
 
-import ExampleDatasets from "./ExampleDatasets"
+import {
+  checkZipUrl,
+  describeUrlImportFailure,
+  downloadZipFromUrl,
+  zipFileName,
+} from "@/lib/gtfs-ingestion/urlImport"
+
+import ImportBar from "./ImportBar"
 import ImportPrompt from "./ImportPrompt"
-import ImportModeControl from "./ImportModeControl"
-import UploadFile from "./UploadFile"
 import ValidationReportDialog from "./ValidationReportDialog"
 
 const NO_STOPS_TITLE = "No stations or stops found"
@@ -68,7 +74,7 @@ const NO_STOPS_MESSAGE = "Upload complete, but no stations or stops found"
 // database of its own), then the import (which starts where the validation ends).
 type ProgressBands = { check: [number, number]; validate: [number, number] }
 const UPLOAD_BANDS: ProgressBands = { check: [0, 5], validate: [5, 45] }
-// The download fills the bar up to 18.
+// The download (an example's, or a pasted URL's) fills the bar up to 18.
 const EXAMPLE_BANDS: ProgressBands = { check: [18, 22], validate: [22, 45] }
 // Where the import itself starts; its own messages and percentages go from here to 80, then the
 // table check fills the rest.
@@ -211,6 +217,11 @@ export default function FileImporter() {
   const checkControllerRef = useRef<AbortController | null>(null)
   const skipControllerRef = useRef<AbortController | null>(null)
   const uploadButtonRef = useRef<HTMLButtonElement | null>(null)
+  // The import bar's URL field and why its last link was refused or did not download.
+  const [zipUrl, setZipUrl] = useState("")
+  const [urlError, setUrlError] = useState<string | null>(null)
+  const urlFieldRef = useRef<HTMLInputElement | null>(null)
+  const focusUrlFieldRef = useRef(false)
   const viewReportButtonRef = useRef<HTMLButtonElement | null>(null)
   // The memory prompt (the report dialog gives focus back to it when it opened over it).
   const promptRef = useRef<HTMLDivElement>(null)
@@ -697,17 +708,97 @@ export default function FileImporter() {
 
   const handleFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
+    // The same file can be chosen again after a cancel.
+    event.target.value = ""
+    setUrlError(null)
     if (!isZipSelection(file)) return
     await importZipFile(file)
   }
 
-  // A file dropped on the landing page's drop zone: the same checks and import as a picked one.
+  // A file dropped anywhere on the landing page: the same checks and import as a chosen one.
   const handleFileDrop = async (file: File | undefined) => {
+    setUrlError(null)
     if (!isZipSelection(file)) return
     await importZipFile(file)
+  }
+
+  // A link pasted in the import bar: checked (http or https only), downloaded in the browser, then
+  // the same check, prompt, validation and import as a chosen file, with the mode chosen. A link that
+  // is refused or does not download is explained under the field (urlImport.ts); nothing is imported.
+  const handleUrlSubmit = async () => {
+    const check = checkZipUrl(zipUrl)
+    if (!check.ok) {
+      setUrlError(check.message)
+      urlFieldRef.current?.focus()
+      return
+    }
+    setUrlError(null)
+    const name = zipFileName(check.url)
+    setLoadingState(true)
+    setUploadProgress(0)
+    setUploadMessage(`Downloading ${name}...`)
+    await postCliStatus(cliLaunchProfile, "importing", "Downloading GTFS dataset")
+    await resetBeforeNewUpload()
+    if (isCancelledRef.current) return
+    const controller = new AbortController()
+    setAbortController(controller)
+    setUploadMessage(`Downloading ${name}...`)
+    setUploadProgress(2)
+    let file: File
+    try {
+      const mb = (n: number) => (n / (1024 * 1024)).toFixed(1)
+      file = await downloadZipFromUrl(check.url, {
+        signal: controller.signal,
+        pageProtocol: window.location.protocol,
+        onBytes: (loaded, total) => {
+          if (isCancelledRef.current) return
+          const frac = total
+            ? Math.min(1, loaded / total)
+            : 1 - Math.exp(-loaded / (30 * 1024 * 1024))
+          setUploadProgress((current) => Math.max(current, 2 + frac * 16))
+          setUploadMessage(
+            total
+              ? `Downloading ${name}... ${mb(loaded)} of ${mb(total)} MB`
+              : `Downloading ${name}... ${mb(loaded)} MB`,
+          )
+        },
+      })
+    } catch (error) {
+      setAbortController(null)
+      setLoadingState(false)
+      setUploadProgress(0)
+      if (error instanceof Error && error.name === "AbortError") {
+        logger.log("Download cancelled by user")
+        return
+      }
+      logger.error("URL import failed:", error)
+      setUrlError(describeUrlImportFailure(error))
+      focusUrlFieldRef.current = true
+      await postCliStatus(
+        cliLaunchProfile,
+        "error",
+        "Failed to download GTFS dataset",
+        describeUrlImportFailure(error),
+      )
+      return
+    }
+    setAbortController(null)
+    if (isCancelledRef.current) return
+    setUploadMessage("Download complete, reading the zip...")
+    setUploadProgress(18)
+    try {
+      await checkAndImport(file, EXAMPLE_BANDS, "This feed may be too large for browser import.")
+    } catch (error) {
+      logger.error("Validation error:", error)
+      setErrorTitle(FILE_VALIDATION_ERROR_TITLE)
+      setErrorMessage(error instanceof Error ? error.message : "Could not read the zip.")
+      setLoadingState(false)
+      setUploadProgress(0)
+    }
   }
 
   const handleExampleFileUpload = async (url: string, retryCount = 3) => {
+    setUrlError(null)
     setLoadingState(true)
     setUploadProgress(0)
     setUploadMessage("Downloading example dataset...")
@@ -1152,7 +1243,12 @@ export default function FileImporter() {
 
   const showUploadComponents = !LoadingState && !importPrompt
   useEffect(() => {
-    if (showUploadComponents && focusDropZoneRef.current) uploadButtonRef.current?.focus()
+    if (!showUploadComponents) return
+    // A URL that did not download: focus on its field, which names the error.
+    if (focusUrlFieldRef.current) {
+      focusUrlFieldRef.current = false
+      urlFieldRef.current?.focus()
+    } else if (focusDropZoneRef.current) uploadButtonRef.current?.focus()
   }, [showUploadComponents])
   const errorRecoveryMessage =
     errorTitle === "File Selection Error" || errorTitle === FILE_VALIDATION_ERROR_TITLE
@@ -1160,14 +1256,14 @@ export default function FileImporter() {
       : errorTitle === NO_STOPS_TITLE
         ? "GTFS Viz needs stations, stops or routes. Choose another GTFS zip."
         : errorTitle === "Download Error"
-          ? "The feed did not download. Try again, or download the zip yourself and upload it."
+          ? "The feed did not download. Try again, or download the zip yourself and use Choose file."
           : "The browser database was reset; try a smaller import."
   const showCliLinkInError =
     errorTitle !== "File Selection Error" &&
     errorTitle !== FILE_VALIDATION_ERROR_TITLE &&
     errorTitle !== NO_STOPS_TITLE &&
     errorTitle !== "Download Error"
-  // The notice cards (an error, the tab that stopped, in-memory storage): compact, one look.
+  // The notice cards (an error, the tab that stopped): compact, one look.
   const noticeCard =
     "w-full rounded-lg border border-yellow-400 bg-yellow-50 px-3 py-2.5 text-left text-yellow-900 dark:bg-yellow-900/20 dark:text-yellow-100"
   // Its buttons: an edge that shows on the yellow card in both themes.
@@ -1278,37 +1374,49 @@ export default function FileImporter() {
         />
       )}
       {showUploadComponents && (
-        <>
+        <ImportBar
+          url={zipUrl}
+          onUrlChange={(value) => {
+            setZipUrl(value)
+            setUrlError(null)
+          }}
+          urlError={urlError}
+          urlFieldRef={urlFieldRef}
+          onUrlSubmit={() => void handleUrlSubmit()}
+          handleFileUpload={handleFileUpload}
+          handleFileDrop={handleFileDrop}
+          handleExampleFileUpload={handleExampleFileUpload}
+          uploadButtonRef={uploadButtonRef}
+          mode={importMode}
+          onModeChange={setImportMode}
+          showMode={!duckDB?.isCliLaunch}
+        >
           {duckDB?.storage === "memory" && (
-            <div role="alert" className={`${noticeCard} flex items-center gap-3`}>
-              <p className="flex-1 text-xs">
-                Storage unavailable: this session runs in memory, so large feeds may fail. Close
-                other GTFS Viz tabs, then retry.
-              </p>
-              <Button
-                variant="outline"
-                size="sm"
-                className={`shrink-0 ${noticeButton}`}
+            // In memory (another tab holds the storage, or the origin has none): one line under the
+            // bar. Close other GTFS Viz tabs, then Retry storage reopens the database with it.
+            <p
+              role="alert"
+              data-testid="storage-note"
+              title="Close other GTFS Viz tabs, then retry."
+              className="text-left text-xs leading-5 text-amber-900 dark:text-amber-200"
+            >
+              <BiError
+                aria-hidden="true"
+                className="mr-1 inline-block h-3.5 w-3.5 align-[-0.2em]"
+              />
+              Storage unavailable: large feeds may fail.{" "}
+              <button
+                type="button"
                 onClick={() => {
                   void duckDB?.resetDb?.()
                 }}
+                className="whitespace-nowrap rounded border border-amber-900/50 px-1.5 font-medium leading-4 ring-offset-background transition-[border-color] hover:border-amber-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 dark:border-amber-200/50 dark:hover:border-amber-200"
               >
                 Retry storage
-              </Button>
-            </div>
+              </button>
+            </p>
           )}
-          <div className="flex w-full flex-col items-center gap-2">
-            {!duckDB?.isCliLaunch && (
-              <ImportModeControl mode={importMode} onChange={setImportMode} />
-            )}
-            <UploadFile
-              handleFileUpload={handleFileUpload}
-              handleFileDrop={handleFileDrop}
-              uploadButtonRef={uploadButtonRef}
-            />
-          </div>
-          <ExampleDatasets handleExampleFileUpload={handleExampleFileUpload} />
-        </>
+        </ImportBar>
       )}
 
       {LoadingState && (

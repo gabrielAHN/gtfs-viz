@@ -7,7 +7,7 @@ import { DocsButton, GithubButton } from "@/components/contact"
 const CORNER_BUTTON =
   "h-8 w-8 p-0 border-transparent bg-transparent text-muted-foreground hover:text-foreground [&_svg]:size-4"
 
-// The landing page: a compact, centred panel (wordmark, one-line tagline, the importer).
+// The landing page: a compact, centred panel (wordmark, one-line tagline, the import bar).
 function Intro() {
   return (
     <div className="relative flex min-h-dvh w-full flex-col items-center justify-center overflow-y-auto px-4 pb-8 pt-14 text-center">
@@ -16,7 +16,7 @@ function Intro() {
         <DocsButton className={CORNER_BUTTON} />
         <ThemeSwitcher className={CORNER_BUTTON} />
       </div>
-      <div className="flex w-full max-w-sm flex-col items-center gap-5">
+      <div className="flex w-full max-w-md flex-col items-center gap-5">
         <div className="space-y-1">
           <h1 className="text-5xl font-bold leading-none tracking-tight">GTFS 🚉 Viz</h1>
           <p className="text-base text-muted-foreground">
