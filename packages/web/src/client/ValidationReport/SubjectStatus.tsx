@@ -68,7 +68,8 @@ function ValidationLink({
     <Link
       to={VALIDATION_PAGE}
       search={validationPageSearch(subject, code) as any}
-      className={cn("underline underline-offset-2 hover:text-foreground", className)}
+      // Hover thickens the underline; the text colour stays (hover never changes a colour).
+      className={cn("underline underline-offset-2 hover:decoration-2", className)}
     >
       {children}
     </Link>

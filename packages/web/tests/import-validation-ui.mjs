@@ -124,6 +124,7 @@
 //     after the storage note), not in the top-right corner; Tab order, hover, the theme still switches
 //   71 a zip dragged over an open dialog (the validation report, the memory prompt) is refused: no
 //     overlay, the drag cancelled, nothing imported, the dialog stays
+//   72 hover on a selection status's links keeps text and background colours, light and dark
 // Writes <out>/result.json, the screenshots and the downloaded report files.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
@@ -7324,6 +7325,71 @@ try {
         }
       }
       for (const check of checks) check()
+    },
+  )
+  await scenario(
+    "72 hover keeps colours: the links in a selection status (each notice, See on the Validation page) keep their text and background colours and thicken their underline, light and dark, as shown and inside a muted container",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const { page, context } = await linksSession()
+      try {
+        const code = "service_has_no_active_day_of_the_week"
+        await clickOpen(page, code, "Open service SV_NODAY")
+        await landed(page, /SERVICE SV_NODAY/)
+        await statusListing(page, code, "service:SV_NODAY")
+        const links = page.locator("[data-validation-status][data-notice-focus]:visible a[href]")
+        const count = await links.count()
+        assert.ok(count >= 2, `links in the status: ${count}`)
+        const read = (link) =>
+          link.evaluate((el) => {
+            const style = getComputedStyle(el)
+            return {
+              color: style.color,
+              background: style.backgroundColor,
+              cue: `${style.textDecorationThickness}|${style.textDecorationLine}|${style.boxShadow}`,
+            }
+          })
+        const status = page.locator("[data-validation-status][data-notice-focus]:visible").first()
+        for (const [dark, muted] of [
+          [false, false],
+          [true, false],
+          [false, true],
+          [true, true],
+        ]) {
+          await setTheme(page, dark)
+          // "muted": the status inside a muted container (its colour set to --muted-foreground), as
+          // the links inherit their colour: then a hover:text-* class would show.
+          await status.evaluate((el, muted) => {
+            el.style.color = muted ? "hsl(var(--muted-foreground))" : ""
+          }, muted)
+          const theme = `${dark ? "dark" : "light"}${muted ? " muted" : ""}`
+          d[theme] = []
+          for (let i = 0; i < count; i++) {
+            const link = links.nth(i)
+            await page.mouse.move(2, 2)
+            await page.waitForTimeout(150)
+            const idle = await read(link)
+            await link.hover()
+            await page.waitForTimeout(250)
+            const hovered = await read(link)
+            const name = (await link.innerText()).trim()
+            d[theme].push({ name, idle, hovered })
+            if (i === 0) await s.shot(page, `72-hover-${theme.replace(" ", "-")}`)
+          }
+        }
+        await setTheme(page, false)
+        // Colours first (every theme and context), then the cue.
+        for (const [theme, rows] of Object.entries(d))
+          for (const { name, idle, hovered } of rows) {
+            assert.equal(hovered.color, idle.color, `${theme}: "${name}" text colour on hover`)
+            assert.equal(hovered.background, idle.background, `${theme}: "${name}" background`)
+          }
+        for (const [theme, rows] of Object.entries(d))
+          for (const { name, idle, hovered } of rows)
+            assert.notEqual(hovered.cue, idle.cue, `${theme}: "${name}" shows a hover cue`)
+      } finally {
+        await context.close()
+      }
     },
   )
 } catch (error) {
