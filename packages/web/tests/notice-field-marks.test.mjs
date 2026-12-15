@@ -552,3 +552,249 @@ test("a field the route has no column for is not guessed", () => {
   assert.deepEqual(rows.marked, [])
   assert.equal(rows.columns.length, 6)
 })
+
+// ---- the value a route notice carries, for a field the route object does not have ---------------
+
+const valuesOf = (code, fields = {}, extra = {}) =>
+  m.routeMarks([notice(code, fields, extra)]).values
+
+test("a row of routes.txt carries the value it names", () => {
+  const row = (code, fieldName, extra = {}) =>
+    valuesOf(code, { filename: "routes.txt", csvRowNumber: 5, fieldName, ...extra })
+  assert.deepEqual(row("unexpected_enum_value", "continuous_pickup", { fieldValue: 7 }), {
+    continuous_pickup: "7",
+  })
+  assert.deepEqual(row("invalid_url", "route_url", { fieldValue: "not a url" }), {
+    route_url: "not a url",
+  })
+  assert.deepEqual(row("leading_or_trailing_whitespaces", "network_id", { fieldValue: " N1 " }), {
+    network_id: " N1 ",
+  })
+  assert.deepEqual(row("number_out_of_range", "route_sort_order", { fieldValue: -3 }), {
+    route_sort_order: "-3",
+  })
+  assert.deepEqual(row("unexpected_enum_value", "route_type", { fieldValue: 99 }), {
+    route_type: "99",
+  })
+  assert.deepEqual(row("missing_required_field", "route_id"), {}, "a missing value is no value")
+  assert.deepEqual(
+    row("invalid_color", "route_color", { fieldValue: "" }),
+    {},
+    "an empty one neither",
+  )
+  assert.deepEqual(
+    valuesOf("duplicate_key", {
+      filename: "routes.txt",
+      fieldName1: "route_id",
+      fieldValue1: "R1",
+      oldCsvRowNumber: 2,
+      newCsvRowNumber: 3,
+    }),
+    { route_id: "R1" },
+  )
+  assert.deepEqual(
+    valuesOf("foreign_key_violation", {
+      childFilename: "routes.txt",
+      childFieldName: "agency_id",
+      csvRowNumber: 3,
+      fieldValue: "ZZ",
+      parentFilename: "agency.txt",
+      parentFieldName: "agency_id",
+    }),
+    { agency_id: "ZZ" },
+  )
+})
+
+test("the route codes carry the values they name", () => {
+  assert.deepEqual(
+    valuesOf("route_color_contrast", {
+      routeId: "R3",
+      routeColor: "#FFFFFF",
+      routeTextColor: "#FFFFFF",
+    }),
+    { route_color: "FFFFFF", route_text_color: "FFFFFF" },
+    "the validator's #RRGGBB is shown as GTFS writes it",
+  )
+  assert.deepEqual(
+    valuesOf("route_short_name_too_long", { routeId: "R2", routeShortName: "ABCDEFGHIJKLM" }),
+    {
+      route_short_name: "ABCDEFGHIJKLM",
+    },
+  )
+  assert.deepEqual(
+    valuesOf("route_long_name_contains_short_name", {
+      routeId: "R3",
+      routeLongName: "3 Line",
+      routeShortName: "3",
+    }),
+    { route_long_name: "3 Line", route_short_name: "3" },
+  )
+  assert.deepEqual(
+    valuesOf("same_name_and_description_for_route", {
+      routeId: "R4",
+      specifiedField: "route_long_name",
+      routeDesc: "Same",
+    }),
+    { route_long_name: "Same", route_desc: "Same" },
+  )
+  assert.deepEqual(
+    valuesOf("duplicate_route_name", { routeShortName: "D", routeLongName: "Dup" }),
+    {
+      route_short_name: "D",
+      route_long_name: "Dup",
+    },
+  )
+  assert.deepEqual(valuesOf("route_both_short_and_long_name_missing", { routeId: "R2" }), {})
+  assert.deepEqual(valuesOf("inconsistent_route_type_for_block_id", { blockId: "B1" }), {})
+})
+
+test("the first value of a column wins over later notices of the code", () => {
+  const marks = m.routeMarks([
+    notice("unexpected_enum_value", {
+      filename: "routes.txt",
+      fieldName: "continuous_pickup",
+      fieldValue: 7,
+    }),
+    notice("unexpected_enum_value", {
+      filename: "routes.txt",
+      fieldName: "continuous_pickup",
+      fieldValue: 9,
+    }),
+  ])
+  assert.deepEqual(marks.values, { continuous_pickup: "7" })
+})
+
+test("a field the route object lacks is added with the value the notice carries, from the feed", () => {
+  const rows = r.routeInfoRows(route, new Set(["continuous_pickup"]), { continuous_pickup: "7" })
+  assert.deepEqual(rows.marked, ["continuous_pickup"])
+  assert.deepEqual(rows.fromFeed, ["continuous_pickup"])
+  assert.ok(rows.columns.includes("continuous_pickup"))
+  assert.equal(rows.names[rows.columns.indexOf("continuous_pickup")], "Continuous Pickup")
+  assert.equal(rows.data.continuous_pickup, "7")
+  assert.equal(route.continuous_pickup, undefined, "the route object is not changed")
+  assert.equal(rows.data.route_id, "R1", "the rest of the route is as it was")
+})
+
+test("a column the route has but empty takes the notice's value; one with a value keeps its own", () => {
+  const empty = r.routeInfoRows(route, new Set(["route_desc"]), { route_desc: "A bad desc" })
+  assert.deepEqual(empty.fromFeed, ["route_desc"])
+  assert.equal(empty.data.route_desc, "A bad desc")
+  const kept = r.routeInfoRows(route, new Set(["route_text_color"]), { route_text_color: "111111" })
+  assert.deepEqual(kept.fromFeed, [])
+  assert.equal(kept.data.route_text_color, "000000")
+  const blank = r.routeInfoRows({ ...route, route_desc: "" }, new Set(["route_desc"]), {
+    route_desc: "x",
+  })
+  assert.deepEqual(blank.fromFeed, ["route_desc"], "an empty string is empty")
+})
+
+test("no column and no value: nothing is added and nothing marked", () => {
+  const none = r.routeInfoRows(route, new Set(["continuous_pickup", "network_id"]), {})
+  assert.deepEqual(none.marked, [])
+  assert.deepEqual(none.fromFeed, [])
+  assert.equal(none.columns.length, 6)
+  const some = r.routeInfoRows(route, new Set(["continuous_pickup", "network_id"]), {
+    network_id: "N",
+  })
+  assert.deepEqual(some.marked, ["network_id"], "only the one that has a value")
+})
+
+test("any routes.txt column a row names is added when the notice carries its value", () => {
+  const rows = r.routeInfoRows(route, new Set(["cemv_support"]), { cemv_support: "9" })
+  assert.deepEqual(rows.marked, ["cemv_support"])
+  assert.equal(rows.names[rows.columns.indexOf("cemv_support")], "Cemv Support")
+  assert.equal(rows.data.cemv_support, "9")
+})
+
+test("route_type and route_id are the rows Info shows; a notice's value is a note on them", () => {
+  const type = r.routeInfoRows(route, new Set(["route_type"]), { route_type: "99" })
+  assert.deepEqual(type.marked, ["route_type_name"])
+  assert.deepEqual(type.notes, { route_type_name: "routes.txt route_type: 99" })
+  const id = r.routeInfoRows(route, new Set(["route_id"]), { route_id: "R1" })
+  assert.deepEqual(id.notes, {}, "the same value as the row shows: no note")
+  const other = r.routeInfoRows(route, new Set(["route_id"]), { route_id: "r1 " })
+  assert.deepEqual(other.notes, { route_id: "routes.txt route_id: r1 " })
+})
+
+// The route object route Info gets (SELECT * FROM RoutesTable, read in scenario 74b's probe): these
+// routes.txt columns, and none of continuous_pickup, continuous_drop_off, network_id or any other.
+const dbRoute = {
+  row_id: "x",
+  route_id: "R4",
+  agency_id: "A",
+  route_short_name: "4",
+  route_long_name: "Fourth Avenue",
+  route_name: "4",
+  route_desc: "A desc",
+  route_type: 3,
+  route_type_name: "Bus",
+  route_url: "https://example.org",
+  route_color: "0055AA",
+  route_text_color: "FFFFFF",
+  route_color_hex: "#0055AA",
+  route_text_color_hex: "#FFFFFF",
+  route_sort_order: 1,
+  stop_count: 2,
+  station_count: 2,
+  shape_count: 0,
+  trip_count: 1,
+  shape_points_json: null,
+  status: "x",
+}
+
+test("on the database's route: the columns it has show its own value, the others the feed's", () => {
+  const own = [
+    "agency_id",
+    "route_short_name",
+    "route_long_name",
+    "route_desc",
+    "route_url",
+    "route_color",
+    "route_text_color",
+    "route_sort_order",
+  ]
+  const rows = r.routeInfoRows(
+    dbRoute,
+    new Set(own),
+    Object.fromEntries(own.map((c) => [c, "feed"])),
+  )
+  assert.deepEqual(rows.fromFeed, [], "all eight are on the route object")
+  assert.deepEqual([...rows.marked].sort(), [...own].sort())
+  const lacking = ["continuous_pickup", "continuous_drop_off", "network_id"]
+  const feed = r.routeInfoRows(dbRoute, new Set(lacking), {
+    continuous_pickup: "7",
+    continuous_drop_off: "8",
+    network_id: " N ",
+  })
+  assert.deepEqual(feed.fromFeed, lacking)
+  assert.deepEqual(feed.columns.slice(2, 5), lacking)
+  assert.deepEqual(feed.names.slice(2, 5), [
+    "Continuous Pickup",
+    "Continuous Drop-off",
+    "Network ID",
+  ])
+})
+
+// ---- big_gap_in_service: the removed exception dates inside the gap -------------------------------
+
+test("the removed dates inside a gap are the ones to mark (both ends included)", () => {
+  const gaps = [{ start: "20260227", end: "20260323", days: 23 }]
+  const removed = ["20260130", "20260227", "20260302", "20260320", "20260323", "20260324", "soon"]
+  assert.deepEqual(m.datesInGaps(gaps, removed), ["20260227", "20260302", "20260320", "20260323"])
+  assert.deepEqual(m.datesInGaps(gaps, []), [])
+  assert.deepEqual(m.datesInGaps([], removed), [])
+  const two = [
+    { start: "20260105", end: "20260108", days: 4 },
+    { start: "20260530", end: "20260606", days: 8 },
+  ]
+  assert.deepEqual(
+    m.datesInGaps(two, ["20260106", "20260530", "20260606", "20260607"]),
+    ["20260106", "20260530", "20260606"],
+    "each gap on its own, once, in order",
+  )
+  assert.deepEqual(
+    m.datesInGaps([{ start: "20260320", end: "20260302", days: null }], ["20260310"]),
+    ["20260310"],
+    "a gap given back to front is still between its two dates",
+  )
+})

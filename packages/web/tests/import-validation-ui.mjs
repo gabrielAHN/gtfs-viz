@@ -147,6 +147,13 @@
 //     service ASP26GEN-1038-Sunday-00_C41 on route 1)
 //   74 a route notice (invalid_color, route_short_name_too_long, route_color_contrast): route Info marks
 //     the field it names, adding its row (Color, Short Name, Text Color) when the table does not show it
+//   74b every routes.txt column: a row-level route notice marks the row on Info; a column the route
+//     object lacks (continuous_pickup, continuous_drop_off, network_id) is added with the notice's value
+//     and the note "Value from the feed file (routes.txt)"; the stoptimes-continuous+ fixture (route R4)
+//   74c a service no trip uses: /routes/service?selectedServiceId=<id> with no route shows the service's
+//     panel (title, note, calendar strip with its marks, status open on the notice) instead of a redirect
+//   hover on a marked row keeps its colours (74, light and dark); a big_gap_in_service marks the removed
+//     dates inside the gap and unfolds them (73, NYC Saturday service ASP26GEN-1039-Saturday-00_C63)
 // Writes <out>/result.json, the screenshots and the downloaded report files.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
@@ -7876,6 +7883,8 @@ try {
         return {
           code: el.getAttribute("data-notice-highlight"),
           field: el.getAttribute("data-calendar-field") ?? el.getAttribute("data-field"),
+          date:
+            el.querySelector("[data-exception-date]")?.getAttribute("data-exception-date") ?? null,
           text: el.innerText.replace(/\s+/g, " ").trim(),
           icon: icon?.getAttribute("aria-label") ?? null,
           barWidth: parseFloat(style.borderLeftWidth),
@@ -7997,15 +8006,20 @@ try {
     const mark = page.locator("[data-notice-highlight]:visible").first()
     const read = () =>
       mark.evaluate((el) => {
-        const edgeEl = el.tagName === "TR" ? el.cells[0] : el
-        const style = getComputedStyle(edgeEl)
-        return [
-          style.color,
-          style.backgroundColor,
-          style.borderLeftColor,
-          style.boxShadow,
-          style.textDecorationLine,
-        ].join("|")
+        // A table row paints its own background (hover:bg-muted): read the row and its cells.
+        const els = el.tagName === "TR" ? [el, ...el.cells] : [el]
+        return els
+          .map((node) => {
+            const style = getComputedStyle(node)
+            return [
+              style.color,
+              style.backgroundColor,
+              style.borderLeftColor,
+              style.boxShadow,
+              style.textDecorationLine,
+            ].join("|")
+          })
+          .join(" // ")
       })
     await page.mouse.move(2, 2)
     const idle = await read()
@@ -8140,38 +8154,55 @@ try {
           await landed(page, /SERVICE SV_EXC/)
           await page.locator("[data-service-calendar]:visible").waitFor()
           let strip = (d.gap = await readStrip(page))
-          assert.match(strip.text, /2 added, 16 removed/, "folded to a count")
-          assert.deepEqual(strip.toggle, { text: "Show dates", expanded: "false" })
-          assert.deepEqual(strip.dates, [], "no date is listed while folded")
-          const marks = await marksOnScreen(page)
-          assert.deepEqual(
-            marks.map((mark) => [mark.code, mark.field]),
-            [[code, "gap"]],
-          )
+          assert.match(strip.text, /2 added, 16 removed/)
+          // More than six dates are folded, but some inside the gap are marked: they open on arrival.
+          assert.deepEqual(strip.toggle, { text: "Hide dates", expanded: "true" })
+          assert.equal(strip.dates.length, 18)
+          const marks = (d.gapMarks = await marksOnScreen(page))
+          const gapMark = marks.filter((mark) => mark.field === "gap")
+          assert.equal(gapMark.length, 1)
+          assert.equal(gapMark[0].code, code)
           const month = (digits) => {
             const [y, m, day] = [digits.slice(0, 4), digits.slice(5, 7), digits.slice(8, 10)]
             return `${Number(day)} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][Number(m) - 1]} ${y}`
           }
-          assert.ok(marks[0].text.includes(month(notice.fields.gapStartDate)), marks[0].text)
-          assert.ok(marks[0].text.includes(month(notice.fields.gapEndDate)), marks[0].text)
-          assert.ok(marks[0].text.includes(`${notice.fields.gapDurationDays} days`), marks[0].text)
-          assert.equal(marks[0].icon, "Info: Big gap in service")
-          await s.shot(page, "73-gap-folded-1280", undefined, true)
-          await page.getByRole("button", { name: "Show dates" }).click()
-          strip = d.gapOpen = await readStrip(page)
-          assert.deepEqual(strip.toggle, { text: "Hide dates", expanded: "true" })
-          assert.equal(strip.dates.length, 18)
-          assert.ok(strip.dates.includes("20260302") && strip.dates.includes("20261225"))
+          assert.ok(gapMark[0].text.includes(month(notice.fields.gapStartDate)), gapMark[0].text)
+          assert.ok(gapMark[0].text.includes(month(notice.fields.gapEndDate)), gapMark[0].text)
+          assert.ok(
+            gapMark[0].text.includes(`${notice.fields.gapDurationDays} days`),
+            gapMark[0].text,
+          )
+          assert.equal(gapMark[0].icon, "Info: Big gap in service")
+          // The removed dates inside the gap (every weekday of 2-20 March) are marked, no other date is.
+          const inGap = marks.filter((mark) => mark.field === "exception_date")
+          const weekdays = []
+          for (let day = 2; day <= 20; day++) {
+            const weekday = new Date(Date.UTC(2026, 2, day)).getUTCDay()
+            if (weekday >= 1 && weekday <= 5) weekdays.push(`202603${String(day).padStart(2, "0")}`)
+          }
+          assert.deepEqual(inGap.map((mark) => mark.date).sort(), weekdays)
+          assert.equal(marks.length, 1 + weekdays.length, "the gap and its dates, nothing else")
+          assert.ok(!inGap.some((mark) => mark.date === "20261225"), "25 Dec is outside the gap")
           await s.shot(page, "73-gap-open-1280", undefined, true)
           await page.getByRole("button", { name: "Hide dates" }).click()
-          assert.deepEqual((await readStrip(page)).dates, [])
+          strip = d.gapFolded = await readStrip(page)
+          assert.deepEqual(strip.toggle, { text: "Show dates", expanded: "false" })
+          assert.deepEqual(strip.dates, [])
+          assert.match(strip.text, /2 added, 16 removed/, "folded to a count")
+          assert.equal(
+            (await marksOnScreen(page)).length,
+            1,
+            "only the gap while the dates are folded",
+          )
+          await s.shot(page, "73-gap-folded-1280", undefined, true)
+          await page.getByRole("button", { name: "Show dates" }).click()
           await page.setViewportSize({ width: 390, height: 844 })
           await page.waitForTimeout(400)
           d.gap390 = await readStrip(page)
           assert.ok(d.gap390.overflow[0] <= d.gap390.overflow[1], "no sideways scroll at 390")
-          await s.shot(page, "73-gap-folded-390", undefined, true)
-          await page.getByRole("button", { name: "Show dates" }).click()
           await s.shot(page, "73-gap-open-390", undefined, true)
+          await page.getByRole("button", { name: "Hide dates" }).click()
+          await s.shot(page, "73-gap-folded-390", undefined, true)
           await page.setViewportSize({ width: 1280, height: 900 })
         }
 
@@ -8252,6 +8283,26 @@ try {
         assert.equal(d.nycMarks[0].inView, true)
         assert.match(d.nycMarks[0].text, /^Ended \d{1,2} [A-Z][a-z]{2} \d{4}$/)
         await markShots(s, page, "73-nyc", 1, (d.nycLooks = {}))
+
+        // ---- the same feed's Saturday service: a gap, and the removed dates inside it ----------
+        const saturday = "ASP26GEN-1039-Saturday-00_C63"
+        const gapCode = "big_gap_in_service"
+        const gap = await storedNoticeFor(page, gapCode, "serviceId", saturday)
+        assert.ok(gap, `the validator reports ${gapCode} for ${saturday}`)
+        d.nycGap = gap.fields
+        await clickOpen(page, gapCode, `Open service ${saturday}`)
+        await landed(page, new RegExp(`SERVICE ${saturday}`), 180_000)
+        await page.locator("[data-service-calendar]:visible").waitFor({ timeout: 60_000 })
+        const satStrip = (d.nycSat = await readStrip(page))
+        const satMarks = (d.nycSatMarks = await marksOnScreen(page))
+        assert.equal(satMarks.filter((mark) => mark.field === "gap").length, 1)
+        assert.deepEqual(
+          satMarks.filter((mark) => mark.field === "exception_date").map((mark) => mark.date),
+          ["20260530", "20260606"],
+          "30 May and 6 Jun are the removed dates inside the gap",
+        )
+        assert.ok(satStrip.dates.includes("20260530"), "the dates are listed (unfolded) on arrival")
+        await s.shot(page, "73-nyc-saturday-1280", undefined, true)
       } finally {
         await session.context.close()
       }
@@ -8322,6 +8373,9 @@ try {
           assert.equal(marks[0].icon, `${label}: Invalid color`)
           assert.equal(marks[0].inView, true)
           await markHoverKeepsLook(page)
+          await setTheme(page, true)
+          await markHoverKeepsLook(page)
+          await setTheme(page, false)
           await markShots(s, page, "74-colour", 1, (d.colourLooks = {}))
         }
 
@@ -8379,6 +8433,287 @@ try {
           assert.equal(d.afterRows.length, 6, "Info is back to its six rows")
           assert.equal(result.errors.length, errors, "no page error")
         }
+      } finally {
+        await context.close()
+      }
+    },
+  )
+  await scenario(
+    "74b route notices on every routes.txt column: Info shows the field at fault, with the feed's value when the route lacks it",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const { routesFeedZip } = await import("./helpers/routes-feed.mjs")
+      const zip = join(outDir, "routes.zip")
+      await writeFile(zip, await routesFeedZip())
+      // routes.txt of the feed, by csvRowNumber - 2.
+      const routeAt = [
+        "R_DUP",
+        "R_DUP",
+        "R_FK",
+        "R_WS",
+        "R_TYPE",
+        "R_URL",
+        "R_COLOR",
+        "R_SORT",
+        "R_CONT",
+      ]
+      const openRoute = async (page, code, routeId) => {
+        await validationPage(page, `?code=${code}`)
+        await noticeTable(page, code).waitFor({ timeout: 60_000 })
+        const link = noticeTable(page, code)
+          .getByRole("link", { name: `Open route ${routeId}`, exact: true })
+          .first()
+        await link.waitFor({ timeout: 60_000 })
+        await link.click()
+        await page.waitForFunction(() => location.pathname !== "/validation", undefined, {
+          timeout: 30_000,
+        })
+        await landed(page, new RegExp(`Route ID:? ?${routeId}\\b`))
+        await page.locator("tr[data-field]:visible").first().waitFor()
+      }
+      // The marked rows on screen: column -> its text, whether its value is the feed's, its note.
+      const markedRows = (page) =>
+        page.locator("tr[data-notice-highlight]").evaluateAll((trs) =>
+          Object.fromEntries(
+            trs.map((tr) => [
+              tr.getAttribute("data-field"),
+              {
+                text: tr.innerText.replace(/\s+/g, " ").trim(),
+                source: tr.getAttribute("data-value-source") ?? "route",
+                feedNote: tr.querySelector("[data-feed-note]")?.innerText ?? null,
+                value: tr.cells[tr.cells.length - 1].innerText.trim(),
+              },
+            ]),
+          ),
+        )
+      const { page, context } = await openApp()
+      try {
+        await upload(page, zip)
+        await waitForApp(page)
+        const stored = (await storedNotices(page)).filter((n) => n.filename === "routes.txt")
+        d.stored = stored.map(
+          (n) => `${n.code} row ${n.row} ${n.fields.fieldName}=${n.fields.fieldValue}`,
+        )
+        // What this validation build reports on the feed's routes.txt (every row-level notice with a
+        // field and a value must land on a marked row with that value on screen).
+        const named = stored.filter((n) => n.fields.fieldName)
+        const columns = new Set(named.map((n) => n.fields.fieldName))
+        for (const column of [
+          "route_color",
+          "route_url",
+          "route_sort_order",
+          "route_type",
+          "continuous_pickup",
+          "continuous_drop_off",
+        ]) {
+          assert.ok(columns.has(column), `the validator reports a notice on routes.txt ${column}`)
+        }
+        d.rows = {}
+        for (const [code, routeId] of [
+          ...new Set(named.map((n) => `${n.code}|${routeAt[n.row - 2]}`)),
+        ].map((key) => key.split("|"))) {
+          await openRoute(page, code, routeId)
+          const mine = named.filter((n) => n.code === code && routeAt[n.row - 2] === routeId)
+          const rows = (d.rows[`${code} ${routeId}`] = await markedRows(page))
+          // Every named column is a marked row, and shows the notice's value.
+          for (const notice of mine) {
+            const column =
+              notice.fields.fieldName === "route_type" ? "route_type_name" : notice.fields.fieldName
+            const row = rows[column]
+            assert.ok(row, `${code} on ${routeId}: ${column} is marked (${Object.keys(rows)})`)
+            if (notice.fields.fieldName === "route_type") {
+              assert.match(
+                row.text,
+                new RegExp(`routes\\.txt route_type: ${notice.fields.fieldValue}`),
+              )
+            } else {
+              assert.ok(
+                row.value.includes(String(notice.fields.fieldValue)),
+                `${code} on ${routeId}: ${column} shows ${notice.fields.fieldValue}, shows "${row.value}"`,
+              )
+            }
+          }
+          assert.deepEqual(
+            Object.keys(rows).sort(),
+            mine
+              .map((n) =>
+                n.fields.fieldName === "route_type" ? "route_type_name" : n.fields.fieldName,
+              )
+              .sort(),
+            `${code} on ${routeId}: the marked rows`,
+          )
+          const marks = await marksOnScreen(page)
+          assert.equal(marks.length, mine.length)
+          for (const mark of marks) assert.equal(mark.code, code)
+        }
+        // The case the Info table cannot read from the database: continuous_pickup 7 on R_CONT.
+        await openRoute(page, "unexpected_enum_value", "R_CONT")
+        const cont = (d.cont = await markedRows(page))
+        assert.equal(cont.continuous_pickup.value, "7")
+        assert.equal(
+          cont.continuous_pickup.source,
+          "feed",
+          "a column no query reads: the feed's value",
+        )
+        assert.match(cont.continuous_pickup.feedNote, /Value from the feed file \(routes\.txt\)/)
+        assert.equal(cont.continuous_drop_off.value, "8")
+        assert.match(cont.continuous_pickup.text, /^Continuous Pickup .*Unexpected enum value.*7$/)
+        await markShots(s, page, "74b-continuous", 2, (d.contLooks = {}))
+        // Info with no link: back to its six rows.
+        await nav(page, "/routes/info?selectedRouteId=R_CONT")
+        await landed(page, /Route ID:? ?R_CONT\b/)
+        await noMarks(page, "no notice linked")
+        assert.equal(await page.locator("tr[data-field]").count(), 6)
+      } finally {
+        await context.close()
+      }
+
+      // ---- the fixture of the sweep: stoptimes-continuous+, route R4 has continuous_pickup=7 -------
+      const fixture = env.GTFS_CONTINUOUS_ZIP
+      if (!fixture) {
+        s.entry.notes = "stoptimes-continuous+ part skipped: GTFS_CONTINUOUS_ZIP is not set"
+        return
+      }
+      const session = await openApp()
+      try {
+        const { page } = session
+        await upload(page, fixture)
+        await waitForApp(page)
+        const notice = (await storedNotices(page)).find(
+          (n) => n.code === "unexpected_enum_value" && n.fields.fieldName === "continuous_pickup",
+        )
+        assert.ok(notice, "the validator reports continuous_pickup on routes.txt")
+        assert.equal(String(notice.fields.fieldValue), "7")
+        await validationPage(page, "?code=unexpected_enum_value")
+        const link = noticeTable(page, "unexpected_enum_value")
+          .getByRole("link", { name: "Open route R4", exact: true })
+          .first()
+        await link.waitFor({ timeout: 60_000 })
+        await link.click()
+        await landed(page, /Route ID:? ?R4\b/)
+        await page.locator("tr[data-field]:visible").first().waitFor()
+        const rows = (d.r4 = await markedRows(page))
+        assert.deepEqual(Object.keys(rows), ["continuous_pickup"])
+        assert.equal(rows.continuous_pickup.value, "7")
+        assert.equal(rows.continuous_pickup.source, "feed")
+        assert.match(rows.continuous_pickup.feedNote, /Value from the feed file/)
+        const marks = await marksOnScreen(page)
+        assert.deepEqual(
+          marks.map((mark) => [mark.code, mark.field, mark.inView]),
+          [["unexpected_enum_value", "continuous_pickup", true]],
+        )
+        await s.shot(page, "74b-r4-1280", undefined, true)
+      } finally {
+        await session.context.close()
+      }
+    },
+  )
+  await scenario(
+    "74c a service no trip uses: /routes/service?selectedServiceId=<id> with no route shows the service's panel (title, calendar strip with its marks, status open on the notice, the note)",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const { unusedServiceZip } = await import("./helpers/calendar-feed.mjs")
+      const zip = join(outDir, "unused-service.zip")
+      await writeFile(zip, await unusedServiceZip())
+      const { page, context } = await openApp()
+      try {
+        await upload(page, zip)
+        await waitForApp(page)
+        const stored = await storedNotices(page)
+        for (const [code, id] of [
+          ["expired_calendar", "SV_UNUSED"],
+          ["big_gap_in_service", "SV_UNUSED_GAP"],
+        ]) {
+          assert.ok(
+            stored.some((n) => n.code === code && n.fields.serviceId === id),
+            `the validator reports ${code} for ${id}`,
+          )
+        }
+        const open = async (id, code, subject = `service%3A${id}`) => {
+          await nav(
+            page,
+            `/routes/service?selectedServiceId=${id}&noticeCode=${code}&noticeSubject=${subject}`,
+          )
+          await page.waitForTimeout(500)
+          assert.equal(new URL(page.url()).pathname, "/routes/service", "no redirect away")
+        }
+        const panel = async () => {
+          await page.locator("[data-service-panel]:visible").waitFor({ timeout: 60_000 })
+          await page.locator("[data-service-calendar]:visible").waitFor({ timeout: 60_000 })
+          return page.locator("[data-service-panel]:visible").evaluate((el) => ({
+            title: el.querySelector("h2")?.innerText.trim() ?? null,
+            note: el.querySelector("[data-service-note]")?.innerText.trim() ?? null,
+            id: el.getAttribute("data-service-panel"),
+          }))
+        }
+
+        // ---- expired_calendar: the end date marked, the status open on the notice ----------------
+        {
+          const code = "expired_calendar"
+          await open("SV_UNUSED", code)
+          d.expired = await panel()
+          assert.equal(d.expired.title, "Service SV_UNUSED")
+          assert.equal(d.expired.id, "SV_UNUSED")
+          assert.equal(d.expired.note, "No trip uses this service")
+          const strip = (d.expiredStrip = await readStrip(page))
+          assert.match(strip.start, /^Start 1 Jan 2026$/)
+          assert.match(strip.end, /^Ended 30 Jun 2026$/)
+          const marks = await marksOnScreen(page)
+          assert.deepEqual(
+            marks.map((mark) => [mark.code, mark.field, mark.icon]),
+            [[code, "end_date", "Warning: Expired calendar"]],
+          )
+          assert.ok(marks[0].inView)
+          d.status = await statusListing(page, code, "service:SV_UNUSED")
+          assert.equal(d.status.expanded, "true", "open on arrival")
+          assert.equal(d.status.focus, code)
+          assert.equal(d.status.items[0], `service:SV_UNUSED ${code}`)
+          await markShots(s, page, "74c-expired", 1, (d.expiredLooks = {}))
+        }
+
+        // ---- big_gap_in_service: the gap and the removed dates inside it, listed ---------------
+        {
+          const code = "big_gap_in_service"
+          await open("SV_UNUSED_GAP", code)
+          d.gap = await panel()
+          assert.equal(d.gap.title, "Service SV_UNUSED_GAP")
+          const strip = (d.gapStrip = await readStrip(page))
+          assert.deepEqual(strip.toggle, { text: "Hide dates", expanded: "true" })
+          const marks = await marksOnScreen(page)
+          assert.equal(marks.filter((mark) => mark.field === "gap").length, 1)
+          assert.equal(marks.filter((mark) => mark.field === "exception_date").length, 15)
+          assert.equal(marks.length, 16)
+          d.gapStatus = await statusListing(page, code, "service:SV_UNUSED_GAP")
+          assert.equal(d.gapStatus.expanded, "true")
+          await s.shot(page, "74c-gap-1280", undefined, true)
+          await page.setViewportSize({ width: 390, height: 844 })
+          await page.waitForTimeout(400)
+          const narrow = await readStrip(page)
+          assert.ok(narrow.overflow[0] <= narrow.overflow[1], "no sideways scroll at 390")
+          await s.shot(page, "74c-gap-390", undefined, true)
+          await page.setViewportSize({ width: 1280, height: 900 })
+        }
+
+        // ---- a foreign code, another subject, an unknown service: nothing marked ----------------
+        {
+          await open("SV_UNUSED", "route_color_contrast")
+          d.foreign = await panel()
+          await noMarks(page, "a foreign noticeCode")
+          await open("SV_UNUSED", "expired_calendar", "service%3ASV_UNUSED_GAP")
+          await panel()
+          await noMarks(page, "a notice about another service")
+          await open("SV_NOPE", "expired_calendar")
+          await page.getByText("Service SV_NOPE is not in this feed").waitFor({ timeout: 60_000 })
+          assert.equal(await page.locator("[data-service-calendar]:visible").count(), 0)
+          await nav(page, "/routes/service?selectedServiceId=SV_UNUSED")
+          d.plain = await panel()
+          await noMarks(page, "no notice linked")
+        }
+
+        // ---- a service a trip uses, opened under its route: the route's page as before -----------
+        await nav(page, "/routes/service?selectedRouteId=R1&selectedServiceId=SV_OLD")
+        await landed(page, /SERVICE SV_OLD/)
+        assert.equal(await page.locator("[data-service-panel]").count(), 0)
       } finally {
         await context.close()
       }

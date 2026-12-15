@@ -6,6 +6,7 @@ import { useRef, useState, type ReactNode } from "react"
 import { cn } from "@/lib/utils"
 import {
   calendarMarks,
+  datesInGaps,
   type CalendarField,
   type CalendarMarks,
 } from "@/lib/gtfs-validation/fieldMarks"
@@ -101,10 +102,12 @@ const ExceptionDates = ({
   label,
   dates,
   marks,
+  markedDates,
 }: {
   label: string
   dates: string[]
   marks: CalendarMarks | null
+  markedDates: readonly string[]
 }) =>
   dates.length === 0 ? null : (
     <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-1">
@@ -116,7 +119,7 @@ const ExceptionDates = ({
           key={`${date}-${index}`}
           name="exception_date"
           marks={marks}
-          marked={marks?.dates.has(date) ?? false}
+          marked={markedDates.includes(date)}
           className="[&:not(:last-child)]:after:content-[',']"
         >
           <span data-exception-date={date}>
@@ -135,7 +138,9 @@ export default function ServiceCalendarStrip({ service }: { service: Record<stri
   const ref = useRef<HTMLElement>(null)
 
   const inLists = (date: string) => calendar.added.includes(date) || calendar.removed.includes(date)
-  const markedDates = marks ? [...marks.dates].filter(inLists) : []
+  // The dates a notice names, and for a gap the removed dates inside it (what makes the gap).
+  const gapDates = marks ? datesInGaps(marks.gaps, calendar.removed) : []
+  const markedDates = marks ? [...new Set([...marks.dates, ...gapDates])].filter(inLists) : []
   // A notice about a date of calendar_dates.txt marks that date in the lists; the row when the
   // date is not listed (or the notice names the column only).
   const rowMarked =
@@ -155,7 +160,7 @@ export default function ServiceCalendarStrip({ service }: { service: Record<stri
     ((field === "start_date" || field === "end_date") && (marks?.fields.has("dates") ?? false))
   const expired = marks?.code === "expired_calendar"
   const markKey = marks
-    ? `${marks.code}|${serviceId}|${[...marks.fields].join()}|${[...marks.dates].join()}|${showDates}`
+    ? `${marks.code}|${serviceId}|${[...marks.fields].join()}|${[...marks.dates].join()}|${markedDates.join()}|${showDates}`
     : ""
   useScrollToMark(ref, markKey)
 
@@ -235,8 +240,18 @@ export default function ServiceCalendarStrip({ service }: { service: Record<stri
           {folded ? <span>{exceptionCountText(calendar)}</span> : null}
           {showDates ? (
             <>
-              <ExceptionDates label="Added" dates={calendar.added} marks={marks} />
-              <ExceptionDates label="Removed" dates={calendar.removed} marks={marks} />
+              <ExceptionDates
+                label="Added"
+                dates={calendar.added}
+                marks={marks}
+                markedDates={markedDates}
+              />
+              <ExceptionDates
+                label="Removed"
+                dates={calendar.removed}
+                marks={marks}
+                markedDates={markedDates}
+              />
             </>
           ) : null}
         </Field>

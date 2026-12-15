@@ -122,3 +122,29 @@ export const calendarFeedZip = async () => {
   for (const [name, text] of Object.entries(calendarFeedFiles())) zip.file(name, text)
   return zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" })
 }
+
+// The calendar feed plus two services no trip uses (scenario 74c):
+//   SV_UNUSED  Mon-Sun 2026-01-01..2026-06-30                          expired_calendar
+//   SV_UNUSED_GAP  Mon-Fri 2026-01-01..2027-12-31, every weekday of 2026-03-02..2026-03-20 removed,
+//                  2026-06-06 added                                   big_gap_in_service
+export const unusedServiceFiles = () => {
+  const files = calendarFeedFiles()
+  files["calendar.txt"] += csv(
+    [],
+    [
+      ["SV_UNUSED", 1, 1, 1, 1, 1, 1, 1, "20260101", "20260630"],
+      ["SV_UNUSED_GAP", 1, 1, 1, 1, 1, 0, 0, "20260101", "20271231"],
+    ],
+  ).replace(/^\r\n/, "")
+  files["calendar_dates.txt"] += csv(
+    [],
+    [...gapDates().map((date) => ["SV_UNUSED_GAP", date, 2]), ["SV_UNUSED_GAP", "20260606", 1]],
+  ).replace(/^\r\n/, "")
+  return files
+}
+
+export const unusedServiceZip = async () => {
+  const zip = new JSZip()
+  for (const [name, text] of Object.entries(unusedServiceFiles())) zip.file(name, text)
+  return zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" })
+}

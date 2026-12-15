@@ -274,6 +274,62 @@ export const fetchServiceRouteServicesData = async (conn: any, routeId: string) 
   )
 }
 
+// One service by id, whether or not a trip (or a route) uses it: the columns of the services table
+// (fetchServiceRouteServicesData) without a route, and the number of trips and of routes that use it.
+// null when the feed has no such service in calendar.txt or calendar_dates.txt.
+export const fetchServiceByIdData = async (conn: any, serviceId: string) => {
+  try {
+    await ensureServiceTables(conn)
+  } catch {
+    /* tables may already exist */
+  }
+  const rows = await executeQuery(
+    conn,
+    `
+      WITH date_summary AS (
+        SELECT service_id,
+               SUM(CASE WHEN exception_type = 1 THEN 1 ELSE 0 END) AS added_dates,
+               SUM(CASE WHEN exception_type = 2 THEN 1 ELSE 0 END) AS removed_dates,
+               MIN(date) AS first_exception_date,
+               MAX(date) AS last_exception_date,
+               STRING_AGG(date, ',') FILTER (WHERE exception_type = 1) AS added_exception_dates,
+               STRING_AGG(date, ',') FILTER (WHERE exception_type = 2) AS removed_exception_dates
+        FROM calendar_dates
+        WHERE service_id = '${escapeSql(serviceId)}'
+        GROUP BY service_id
+      ),
+      usage AS (
+        SELECT COUNT(DISTINCT trip_id) AS trip_count, COUNT(DISTINCT route_id) AS route_count
+        FROM TripsView
+        WHERE service_id = '${escapeSql(serviceId)}'
+      )
+      SELECT '${escapeSql(serviceId)}' AS service_id,
+             usage.trip_count, usage.route_count,
+             COALESCE(c.monday, 0) AS monday,
+             COALESCE(c.tuesday, 0) AS tuesday,
+             COALESCE(c.wednesday, 0) AS wednesday,
+             COALESCE(c.thursday, 0) AS thursday,
+             COALESCE(c.friday, 0) AS friday,
+             COALESCE(c.saturday, 0) AS saturday,
+             COALESCE(c.sunday, 0) AS sunday,
+             c.start_date, c.end_date,
+             COALESCE(ds.added_dates, 0) AS added_dates,
+             COALESCE(ds.removed_dates, 0) AS removed_dates,
+             ds.first_exception_date,
+             ds.last_exception_date,
+             ds.added_exception_dates,
+             ds.removed_exception_dates,
+             (c.service_id IS NOT NULL OR ds.service_id IS NOT NULL) AS found
+      FROM usage
+      LEFT JOIN CalendarView c ON c.service_id = '${escapeSql(serviceId)}'
+      LEFT JOIN date_summary ds ON ds.service_id = '${escapeSql(serviceId)}'
+      LIMIT 1
+    `,
+  )
+  const row = rows[0]
+  return row && row.found ? row : null
+}
+
 export const fetchServiceRouteTripsForServiceData = async (
   conn: any,
   routeId: string,
