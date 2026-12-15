@@ -28,13 +28,15 @@
 // Routing (val-ux2 routing/SHARED.md): a row whose code is in groups A-E is also WRONG unless its
 // landing shows the group's view (B, D: the trip's Timetable; C: the trip's Map; A: the route's
 // service view; E: the route's Info) and at least one visible [data-notice-highlight="<code>"] in the
-// viewport. GTFS_SWEEP_GROUPS (default ABCDE) limits the groups checked: groups A and E need the
+// viewport (group A: inside the visible calendar strip, [data-service-calendar]; group C: and the
+// marked card's map has drawn the notice). GTFS_SWEEP_GROUPS (default ABCDE) limits the groups checked: groups A and E need the
 // route views' marks (worker C's branch).
 import assert from "node:assert/strict"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { createServer as httpServer } from "node:http"
 import { join, resolve } from "node:path"
-import { fileURLToPath } from "node:url"
+import { createRequire } from "node:module"
+import { fileURLToPath, pathToFileURL } from "node:url"
 
 const env = process.env
 const staged = env.GTFS_VALIDATION_REPOSITORY
@@ -47,12 +49,23 @@ assert.ok(
 await mkdir(outDir, { recursive: false })
 await mkdir(tablesDir, { recursive: false })
 
-const webRoot = fileURLToPath(new URL("..", import.meta.url))
-const { chromium } = await import("@playwright/test")
-const { createServer } = await import("vite")
-const { tripPairsFeedZip } = await import("./helpers/trip-pairs-feed.mjs")
-const { build: esbuild } = await import("esbuild")
-const srcRoot = fileURLToPath(new URL("../src", import.meta.url))
+// The app under test: this file's packages/web, or GTFS_SWEEP_WEB_ROOT (another checkout's
+// packages/web, read-only) to run this sweep against another build. Packages, helpers and sources
+// all come from that root.
+const webRoot = resolve(env.GTFS_SWEEP_WEB_ROOT || fileURLToPath(new URL("..", import.meta.url)))
+const fromWeb = async (spec) => {
+  const mod = await import(
+    pathToFileURL(createRequire(join(webRoot, "package.json")).resolve(spec)).href
+  )
+  return mod.default && typeof mod.default === "object" ? { ...mod.default, ...mod } : mod
+}
+const { chromium } = await fromWeb("@playwright/test")
+const { createServer } = await fromWeb("vite")
+const { tripPairsFeedZip } = await import(
+  pathToFileURL(join(webRoot, "tests/helpers/trip-pairs-feed.mjs")).href
+)
+const { build: esbuild } = await fromWeb("esbuild")
+const srcRoot = join(webRoot, "src")
 const bundled = await esbuild({
   entryPoints: [`${srcRoot}/lib/gtfs-validation/tripNoticeMarks.ts`],
   bundle: true,
@@ -88,30 +101,49 @@ const routingGroup = (code, file, subjectKey, landed) => {
 const GROUP_VIEWS = { A: "Calendar", B: "Timetable", C: "Map", D: "Timetable", E: "Info" }
 
 // What a landing shows for the routing check: the active trip tab and the visible marks of `code`
-// in the viewport (waiting up to 15 s for them to be drawn and scrolled to).
+// in the viewport (waiting up to 15 s for them to be drawn and scrolled to). For group A the view is
+// the service's calendar strip (<section data-service-calendar>, ServiceCalendarStrip.tsx), and only
+// marks inside the strip count; the strip must be visible in the viewport.
 const routingProbe = async (page, code, group) => {
   let found = { tab: null, marks: 0, inViewport: 0 }
   for (let waited = 0; waited <= 15_000; waited += 500) {
-    found = await page.evaluate((code) => {
-      const tab = document.querySelector('[role="tab"][data-state="active"]')
-      const marks = [
-        ...document.querySelectorAll(`[data-notice-highlight="${CSS.escape(code)}"]`),
-      ].filter((el) => el.getClientRects().length > 0)
-      const inViewport = marks.filter((el) => {
-        const r = el.getBoundingClientRect()
-        return (
-          r.height > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth
-        )
-      })
-      return {
-        tab: tab ? tab.textContent.trim() : null,
-        marks: marks.length,
-        inViewport: inViewport.length,
-        calendar: !!document.querySelector("[data-calendar-strip], [data-testid=calendar-strip]"),
-        // A trip without tabs (no stop times, or stop_times.txt not imported) shows its summary only.
-        summary: !!document.querySelector("[data-trip-summary]"),
-      }
-    }, code)
+    found = await page.evaluate(
+      ({ code, group }) => {
+        const tab = document.querySelector('[role="tab"][data-state="active"]')
+        const inView = (el) => {
+          if (el.getClientRects().length === 0) return false
+          const r = el.getBoundingClientRect()
+          return (
+            r.height > 0 &&
+            r.width > 0 &&
+            r.bottom > 0 &&
+            r.top < innerHeight &&
+            r.right > 0 &&
+            r.left < innerWidth
+          )
+        }
+        const strip = [
+          ...document.querySelectorAll(
+            "[data-service-calendar], [data-calendar-strip], [data-testid=calendar-strip]",
+          ),
+        ].find(inView)
+        const all = [
+          ...document.querySelectorAll(`[data-notice-highlight="${CSS.escape(code)}"]`),
+        ].filter((el) => el.getClientRects().length > 0)
+        // Group A: only the marks inside the visible calendar strip.
+        const marks = group === "A" ? all.filter((el) => strip?.contains(el)) : all
+        return {
+          tab: tab ? tab.textContent.trim() : null,
+          marks: marks.length,
+          marksOutsideStrip: all.length - marks.length,
+          inViewport: marks.filter(inView).length,
+          calendar: !!strip,
+          // A trip without tabs (no stop times, or stop_times.txt not imported) shows its summary only.
+          summary: !!document.querySelector("[data-trip-summary]"),
+        }
+      },
+      { code, group },
+    )
     if (found.inViewport > 0) break
     await page.waitForTimeout(500)
   }
@@ -124,6 +156,72 @@ const routingProbe = async (page, code, group) => {
         ? "Info"
         : (found.tab ?? (found.summary ? "Trip summary" : null))
   return { ...found, view }
+}
+
+// Group C: the marked card's map must have drawn the notice before the screenshot. The card's
+// preview must reach data-preview-state="ready" and its map canvas must show the notice's colours
+// (the place in orange, the matched point in violet, trip stops in blue: PreviewPointsMap.tsx), read
+// from a screenshot of the canvas (deck.gl's WebGL buffer is not readable after a frame). Waits up
+// to 20 s; returns { drawn, state, pixels }.
+const NOTICE_COLOURS = [
+  [249, 115, 22],
+  [139, 92, 246],
+  [59, 130, 246],
+]
+const mapDrawn = async (page, code) => {
+  const card = page.locator(`[data-notice-highlight="${code}"][data-notice-mark="map"]`).first()
+  const preview = card.locator('[data-testid="notice-map-preview"]').first()
+  let last = { drawn: false, state: "no map card", pixels: 0 }
+  for (let waited = 0; waited <= 20_000; waited += 1_000) {
+    if ((await card.count()) === 0) {
+      last = { drawn: false, state: "no map card", pixels: 0 }
+    } else {
+      const state = (await preview.getAttribute("data-preview-state").catch(() => null)) ?? "none"
+      const canvas = preview.locator("canvas").first()
+      if (state === "ready" && (await canvas.count()) > 0) {
+        const png = await canvas.screenshot({ timeout: 5_000 }).catch(() => null)
+        const pixels = png
+          ? await page.evaluate(
+              async ({ data, colours }) => {
+                const img = new Image()
+                img.src = `data:image/png;base64,${data}`
+                await img.decode()
+                const c = document.createElement("canvas")
+                c.width = img.width
+                c.height = img.height
+                const ctx = c.getContext("2d")
+                ctx.drawImage(img, 0, 0)
+                const px = ctx.getImageData(0, 0, c.width, c.height).data
+                let n = 0
+                for (let i = 0; i < px.length; i += 4) {
+                  for (const [r, g, b] of colours) {
+                    if (
+                      Math.abs(px[i] - r) < 40 &&
+                      Math.abs(px[i + 1] - g) < 40 &&
+                      Math.abs(px[i + 2] - b) < 40
+                    ) {
+                      n++
+                      break
+                    }
+                  }
+                }
+                return n
+              },
+              { data: png.toString("base64"), colours: NOTICE_COLOURS },
+            )
+          : 0
+        last = { drawn: pixels >= 20, state, pixels }
+        if (last.drawn) break
+      } else {
+        last = { drawn: false, state: state === "ready" ? "ready, no canvas" : state, pixels: 0 }
+      }
+    }
+    await page.waitForTimeout(1_000)
+  }
+  // The card back in view for the row's screenshot.
+  if ((await card.count()) > 0)
+    await card.evaluate((el) => el.scrollIntoView({ block: "start" })).catch(() => {})
+  return last
 }
 
 const requests = []
@@ -615,9 +713,14 @@ const sweepFeed = async (entry, feedOut) => {
                 row.reason =
                   routing.marks > 0
                     ? `group ${row.group}: marked, but not scrolled into view`
-                    : `group ${row.group}: nothing marked`
+                    : row.group === "A" && routing.marksOutsideStrip > 0
+                      ? `group A: marked outside the calendar strip only`
+                      : `group ${row.group}: nothing marked`
+              } else if (row.group === "C" && !(row.map = await mapDrawn(page, code)).drawn) {
+                row.verdict = "WRONG"
+                row.reason = `group C: the map never drew the notice (${row.map.state}, ${row.map.pixels} notice pixels)`
               } else {
-                row.reason = `${row.reason}; group ${row.group}: ${expectedView}, ${routing.inViewport} marked`
+                row.reason = `${row.reason}; group ${row.group}: ${expectedView}, ${routing.inViewport} marked${row.map ? `, map drawn (${row.map.pixels} notice pixels)` : ""}`
               }
             }
           }
