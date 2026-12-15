@@ -7,7 +7,7 @@
 // lib/duckdb/DataFetching/fetchValidationLinks.ts reads from the app's current data, edits included.
 import { entityKey, parseEntityKey, subjectLabel, type EntityRef } from "./entities"
 import { noticeFocusSearch } from "./noticeFocus"
-import { MAP_VIEW_CODES } from "./tripNoticeMarks"
+import { MAP_VIEW_CODES, STOP_ROW_CODES } from "./tripNoticeMarks"
 
 // A TanStack Router target: `to` is the route's path pattern (with `$param`s in `params`).
 export type LinkTarget = {
@@ -42,6 +42,8 @@ export type LinkLookup = {
   serviceRoutes: ReadonlyMap<string, string>
   // A trip that uses the shape; absent when no trip uses it.
   shapeTrips: ReadonlyMap<string, string>
+  // The trip of a stop_times.txt row (the file's row number, header = 1) a notice names.
+  stopTimeRowTrips: ReadonlyMap<number, string>
 }
 
 export const emptyLinkLookup = (): LinkLookup => ({
@@ -53,6 +55,7 @@ export const emptyLinkLookup = (): LinkLookup => ({
   trips: new Set(),
   serviceRoutes: new Map(),
   shapeTrips: new Map(),
+  stopTimeRowTrips: new Map(),
 })
 
 const STATION = 1
@@ -65,9 +68,14 @@ export type LinkIds = {
   trips: string[]
   services: string[]
   shapes: string[]
+  // stop_times.txt rows whose trip a link opens (linkStopTimeRow).
+  stopTimeRows: number[]
 }
 
-export const linkIds = (refs: readonly EntityRef[]): LinkIds => {
+export const linkIds = (
+  refs: readonly EntityRef[],
+  stopTimeRows: readonly number[] = [],
+): LinkIds => {
   const sets = {
     stop: new Set<string>(),
     pathway: new Set<string>(),
@@ -85,7 +93,24 @@ export const linkIds = (refs: readonly EntityRef[]): LinkIds => {
     trips: sorted(sets.trip),
     services: sorted(sets.service),
     shapes: sorted(sets.shape),
+    stopTimeRows: [...new Set(stopTimeRows)].sort((a, b) => a - b),
   }
+}
+
+// What a notice's link knows about the notice beyond its fields: a notice found by rechecking edits
+// names rows of the rechecked files, not of the import.
+export type LinkOptions = { edited?: boolean }
+
+// The stop_times.txt row whose trip a notice's link opens (STOP_ROW_CODES: a stop time at a station
+// or entrance), or null.
+export const linkStopTimeRow = (
+  code: string,
+  fields?: Readonly<Record<string, unknown>>,
+  options?: LinkOptions,
+): number | null => {
+  if (!STOP_ROW_CODES.has(code) || options?.edited) return null
+  const row = fields?.stopTimeCsvRowNumber
+  return typeof row === "number" && Number.isInteger(row) && row > 1 ? row : null
 }
 
 // The station a stop belongs to: itself when it is one, else its parent, else its grandparent
@@ -314,9 +339,18 @@ export const noticeLink = (
   subjects: readonly EntityRef[],
   lookup: LinkLookup,
   fields?: Readonly<Record<string, unknown>>,
+  options?: LinkOptions,
 ): NoticeLink | null => {
   const [first, second] = subjects
   if (!first) return null
+  // A stop time at a station or entrance: the trip of its row, on the Timetable with the row marked
+  // (the subject stays the stop); the stop's view when the row's trip is not known.
+  const row = first.kind === "stop" ? linkStopTimeRow(code, fields, options) : null
+  if (row !== null) {
+    const tripId = lookup.stopTimeRowTrips?.get(row)
+    const target = tripId === undefined ? null : tripTarget(tripId, lookup, code)
+    if (target) return { target, label: `Open trip ${tripId}` }
+  }
   if (TWO_TRIP_CODES.has(code) && first.kind === "trip") {
     const names = TWO_TRIP_FIELDS[code]
     const a = fields && names ? fields[names[0]] : undefined
@@ -347,8 +381,9 @@ export const focusedNoticeLink = (
   subjects: readonly EntityRef[],
   lookup: LinkLookup,
   fields?: Readonly<Record<string, unknown>>,
+  options?: LinkOptions,
 ): NoticeLink | null => {
-  const link = noticeLink(code, subjects, lookup, fields)
+  const link = noticeLink(code, subjects, lookup, fields, options)
   if (!link) return null
   const focus = noticeFocusSearch(code, focusSubject(link, subjects[0]))
   return { ...link, target: { ...link.target, search: { ...link.target.search, ...focus } } }

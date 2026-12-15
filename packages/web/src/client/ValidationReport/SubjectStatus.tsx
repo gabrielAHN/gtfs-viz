@@ -19,6 +19,7 @@ import {
   type Severity,
 } from "@/lib/gtfs-validation"
 import { useRecheckState } from "@/lib/gtfs-validation/recheckState"
+import { focusedStopTimeRows } from "@/lib/gtfs-validation/tripNoticeMarks"
 import { useValidationStatus } from "@/lib/gtfs-validation/status"
 import {
   MAX_LISTED_NOTICES,
@@ -359,10 +360,44 @@ export function TripStatus({ tripId, className }: { tripId: string; className?: 
   })
   const [trip, ...shape] = useMemo(() => tripStatusSubjects(tripId, shapeId), [tripId, shapeId])
   const shown = useWithNotices(shape)
-  // Without shape notices, the trip's notices are listed without a name, as before.
-  const subjects = useMemo<StatusSubject[]>(
-    () => (shown.length === 0 ? [{ kind: "trip", id: tripId }] : [trip, ...shown]),
-    [trip, shown, tripId],
+  // Arriving from a notice about a stop time at a station (location_with_unexpected_stop_time, whose
+  // subject is the stop), the stop's notices are listed too when the notice's row is this trip's.
+  const focus = useNoticeFocus()
+  const stored = useValidationStatus()
+  const cli = isCliSession()
+  const stopRows = useMemo(
+    () =>
+      focus?.subject.kind === "stop"
+        ? focusedStopTimeRows(focus, subjectNotices(stored, [focus.subject], cli).notices)
+        : [],
+    [focus, stored, cli],
   )
+  const { data: stopInTrip = false } = useQuery({
+    queryKey: ["validationTripStopRows", tripId, stopRows.join(",")],
+    queryFn: async () => {
+      try {
+        const rows = await queryRows(
+          conn,
+          `SELECT 1 AS found FROM stop_times WHERE trip_id = ${sqlText(tripId)}
+           AND row_id IN (${stopRows.map((row) => row - 1).join(", ")}) LIMIT 1`,
+        )
+        return rows.length > 0
+      } catch {
+        return false
+      }
+    },
+    enabled: Boolean(conn && initialized && tripId && validated && stopRows.length > 0),
+    retry: false,
+  })
+  const stopId = stopInTrip && focus ? focus.subject.id : null
+  // Without shape notices, the trip's notices are listed without a name, as before.
+  const subjects = useMemo<StatusSubject[]>(() => {
+    const stop: StatusSubject[] = stopId
+      ? [{ kind: "stop", id: stopId, label: `Stop ${stopId}` }]
+      : []
+    return shown.length === 0 && stop.length === 0
+      ? [{ kind: "trip", id: tripId }]
+      : [trip, ...shown, ...stop]
+  }, [trip, shown, tripId, stopId])
   return <SubjectStatus subjects={subjects} className={className} />
 }

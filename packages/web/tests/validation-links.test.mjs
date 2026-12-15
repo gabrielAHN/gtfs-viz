@@ -270,6 +270,8 @@ test("linkIds groups the ids to look up by kind, sorted and without repeats", ()
       trips: ["T1"],
       services: ["V"],
       shapes: ["S"],
+      // No stop_times rows to look up (review round 5, F4: notice-views.test.mjs).
+      stopTimeRows: [],
     },
   )
 })

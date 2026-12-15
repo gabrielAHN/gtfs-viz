@@ -118,7 +118,21 @@ export const fetchValidationLinks = async (conn: any, ids: LinkIds): Promise<Lin
 
   // A trip of a shape is itself a trip to look up.
   const shapeTrips = await firstBy(conn, "shape_id", "trip_id", ids.shapes)
-  const tripIds = new Set([...ids.trips, ...shapeTrips.values()])
+  // The trip of a stop_times.txt row a notice names: the import numbers the file's rows in row_id
+  // (file row N, the header row 1, is row_id N - 1), as the Validation page's map previews read them.
+  const stopTimeRowTrips = new Map<number, string>()
+  const rows = (ids.stopTimeRows ?? []).filter((row) => Number.isInteger(row) && row > 1)
+  if (rows.length > 0) {
+    for (const row of await optionalRows(
+      conn,
+      `SELECT row_id + 1 AS r, trip_id FROM stop_times
+       WHERE row_id IN (${rows.map((row) => row - 1).join(", ")})`,
+    )) {
+      if (row.trip_id !== null && row.trip_id !== undefined)
+        stopTimeRowTrips.set(Number(row.r), String(row.trip_id))
+    }
+  }
+  const tripIds = new Set([...ids.trips, ...shapeTrips.values(), ...stopTimeRowTrips.values()])
   const [stops, routes, trips, serviceRoutes] = await Promise.all([
     fetchStops(conn, [...stopIds]),
     ids.routes.length > 0
@@ -147,5 +161,6 @@ export const fetchValidationLinks = async (conn: any, ids: LinkIds): Promise<Lin
     trips,
     serviceRoutes,
     shapeTrips,
+    stopTimeRowTrips,
   }
 }

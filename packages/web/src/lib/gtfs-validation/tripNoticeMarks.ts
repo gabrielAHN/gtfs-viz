@@ -18,8 +18,6 @@ export type TripNoticeView = "timetable" | "map"
 export type TripNoticeGroup = "B" | "C" | "D"
 
 // Group B: the codes about stop times (their rows are marked in the Timetable).
-// location_with_unexpected_stop_time is not here: it names a stop and a stop_times.txt row, no trip,
-// so its subject is the stop and it lands on the stop's view.
 export const STOP_TIME_CODES: ReadonlySet<string> = new Set([
   "stop_time_with_arrival_before_previous_departure_time",
   "stop_time_with_only_arrival_or_departure_time",
@@ -60,6 +58,11 @@ export const TRIP_FIELD_CODES: ReadonlySet<string> = new Set([
   "unused_trip",
 ])
 
+// Group B codes whose subject is a stop: the fault is the stop_times.txt row the notice names
+// (stopTimeCsvRowNumber), a stop time at a station or entrance. The link opens that row's trip
+// (links.ts looks the row up) and the trips view marks the row; the subject stays the stop.
+export const STOP_ROW_CODES: ReadonlySet<string> = new Set(["location_with_unexpected_stop_time"])
+
 // The group of a notice, from its code and (for row-level notices) its file; null for the codes
 // whose landing these groups do not change (stops, stations, pathways, routes, services, two trips).
 export const tripNoticeGroup = (code: string, filename?: string | null): TripNoticeGroup | null => {
@@ -69,7 +72,7 @@ export const tripNoticeGroup = (code: string, filename?: string | null): TripNot
       return null
     return "C"
   }
-  if (STOP_TIME_CODES.has(code)) return "B"
+  if (STOP_TIME_CODES.has(code) || STOP_ROW_CODES.has(code)) return "B"
   if (TRIP_FIELD_CODES.has(code)) return "D"
   if (filename === "stop_times.txt") return "B"
   if (filename === "trips.txt") return "D"
@@ -237,6 +240,8 @@ const stopTimeMarks = (
     }
     case "forbidden_continuous_pickup_drop_off":
       return { stopTimes: byRow(fields.stopTimeCsvRowNumber, edited) }
+    case "location_with_unexpected_stop_time":
+      return { stopTimes: byRow(fields.stopTimeCsvRowNumber, edited, text(fields.stopId)) }
     default:
       // forbidden_arrival_or_departure_time, missing_pickup_or_drop_off_window and every row-level
       // notice on stop_times.txt: the notice's own row.
@@ -314,7 +319,8 @@ export const tripNoticeMarks = (row: NoticeRow): TripNoticeMarks | null => {
 }
 
 // Whether a focus (the notice an Open link came from) is about the selected trip: the trip itself,
-// or the shape it uses (a shape notice opens a trip that uses the shape).
+// the shape it uses (a shape notice opens a trip that uses the shape), or, for STOP_ROW_CODES, the
+// stop of one of its stop times (the trips view marks the row only when it is this trip's).
 export const focusNamesTrip = (
   focus: NoticeFocus | null,
   tripId: string | null | undefined,
@@ -323,7 +329,24 @@ export const focusNamesTrip = (
   !!focus &&
   !!tripId &&
   ((focus.subject.kind === "trip" && focus.subject.id === tripId) ||
-    (focus.subject.kind === "shape" && !!shapeId && focus.subject.id === shapeId))
+    (focus.subject.kind === "shape" && !!shapeId && focus.subject.id === shapeId) ||
+    (focus.subject.kind === "stop" && STOP_ROW_CODES.has(focus.code)))
+
+// The stop_times.txt rows a focus on a stop names (STOP_ROW_CODES), among the stop's notices: the
+// rows whose trip may be the selected one. None for a notice found by rechecking edits.
+export const focusedStopTimeRows = (
+  focus: NoticeFocus | null,
+  notices: readonly NoticeRow[],
+): number[] => {
+  if (!focus || focus.subject.kind !== "stop" || !STOP_ROW_CODES.has(focus.code)) return []
+  const rows = new Set<number>()
+  for (const notice of notices) {
+    if (notice.code !== focus.code) continue
+    for (const mark of tripNoticeMarks(notice)?.stopTimes ?? [])
+      if (mark.csvRow !== undefined) rows.add(mark.csvRow)
+  }
+  return [...rows].sort((a, b) => a - b)
+}
 
 // The marks of the focused notice's code among a subject's notices (all of its notices of that code:
 // the link names the code and the subject, and each of them is data at fault).
