@@ -15,6 +15,7 @@ import {
   fetchServiceRouteServicesData,
 } from "@/lib/duckdb/DataFetching/fetchRouteData"
 import { tablePaginationSearch } from "@/lib/tablePagination"
+import { serviceRouteRedirect } from "@/lib/serviceRouteAccess"
 
 type RouteServiceSearchParams = {
   selectedRouteId?: string
@@ -39,13 +40,9 @@ export const Route = createFileRoute("/_layout/routes/service")({
   },
   beforeLoad: ({ search }) => {
     if (isCliSession()) return
-    const hasTrips = sessionStorage.getItem("gtfs_has_trips") === "true"
-    if (!hasTrips) {
-      throw redirect({
-        to: "/routes/info",
-        search: { selectedRouteId: (search as any).selectedRouteId },
-      })
-    }
+    // No trips: Info, except a service on its own (a calendar notice about one of its services).
+    const to = serviceRouteRedirect(search, sessionStorage.getItem("gtfs_has_trips") === "true")
+    if (to) throw redirect(to)
   },
 })
 

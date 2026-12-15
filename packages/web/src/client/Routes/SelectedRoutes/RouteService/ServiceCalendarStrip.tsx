@@ -1,10 +1,13 @@
 // The selected service's calendar, under its banner: start and end date, the weekdays it runs and
 // its added and removed exception dates (more than six folded into a count behind "Show dates"). A
 // service made only of calendar_dates.txt shows its first and last date and says so. Arriving from
-// a calendar notice (expired_calendar, big_gap_in_service, ...), the field at fault is marked.
+// a calendar notice (expired_calendar, big_gap_in_service, ...), the field at fault is marked; a
+// value at fault the strip cannot show as a date (2026-12-31, 20240230) is shown as the feed has it,
+// and a calendar_dates.txt row the lists leave out (exception_type 3) is listed with its row.
 import { useRef, useState, type ReactNode } from "react"
 import { cn } from "@/lib/utils"
 import {
+  calendarAsWritten,
   calendarMarks,
   datesInGaps,
   type CalendarField,
@@ -27,8 +30,20 @@ import {
 } from "@/client/Routes/noticeMarks"
 
 // A date as "4 Jan 2026", its GTFS value in the title and its ISO date in <time datetime>; a value
-// that is no date as written.
-function DateText({ value }: { value: string | null }) {
+// that is no date as written. `written`: the value as the feed has it, shown as is (a marked value
+// that is no GTFS date even if it reads as one, as 2026-12-31).
+function DateText({ value, written }: { value: string | null; written?: string }) {
+  if (written !== undefined) {
+    return (
+      <span
+        className="whitespace-nowrap font-medium"
+        data-as-written
+        title={`As written in the feed, not a GTFS date (YYYYMMDD): ${written}`}
+      >
+        {written}
+      </span>
+    )
+  }
   if (value === null) return <span className="text-muted-foreground">none</span>
   const digits = gtfsDigits(value)
   const readable = formatGtfsDate(value)
@@ -135,6 +150,7 @@ export default function ServiceCalendarStrip({ service }: { service: Record<stri
   const calendar = serviceCalendar(service)
   const atFault = useNoticesAtFault({ kind: "service", id: serviceId })
   const marks = calendarMarks(atFault)
+  const asWritten = calendarAsWritten(calendar, marks)
   const ref = useRef<HTMLElement>(null)
 
   const inLists = (date: string) => calendar.added.includes(date) || calendar.removed.includes(date)
@@ -146,6 +162,7 @@ export default function ServiceCalendarStrip({ service }: { service: Record<stri
   const rowMarked =
     (marks?.fields.has("exceptions") ?? false) &&
     markedDates.length === 0 &&
+    asWritten.rows.length === 0 &&
     (calendar.added.length > 0 || calendar.removed.length > 0)
   // The "Show dates" choice is for one service: selecting another starts closed again.
   const [choice, setChoice] = useState<{ serviceId: string; open: boolean } | null>(null)
@@ -160,7 +177,7 @@ export default function ServiceCalendarStrip({ service }: { service: Record<stri
     ((field === "start_date" || field === "end_date") && (marks?.fields.has("dates") ?? false))
   const expired = marks?.code === "expired_calendar"
   const markKey = marks
-    ? `${marks.code}|${serviceId}|${[...marks.fields].join()}|${[...marks.dates].join()}|${markedDates.join()}|${showDates}`
+    ? `${marks.code}|${serviceId}|${[...marks.fields].join()}|${[...marks.dates].join()}|${markedDates.join()}|${showDates}|${asWritten.rows.length}`
     : ""
   useScrollToMark(ref, markKey)
 
@@ -184,13 +201,13 @@ export default function ServiceCalendarStrip({ service }: { service: Record<stri
           <span className="text-muted-foreground">
             {calendar.datesOnly ? "First date" : "Start"}
           </span>
-          <DateText value={calendar.start} />
+          <DateText value={calendar.start} written={asWritten.dates.start_date} />
         </Field>
         <Field name="end_date" marks={marks} marked={isMarked("end_date")}>
           <span className="text-muted-foreground">
             {expired && isMarked("end_date") ? "Ended" : calendar.datesOnly ? "Last date" : "End"}
           </span>
-          <DateText value={calendar.end} />
+          <DateText value={calendar.end} written={asWritten.dates.end_date} />
         </Field>
         {calendar.datesOnly ? (
           <span className="text-muted-foreground" data-calendar-field="dates-only">
@@ -266,6 +283,35 @@ export default function ServiceCalendarStrip({ service }: { service: Record<stri
           </button>
         ) : null}
       </div>
+
+      {marks && asWritten.rows.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5" data-calendar-rows>
+          {asWritten.rows.map((row) => (
+            <Field
+              key={`${row.row}|${row.column}|${row.value}`}
+              name="calendar_dates_row"
+              marks={marks}
+              marked
+              className="flex-wrap"
+            >
+              <span className="text-muted-foreground">
+                {row.row !== null ? `calendar_dates.txt row ${row.row}` : "calendar_dates.txt"}
+              </span>
+              {row.date !== null && row.column !== "date" ? (
+                <span>
+                  <span className="text-muted-foreground">date</span> <DateText value={row.date} />
+                </span>
+              ) : null}
+              <span>
+                <span className="text-muted-foreground">{row.column}</span>{" "}
+                <span className="font-medium" data-as-written>
+                  {row.value}
+                </span>
+              </span>
+            </Field>
+          ))}
+        </div>
+      ) : null}
 
       {marks?.gaps.map((gap) => (
         <div key={`${gap.start}-${gap.end}`}>

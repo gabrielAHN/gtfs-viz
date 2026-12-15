@@ -161,6 +161,28 @@ const emptyImportSelection = (): NormalizedGTFSImportSelection =>
 export const getGTFSImportDependents = (fileName: GTFSImportFileName): GTFSImportFileName[] =>
   USED_FILES.filter((name) => GTFS_IMPORT_DEPENDENCIES[name].includes(fileName))
 
+// A calendar file needs trips.txt (and so routes.txt) only when the feed has a trips.txt: a feed
+// without one imports its calendar on its own, so its services (and the notices about them) have a
+// service to open.
+const CALENDAR_FILES: ReadonlySet<GTFSImportFileName> = new Set([
+  "calendar.txt",
+  "calendar_dates.txt",
+])
+
+const importDependenciesOf = (
+  fileName: GTFSImportFileName,
+  available: ReadonlySet<GTFSImportFileName>,
+): GTFSImportFileName[] =>
+  CALENDAR_FILES.has(fileName) && !available.has("trips.txt")
+    ? []
+    : GTFS_IMPORT_DEPENDENCIES[fileName]
+
+const importDependentsOf = (
+  fileName: GTFSImportFileName,
+  available: ReadonlySet<GTFSImportFileName>,
+): GTFSImportFileName[] =>
+  USED_FILES.filter((name) => importDependenciesOf(name, available).includes(fileName))
+
 export const normalizeGTFSImportSelection = (
   selection?: GTFSImportSelection,
   availableFiles: string[] = [...USED_FILES],
@@ -179,7 +201,7 @@ export const normalizeGTFSImportSelection = (
       if (!normalized[fileName]) {
         continue
       }
-      const dependenciesMet = GTFS_IMPORT_DEPENDENCIES[fileName].every(
+      const dependenciesMet = importDependenciesOf(fileName, available).every(
         (dependency) => normalized[dependency],
       )
       if (!dependenciesMet) {
@@ -206,7 +228,7 @@ export const updateGTFSImportSelection = (
       if (!available.has(name)) {
         return
       }
-      for (const dependency of GTFS_IMPORT_DEPENDENCIES[name]) {
+      for (const dependency of importDependenciesOf(name, available)) {
         enableWithDependencies(dependency)
       }
       next[name] = true
@@ -215,7 +237,7 @@ export const updateGTFSImportSelection = (
   } else {
     const disableWithDependents = (name: GTFSImportFileName) => {
       next[name] = false
-      for (const dependent of getGTFSImportDependents(name)) {
+      for (const dependent of importDependentsOf(name, available)) {
         disableWithDependents(dependent)
       }
     }
@@ -499,6 +521,7 @@ export const createGTFSWebImportPlan = (
   }
 
   const selectedSizes = getSelectedSizes(validation.files, selection, sourceSizeBytes)
+  const availableSet = new Set(availableFiles.filter(isUsedFile))
 
   const files = USED_FILES.map((name) => {
     const file = filesByName.get(name)
@@ -512,8 +535,8 @@ export const createGTFSWebImportPlan = (
       recommended: normalizedRecommended[name],
       sizeBytes,
       estimatedBytes: file ? getEstimatedFileImportBytes(file) : 0,
-      dependencies: GTFS_IMPORT_DEPENDENCIES[name],
-      dependents: getGTFSImportDependents(name),
+      dependencies: importDependenciesOf(name, availableSet),
+      dependents: importDependentsOf(name, availableSet),
     }
   })
 

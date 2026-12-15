@@ -8745,12 +8745,14 @@ try {
             calendar: sessionStorage.getItem("gtfs_has_calendar"),
           }))
           // The calendar notices about a service the validator reports, with the value each names.
+          // calendar.txt rows 2-4 are SV, SV2, SV3; every calendar_dates.txt row is SV's.
           const service = (n) =>
             n.fields.serviceId ??
-            (n.filename === "calendar.txt" || n.filename === "calendar_dates.txt"
-              ? ({ 2: "SV", 3: "SV2", 4: "SV3" }[n.row] ??
-                (n.filename === "calendar_dates.txt" ? "SV" : null))
-              : null)
+            (n.filename === "calendar.txt"
+              ? ({ 2: "SV", 3: "SV2", 4: "SV3" }[n.row] ?? null)
+              : n.filename === "calendar_dates.txt"
+                ? "SV"
+                : null)
           const wanted = (await storedNotices(page)).filter(
             (n) =>
               (n.code === "invalid_date" || n.code === "unexpected_enum_value") &&

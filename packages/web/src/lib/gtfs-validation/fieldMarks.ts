@@ -5,7 +5,7 @@
 import { noticeFields, noticeFilename, type EntityRef } from "./entities"
 import type { NoticeFocus } from "./noticeFocus"
 import type { NoticeRow, Severity } from "./report"
-import { gtfsDigits, formatGtfsDate } from "@/lib/serviceCalendar"
+import { gtfsDigits, formatGtfsDate, isGtfsDate, type ServiceCalendar } from "@/lib/serviceCalendar"
 
 const sameRef = (a: EntityRef, b: EntityRef) => a.kind === b.kind && a.id === b.id
 
@@ -75,13 +75,27 @@ export type CalendarField =
 
 export type ServiceGap = { start: string; end: string; days: number | null }
 
+// A value a notice names in a calendar file, as the feed has it: where the strip cannot show it (a
+// date that is no date, a calendar_dates.txt row its lists leave out) it is shown as written.
+export type CalendarWritten = {
+  file: "calendar.txt" | "calendar_dates.txt"
+  // The file's row number (null for a notice found by rechecking edits, or without one).
+  row: number | null
+  column: string
+  value: string
+  // calendar_dates.txt: the row's date as written, when known.
+  date: string | null
+}
+
 export type CalendarMarks = {
   code: string
   severity: Severity
   fields: ReadonlySet<CalendarField>
-  // Exception dates (8 digits) to mark in the lists, and the dates of a gap.
+  // Exception dates to mark in the lists (8 digits, or the text as written when it is no date),
+  // and the dates of a gap.
   dates: ReadonlySet<string>
   gaps: readonly ServiceGap[]
+  written: readonly CalendarWritten[]
 }
 
 const CALENDAR_COLUMNS: Readonly<Record<string, CalendarField>> = {
@@ -97,14 +111,41 @@ const CALENDAR_COLUMNS: Readonly<Record<string, CalendarField>> = {
   sunday: "sunday",
 }
 
-const exceptionDate = (notice: NoticeRow, fields: Record<string, unknown>): string | null => {
+// An exception date as written (null when the notice does not say).
+const writtenDate = (notice: NoticeRow, fields: Record<string, unknown>): string | null => {
   const key = notice.rowKey?.date
-  if (key !== undefined) return gtfsDigits(key)
-  if (text(fields.fieldName) === "date") return gtfsDigits(fields.fieldValue)
+  if (key !== undefined) return text(key)
+  if (text(fields.fieldName) === "date") return text(fields.fieldValue)
   return null
 }
 
-type Found = { fields: CalendarField[]; dates: string[]; gaps: ServiceGap[] }
+// The date as the lists of the strip hold it: 8 digits, or the text when it is no date.
+const listedDate = (date: string | null): string | null =>
+  date ? (gtfsDigits(date) ?? date) : null
+
+const exceptionDate = (notice: NoticeRow, fields: Record<string, unknown>): string | null =>
+  listedDate(writtenDate(notice, fields))
+
+type Found = {
+  fields: CalendarField[]
+  dates: string[]
+  gaps: ServiceGap[]
+  written?: CalendarWritten[]
+}
+
+const writtenOf = (
+  notice: NoticeRow,
+  fields: Record<string, unknown>,
+  file: CalendarWritten["file"],
+  column: string,
+): CalendarWritten[] => {
+  const value = text(fields.fieldValue)
+  if (value === null) return []
+  const number = notice.csvRowNumber ?? fields.csvRowNumber
+  const row = notice.origin === "edit" || typeof number !== "number" ? null : number
+  const date = file === "calendar_dates.txt" ? writtenDate(notice, fields) : null
+  return [{ file, row, column, value, date }]
+}
 
 const calendarFound = (notice: NoticeRow): Found => {
   const fields = noticeFields(notice)
@@ -141,13 +182,23 @@ const calendarFound = (notice: NoticeRow): Found => {
   const column = columnOf(fields)
   if (file === "calendar.txt") {
     const field = column ? CALENDAR_COLUMNS[column] : undefined
-    return field ? { ...none, fields: [field] } : none
+    if (!field) return none
+    const written =
+      field === "start_date" || field === "end_date"
+        ? writtenOf(notice, fields, "calendar.txt", field)
+        : []
+    return { ...none, fields: [field], written }
   }
   if (file === "calendar_dates.txt") {
     if (column === "service_id") return { ...none, fields: ["service_id"] }
     if (column === "date" || column === "exception_type") {
       const date = exceptionDate(notice, fields)
-      return { ...none, fields: ["exceptions"], dates: date ? [date] : [] }
+      return {
+        ...none,
+        fields: ["exceptions"],
+        dates: date ? [date] : [],
+        written: writtenOf(notice, fields, "calendar_dates.txt", column),
+      }
     }
     if (column === "service_id,date") {
       // duplicate_key's composite key: its values are "<service_id>,<date>".
@@ -181,16 +232,57 @@ export const calendarMarks = (notices: readonly NoticeRow[]): CalendarMarks | nu
   const fields = new Set<CalendarField>()
   const dates = new Set<string>()
   const gaps: ServiceGap[] = []
+  const written: CalendarWritten[] = []
   for (const notice of notices) {
     const found = calendarFound(notice)
     found.fields.forEach((field) => fields.add(field))
     found.dates.forEach((date) => dates.add(date))
+    for (const entry of found.written ?? []) {
+      const same = (seen: CalendarWritten) =>
+        seen.file === entry.file &&
+        seen.row === entry.row &&
+        seen.column === entry.column &&
+        seen.value === entry.value
+      if (!written.some(same)) written.push(entry)
+    }
     for (const gap of found.gaps) {
       if (!gaps.some((seen) => seen.start === gap.start && seen.end === gap.end)) gaps.push(gap)
     }
   }
   if (fields.size === 0 && dates.size === 0 && gaps.length === 0) return null
-  return { code: notices[0].code, severity: markSeverity(notices), fields, dates, gaps }
+  return { code: notices[0].code, severity: markSeverity(notices), fields, dates, gaps, written }
+}
+
+export type CalendarAsWritten = {
+  // calendar.txt's dates to show as written: the marked ones the strip cannot show as a date.
+  dates: Partial<Record<"start_date" | "end_date", string>>
+  // calendar_dates.txt rows a notice names that the lists of added and removed dates leave out.
+  rows: CalendarWritten[]
+}
+
+// What the strip shows as written, beside what it shows as dates. A marked calendar.txt date is
+// shown as the feed has it when it is no GTFS date (20240230, 2026-12-31, +0240101) and it is still
+// the row's value; a calendar_dates.txt row a notice names is listed with its row when the lists
+// do not show its date (exception_type 3, a date missing from the notice).
+export const calendarAsWritten = (
+  calendar: ServiceCalendar,
+  marks: CalendarMarks | null,
+): CalendarAsWritten => {
+  const shown: CalendarAsWritten = { dates: {}, rows: [] }
+  if (!marks) return shown
+  const listed = new Set([...calendar.added, ...calendar.removed])
+  for (const entry of marks.written ?? []) {
+    if (entry.file === "calendar.txt") {
+      const column = entry.column as "start_date" | "end_date"
+      if (calendar.datesOnly || calendar.written?.[column] !== entry.value) continue
+      if (!isGtfsDate(entry.value)) shown.dates[column] = entry.value
+      continue
+    }
+    const date = listedDate(entry.date)
+    if (date !== null && listed.has(date)) continue
+    shown.rows.push(entry)
+  }
+  return shown
 }
 
 // ---- the route's fields ------------------------------------------------------------------------

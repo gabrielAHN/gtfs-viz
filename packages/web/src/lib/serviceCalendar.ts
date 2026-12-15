@@ -38,6 +38,11 @@ export const formatGtfsDate = (value: unknown): string | null => {
   return `${day} ${MONTHS[month - 1]} ${year}`
 }
 
+// A GTFS date as the specification has it: eight ASCII digits (YYYYMMDD) of a real day. "20260229",
+// "2026-12-31", "+0240101" and "2026010" are not.
+export const isGtfsDate = (value: unknown): boolean =>
+  typeof value === "string" && /^\d{8}$/.test(value.trim()) && formatGtfsDate(value) !== null
+
 // "2026-01-04", for <time datetime>.
 export const isoDate = (digits: string): string =>
   `${digits.slice(0, 4)}-${digits.slice(4, 6)}-${digits.slice(6, 8)}`
@@ -62,6 +67,14 @@ export type ServiceCalendar = {
   runsOnNoDay: boolean
   added: string[]
   removed: string[]
+  // calendar.txt's two dates as the feed has them (trimmed text; null when empty).
+  written: { start_date: string | null; end_date: string | null }
+}
+
+const writtenText = (value: unknown): string | null => {
+  if (value === null || value === undefined || value instanceof Date) return null
+  const text = String(value).trim()
+  return text === "" ? null : text
 }
 
 const clean = (value: unknown): string | null => {
@@ -107,6 +120,10 @@ export const serviceCalendar = (service: Record<string, any>): ServiceCalendar =
     runsOnNoDay: !datesOnly && weekdays.every((day) => !day.on),
     added,
     removed,
+    written: {
+      start_date: writtenText(service.start_date),
+      end_date: writtenText(service.end_date),
+    },
   }
 }
 
