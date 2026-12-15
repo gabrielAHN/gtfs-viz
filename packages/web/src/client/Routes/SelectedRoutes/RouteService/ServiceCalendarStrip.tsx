@@ -33,13 +33,17 @@ function DateText({ value }: { value: string | null }) {
   const readable = formatGtfsDate(value)
   if (!digits || !readable) {
     return (
-      <span className="font-medium" title={`Not a date: ${value}`}>
+      <span className="whitespace-nowrap font-medium" title={`Not a date: ${value}`}>
         {value}
       </span>
     )
   }
   return (
-    <time className="font-medium" dateTime={isoDate(digits)} title={`GTFS value ${digits}`}>
+    <time
+      className="whitespace-nowrap font-medium"
+      dateTime={isoDate(digits)}
+      title={`GTFS value ${digits}`}
+    >
       {readable}
     </time>
   )
@@ -138,7 +142,9 @@ export default function ServiceCalendarStrip({ service }: { service: Record<stri
     (marks?.fields.has("exceptions") ?? false) &&
     markedDates.length === 0 &&
     (calendar.added.length > 0 || calendar.removed.length > 0)
-  const [toggled, setToggled] = useState<boolean | null>(null)
+  // The "Show dates" choice is for one service: selecting another starts closed again.
+  const [choice, setChoice] = useState<{ serviceId: string; open: boolean } | null>(null)
+  const toggled = choice?.serviceId === serviceId ? choice.open : null
   const folded = collapsed(calendar)
   // The dates open by themselves when one of them is at fault.
   const expanded = toggled ?? markedDates.length > 0
@@ -238,7 +244,7 @@ export default function ServiceCalendarStrip({ service }: { service: Record<stri
           <button
             type="button"
             aria-expanded={showDates}
-            onClick={() => setToggled(!showDates)}
+            onClick={() => setChoice({ serviceId, open: !showDates })}
             className="rounded-sm text-xs font-medium underline underline-offset-2 hover:decoration-2"
           >
             {showDates ? "Hide dates" : "Show dates"}

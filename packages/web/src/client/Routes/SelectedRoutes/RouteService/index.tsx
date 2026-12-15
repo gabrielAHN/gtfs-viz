@@ -496,10 +496,7 @@ function RouteService({
             </div>
           ) : null}
           {selectedService && !isDeleting ? (
-            <ServiceCalendarStrip
-              key={String(selectedService.service_id)}
-              service={selectedService}
-            />
+            <ServiceCalendarStrip service={selectedService} />
           ) : null}
           {selectedService && !isDeleting ? (
             <SubjectStatus

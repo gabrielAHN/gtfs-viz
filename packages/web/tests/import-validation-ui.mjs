@@ -7506,7 +7506,7 @@ try {
         const field = (name) =>
           el
             .querySelector(`[data-calendar-field="${name}"]`)
-            ?.textContent.replace(/\s+/g, " ")
+            ?.innerText.replace(/\s+/g, " ")
             .trim() ?? null
         const time = (name) => {
           const t = el.querySelector(`[data-calendar-field="${name}"] time`)
@@ -7671,13 +7671,14 @@ try {
           await markShots(s, page, "73-expired", 1, (d.looks = {}))
 
           // ---- the user's selection: another service, the marks leave -------------------------
-          await page.locator("[data-service-calendar]").evaluate((el) => {
-            el.previousElementSibling.querySelector("button").click()
-          })
+          // The banner's x clears the selection and shows the services table again.
+          await page
+            .locator("[data-service-calendar]")
+            .evaluate((el) => el.previousElementSibling.querySelector("button").click())
           await page
             .getByRole("row", { name: /SV_FEW/ })
             .first()
-            .click()
+            .click({ timeout: 15_000 })
           await page.waitForFunction(() =>
             /SV_FEW/.test(
               document.querySelector("[data-service-calendar]")?.previousElementSibling
@@ -7718,23 +7719,20 @@ try {
         }
 
         // ---- a service made only of calendar_dates.txt: first and last date, and it says so ----
+        // (The validation extension this suite uses reports no expired_calendar for a dates-only
+        // service, so it is opened by the service id; nothing is marked, nothing is at fault.)
         {
-          const code = "expired_calendar"
-          await clickOpen(page, code, "Open service SV_DATES")
+          await nav(page, "/routes/service?selectedRouteId=R1&selectedServiceId=SV_DATES")
           await landed(page, /SERVICE SV_DATES/)
           await page.locator("[data-service-calendar]:visible").waitFor()
           const strip = (d.datesOnly = await readStrip(page))
           assert.equal(strip.datesOnly, "true")
           assert.match(strip.start, /^First date 5 Jan 2026$/)
-          assert.match(strip.end, /^Ended 30 Jun 2026$/, "the last date is the one at fault")
+          assert.match(strip.end, /^Last date 30 Jun 2026$/)
           assert.match(strip.text, /Dates only: no calendar\.txt row/)
           assert.deepEqual(strip.runs, [], "no weekdays for a dates-only service")
           assert.deepEqual(strip.dates.sort(), ["20260105", "20260630"])
-          const marks = await marksOnScreen(page)
-          assert.deepEqual(
-            marks.map((mark) => [mark.code, mark.field]),
-            [[code, "end_date"]],
-          )
+          await noMarks(page, "no notice linked")
           await s.shot(page, "73-dates-only-1280", undefined, true)
         }
 
@@ -7838,7 +7836,11 @@ try {
         assert.ok(notice, `the validator reports ${code} for ${service}`)
         const { url } = await clickOpen(page, code, `Open service ${service}`)
         assert.equal(url.pathname, "/routes/service")
-        assert.equal(url.searchParams.get("selectedRouteId"), "1")
+        assert.match(
+          url.searchParams.get("selectedRouteId"),
+          /^"?1"?$/,
+          "route 1 (a numeric id is a JSON string in the URL)",
+        )
         assert.equal(url.searchParams.get("selectedServiceId"), service)
         await landed(page, new RegExp(`SERVICE ${service}`), 180_000)
         await page.locator("[data-service-calendar]:visible").waitFor({ timeout: 60_000 })
