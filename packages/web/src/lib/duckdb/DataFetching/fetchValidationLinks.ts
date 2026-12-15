@@ -133,6 +133,18 @@ export const fetchValidationLinks = async (conn: any, ids: LinkIds): Promise<Lin
     }
   }
   const tripIds = new Set([...ids.trips, ...shapeTrips.values(), ...stopTimeRowTrips.values()])
+  // The services of the calendar files (either may have been left out of the import).
+  const services = new Set<string>()
+  if (ids.services.length > 0) {
+    for (const view of ["CalendarView", "CalendarDatesView"]) {
+      for (const id of await idsOf(
+        conn,
+        `SELECT DISTINCT service_id FROM ${view} WHERE service_id IN (${list(ids.services)})`,
+        "service_id",
+      ))
+        services.add(id)
+    }
+  }
   const [stops, routes, trips, serviceRoutes] = await Promise.all([
     fetchStops(conn, [...stopIds]),
     ids.routes.length > 0
@@ -160,6 +172,7 @@ export const fetchValidationLinks = async (conn: any, ids: LinkIds): Promise<Lin
     routes,
     trips,
     serviceRoutes,
+    services,
     shapeTrips,
     stopTimeRowTrips,
   }

@@ -40,6 +40,8 @@ export type LinkLookup = {
   trips: ReadonlySet<string>
   // A route one of whose trips uses the service; absent when no trip uses it.
   serviceRoutes: ReadonlyMap<string, string>
+  // The services in calendar.txt or calendar_dates.txt (used by a trip or not).
+  services: ReadonlySet<string>
   // A trip that uses the shape; absent when no trip uses it.
   shapeTrips: ReadonlyMap<string, string>
   // The trip of a stop_times.txt row (the file's row number, header = 1) a notice names.
@@ -54,6 +56,7 @@ export const emptyLinkLookup = (): LinkLookup => ({
   routes: new Set(),
   trips: new Set(),
   serviceRoutes: new Map(),
+  services: new Set(),
   shapeTrips: new Map(),
   stopTimeRowTrips: new Map(),
 })
@@ -215,12 +218,17 @@ export const noticeLinkTarget = (
         : null
     case "service": {
       const routeId = lookup.serviceRoutes.get(ref.id)
-      return routeId === undefined
-        ? null
-        : {
-            to: "/routes/service",
-            search: { selectedRouteId: routeId, selectedServiceId: ref.id },
-          }
+      if (routeId !== undefined) {
+        return {
+          to: "/routes/service",
+          search: { selectedRouteId: routeId, selectedServiceId: ref.id },
+        }
+      }
+      // A service no trip uses has no route: the service view shows it alone (its calendar strip,
+      // marks and status).
+      return lookup.services?.has(ref.id)
+        ? { to: "/routes/service", search: { selectedServiceId: ref.id } }
+        : null
     }
     case "shape": {
       const tripId = lookup.shapeTrips.get(ref.id)

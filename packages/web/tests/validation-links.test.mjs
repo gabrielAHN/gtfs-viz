@@ -228,7 +228,9 @@ test("no link for a shape no trip uses (unused_shape) or whose trip is gone", ()
   assert.equal(l.noticeLinkTarget(ref("shape", "SH_DELETED_TRIP"), data), null)
 })
 
-test("no link for a service no trip uses", () => {
+// A service no trip uses that is in a calendar file opens /routes/service alone (review round 5, F5:
+// notice-views.test.mjs); one in neither has no link.
+test("no link for a service no trip uses and no calendar file has", () => {
   assert.equal(l.noticeLinkTarget(ref("service", "NO_TRIPS"), data), null)
 })
 
