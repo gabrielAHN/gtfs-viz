@@ -225,8 +225,9 @@ export default function FileImporter() {
   const viewReportButtonRef = useRef<HTMLButtonElement | null>(null)
   // The memory prompt (the report dialog gives focus back to it when it opened over it).
   const promptRef = useRef<HTMLDivElement>(null)
-  // Set while a cancelled prompt resets: the drop zone gets focus whenever it is back.
-  const focusDropZoneRef = useRef(false)
+  // Set while a cancelled prompt resets: the import bar's button (Choose file) gets focus whenever
+  // it is back.
+  const focusImportButtonRef = useRef(false)
   const wipeOnLandingRef = useRef(false)
   useEffect(() => {
     if (!duckDB?.initialized || duckDB.isCliLaunch || LoadingState || wipeOnLandingRef.current)
@@ -1251,7 +1252,7 @@ export default function FileImporter() {
     if (focusUrlFieldRef.current) {
       focusUrlFieldRef.current = false
       urlFieldRef.current?.focus()
-    } else if (focusDropZoneRef.current) uploadButtonRef.current?.focus()
+    } else if (focusImportButtonRef.current) uploadButtonRef.current?.focus()
   }, [showUploadComponents])
   const errorRecoveryMessage =
     errorTitle === "File Selection Error" || errorTitle === FILE_VALIDATION_ERROR_TITLE
@@ -1361,7 +1362,7 @@ export default function FileImporter() {
           onRecommended={setRecommended}
           onStart={() => startFromPrompt(importPrompt.file, promptSelection, promptValidation)}
           onCancel={async () => {
-            focusDropZoneRef.current = true
+            focusImportButtonRef.current = true
             answerPrompt(null)
             setImportPrompt(null)
             setImportSelection(null)
@@ -1370,7 +1371,7 @@ export default function FileImporter() {
               await resetBeforeNewUpload()
             } finally {
               uploadButtonRef.current?.focus()
-              focusDropZoneRef.current = false
+              focusImportButtonRef.current = false
             }
           }}
           dialogRef={promptRef}
