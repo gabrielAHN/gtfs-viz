@@ -510,6 +510,9 @@ const statusProbe = async (page, code, subjectKeys) => {
   return result
 }
 
+// How long the Open links of a page may take to load before the row is WRONG (review round 7, R7-4).
+const LINKS_TIMEOUT_MS = Number(env.GTFS_SWEEP_LINKS_MS || 120_000)
+
 // The rows checked per code: the first, the middle and the last of the first page.
 const ROWS_PER_CODE = Number(env.GTFS_SWEEP_ROWS || 3)
 const sampleRows = (count) =>
@@ -577,14 +580,41 @@ const sweepFeed = async (entry, feedOut) => {
           row.rowIndex = picks[pick]
           row.rowsOnPage = await bodyRows.count()
           const target = bodyRows.nth(picks[pick])
-          // The links load from the dataset: wait until the row's cell is settled.
           const cell = target.getByTestId("notice-open-cell")
-          for (let waited = 0; waited < 30_000; waited += 250) {
-            const text = (await cell.innerText().catch(() => "")).trim()
-            if (text !== "…") break
+          // The links load from the dataset after the table shows: until then an Open cell with a
+          // subject shows a "…" placeholder (NoticeRows.tsx). Judge only once no cell of the page
+          // shows it (the cell's text also holds the preview toggle, so look for the placeholder
+          // itself); a page that never settles is WRONG, not NO-LINK (review round 7, R7-4).
+          const pending = () =>
+            table.evaluate(
+              (el) =>
+                [
+                  ...el.querySelectorAll(
+                    '[data-testid="notice-open-cell"] > span[aria-hidden="true"]',
+                  ),
+                ].filter((span) => span.textContent.trim() === "…").length,
+            )
+          let waiting = await pending()
+          for (let waited = 0; waiting > 0 && waited < LINKS_TIMEOUT_MS; waited += 250) {
             await page.waitForTimeout(250)
+            waiting = await pending()
           }
           lap("links")
+          if (waiting > 0) {
+            row.verdict = "WRONG"
+            row.reason = `links never loaded: ${waiting} Open cell(s) still "…" after ${LINKS_TIMEOUT_MS / 1000} s`
+            row.subject = (
+              await target
+                .locator("td")
+                .nth(1)
+                .innerText()
+                .catch(() => "")
+            ).trim()
+            await page.screenshot({ path: join(feedOut, `${shotBase}.png`) }).catch(() => {})
+            rows.push(row)
+            log(`    ${code}#${row.rowIndex}: ${row.verdict} ${row.reason}`)
+            continue
+          }
           // The cell's first text: the subject label, without an Edited badge.
           row.subject = (
             await target
