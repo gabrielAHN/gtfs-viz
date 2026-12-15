@@ -120,7 +120,13 @@ function PopupTable({
                 data-field={columnKey}
                 data-notice-highlight={mark?.code}
                 data-value-source={mark?.fromFeed ? "feed" : undefined}
-                className={`bg-inherit ${index === 0 ? "first:rounded-t-md" : ""} ${index === array.length - 1 ? "last:rounded-b-md" : ""}`}
+                className={cn(
+                  "bg-inherit",
+                  index === 0 && "first:rounded-t-md",
+                  index === array.length - 1 && "last:rounded-b-md",
+                  // A marked row keeps its colours on hover (the mark is the look, not the hover).
+                  mark && "hover:bg-inherit",
+                )}
               >
                 <TableCell
                   className={cn("font-medium", mark && ["border-l-4", markEdge(mark.severity)])}

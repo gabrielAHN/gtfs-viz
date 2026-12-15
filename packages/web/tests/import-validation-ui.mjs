@@ -7603,15 +7603,20 @@ try {
     const mark = page.locator("[data-notice-highlight]:visible").first()
     const read = () =>
       mark.evaluate((el) => {
-        const edgeEl = el.tagName === "TR" ? el.cells[0] : el
-        const style = getComputedStyle(edgeEl)
-        return [
-          style.color,
-          style.backgroundColor,
-          style.borderLeftColor,
-          style.boxShadow,
-          style.textDecorationLine,
-        ].join("|")
+        // A table row paints its own background (hover:bg-muted): read the row and its cells.
+        const els = el.tagName === "TR" ? [el, ...el.cells] : [el]
+        return els
+          .map((node) => {
+            const style = getComputedStyle(node)
+            return [
+              style.color,
+              style.backgroundColor,
+              style.borderLeftColor,
+              style.boxShadow,
+              style.textDecorationLine,
+            ].join("|")
+          })
+          .join(" // ")
       })
     await page.mouse.move(2, 2)
     const idle = await read()
@@ -7928,6 +7933,9 @@ try {
           assert.equal(marks[0].icon, `${label}: Invalid color`)
           assert.equal(marks[0].inView, true)
           await markHoverKeepsLook(page)
+          await setTheme(page, true)
+          await markHoverKeepsLook(page)
+          await setTheme(page, false)
           await markShots(s, page, "74-colour", 1, (d.colourLooks = {}))
         }
 
