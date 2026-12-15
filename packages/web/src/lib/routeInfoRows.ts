@@ -46,13 +46,28 @@ export type RouteInfoRows = {
   names: string[]
   // The keys of the rows at fault.
   marked: string[]
+  // The route with the values the notice carried for columns it lacks (or has empty): what the table shows.
+  data: Record<string, unknown>
+  // The added rows whose value comes from the feed file (the notice), not from the route.
+  fromFeed: string[]
+  // A short note on a row ("routes.txt route_type: 99"): the feed's value where the row shows another.
+  notes: Record<string, string>
 }
 
+const empty = (value: unknown): boolean => value === null || value === undefined || value === ""
+
+// The rows of route Info for the route and the fields at fault, with the values the notice carries for
+// them (routeMarks().values). A field the route has is shown with its own value; one it lacks (or has
+// empty) is added with the notice's value, as from the feed; with neither, nothing is added.
 export const routeInfoRows = (
   route: Record<string, unknown>,
   fields: ReadonlySet<string>,
+  values: Readonly<Record<string, string>> = {},
 ): RouteInfoRows => {
   const marked: string[] = []
+  const fromFeed: string[] = []
+  const notes: Record<string, string> = {}
+  const data: Record<string, unknown> = { ...route }
   const added: Array<readonly [string, string]> = []
   const known = new Set(ADDED.map(([column]) => column))
   const order = [
@@ -61,19 +76,38 @@ export const routeInfoRows = (
   ]
   for (const field of order) {
     if (!fields.has(field)) continue
+    const carried = values[field]
     const shown = SHOWN_AS[field]
     if (shown) {
       marked.push(shown)
-    } else if (Object.prototype.hasOwnProperty.call(route, field)) {
-      added.push([field, ADDED.find(([column]) => column === field)?.[1] ?? titled(field)])
+      if (carried !== undefined && carried !== String(route[shown] ?? "")) {
+        notes[shown] = `routes.txt ${field}: ${carried}`
+      }
+      continue
+    }
+    const name = ADDED.find(([column]) => column === field)?.[1] ?? titled(field)
+    const has = Object.prototype.hasOwnProperty.call(route, field)
+    if (has && !empty(route[field])) {
+      added.push([field, name])
+      marked.push(field)
+    } else if (carried !== undefined) {
+      data[field] = carried
+      added.push([field, name])
+      marked.push(field)
+      fromFeed.push(field)
+    } else if (has) {
+      added.push([field, name])
       marked.push(field)
     }
-    // Else the route has no such column: nothing to show or mark.
+    // Else neither the route nor the notice has a value: nothing to show or mark.
   }
   const rows = [...BASE.slice(0, 2), ...added, ...BASE.slice(2)]
   return {
     columns: rows.map(([column]) => column),
     names: rows.map(([, name]) => name),
     marked,
+    data,
+    fromFeed,
+    notes,
   }
 }

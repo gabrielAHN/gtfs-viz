@@ -27,7 +27,7 @@ function RouteInfo({ route, routeStops = [] }: { route: any; routeStops?: any[] 
   const atFault = useNoticesAtFault({ kind: "route", id: String(route.route_id) })
   const marks = useMemo(() => routeMarks(atFault), [atFault])
   const rows = useMemo(
-    () => routeInfoRows(route, marks?.fields ?? new Set<string>()),
+    () => routeInfoRows(route, marks?.fields ?? new Set<string>(), marks?.values),
     [route, marks],
   )
   const tableRef = useRef<HTMLDivElement>(null)
@@ -93,7 +93,7 @@ function RouteInfo({ route, routeStops = [] }: { route: any; routeStops?: any[] 
       <SubjectStatus subjects={[{ kind: "route", id: String(route.route_id) }]} className="mb-2" />
       <div ref={tableRef}>
         <PopupTable
-          Data={route}
+          Data={rows.data}
           ColumnsData={rows.columns}
           ColumnName={rows.names}
           Marks={
@@ -101,7 +101,12 @@ function RouteInfo({ route, routeStops = [] }: { route: any; routeStops?: any[] 
               ? Object.fromEntries(
                   rows.marked.map((column) => [
                     column,
-                    { code: marks.code, severity: marks.severity },
+                    {
+                      code: marks.code,
+                      severity: marks.severity,
+                      note: rows.notes[column],
+                      fromFeed: rows.fromFeed.includes(column),
+                    },
                   ]),
                 )
               : undefined

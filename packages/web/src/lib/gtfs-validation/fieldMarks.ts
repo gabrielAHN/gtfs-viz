@@ -185,43 +185,82 @@ export type RouteMarks = {
   severity: Severity
   // routes.txt columns ("route_color", "route_short_name", ...).
   fields: ReadonlySet<string>
+  // The value the notice carries for a column (the feed's text), for a route object that lacks the
+  // column or has it empty. Only columns whose value the notice has.
+  values: Readonly<Record<string, string>>
 }
 
-const routeFound = (notice: NoticeRow): string[] => {
+// What a notice carries as a value: text or a number as text; an empty or absent one is none.
+const carried = (value: unknown): string | null =>
+  typeof value === "string"
+    ? value === ""
+      ? null
+      : value
+    : typeof value === "number"
+      ? String(value)
+      : null
+
+// The validator writes colours as #RRGGBB; GTFS (and the route's own column) as RRGGBB.
+const hexColour = (value: unknown): string | null => carried(value)?.replace(/^#/, "") ?? null
+
+type RouteFound = Array<readonly [column: string, value: string | null]>
+
+const routeFound = (notice: NoticeRow): RouteFound => {
   const fields = noticeFields(notice)
   switch (notice.code) {
     case "route_color_contrast":
-      return ["route_color", "route_text_color"]
+      return [
+        ["route_color", hexColour(fields.routeColor)],
+        ["route_text_color", hexColour(fields.routeTextColor)],
+      ]
     case "route_short_name_too_long":
-      return ["route_short_name"]
+      return [["route_short_name", carried(fields.routeShortName)]]
     case "route_long_name_contains_short_name":
+      return [
+        ["route_long_name", carried(fields.routeLongName)],
+        ["route_short_name", carried(fields.routeShortName)],
+      ]
     case "route_both_short_and_long_name_missing":
-      return ["route_long_name", "route_short_name"]
+      return [
+        ["route_long_name", null],
+        ["route_short_name", null],
+      ]
     case "same_name_and_description_for_route": {
       const named = text(fields.specifiedField)
+      const desc = carried(fields.routeDesc)
       return named === "route_long_name" || named === "route_short_name"
-        ? [named, "route_desc"]
-        : ["route_desc"]
+        ? [
+            [named, desc],
+            ["route_desc", desc],
+          ]
+        : [["route_desc", desc]]
     }
     case "duplicate_route_name":
       return [
-        text(fields.routeShortName) ? "route_short_name" : null,
-        text(fields.routeLongName) ? "route_long_name" : null,
-      ].filter((name): name is string => name !== null)
+        ["route_short_name", carried(fields.routeShortName)] as const,
+        ["route_long_name", carried(fields.routeLongName)] as const,
+      ].filter(([, value]) => value !== null)
     case "inconsistent_route_type_for_block_id":
-      return ["route_type"]
+      return [["route_type", null]]
   }
-  // A row-level notice: the column of the row it names, in routes.txt.
+  // A row-level notice: the column of the row it names, in routes.txt, with the value it names.
   if (fileOf(notice, fields) !== "routes.txt") return []
   const column = columnOf(fields)
-  return column && /^[a-z][a-z0-9_]*$/.test(column) ? [column] : []
+  if (!column || !/^[a-z][a-z0-9_]*$/.test(column)) return []
+  return [[column, carried(fields.fieldValue) ?? carried(fields.fieldValue1)]]
 }
 
 // The route fields the notices (all of one code, about one route) are about; null when they name none.
 export const routeMarks = (notices: readonly NoticeRow[]): RouteMarks | null => {
   if (notices.length === 0) return null
   const fields = new Set<string>()
-  for (const notice of notices) routeFound(notice).forEach((name) => fields.add(name))
+  const values: Record<string, string> = {}
+  for (const notice of notices) {
+    for (const [column, value] of routeFound(notice)) {
+      fields.add(column)
+      if (value !== null && !(column in values)) values[column] = value
+    }
+  }
   if (fields.size === 0) return null
-  return { code: notices[0].code, severity: markSeverity(notices), fields }
+  return { code: notices[0].code, severity: markSeverity(notices), fields, values }
 }

@@ -13,7 +13,9 @@ import { MarkIcon, markEdge } from "@/client/Routes/noticeMarks"
 import { codeTitle, type Severity } from "@/lib/gtfs-validation"
 
 // A row the validation notice a link came from is about: keyed by the row's column key.
-export type PopupMark = { code: string; severity: Severity }
+// `note` is a short line under the label; `fromFeed` says the value shown is the feed file's, not the
+// database's.
+export type PopupMark = { code: string; severity: Severity; note?: string; fromFeed?: boolean }
 
 function PopupTable({
   Data,
@@ -117,6 +119,7 @@ function PopupTable({
                 key={column}
                 data-field={columnKey}
                 data-notice-highlight={mark?.code}
+                data-value-source={mark?.fromFeed ? "feed" : undefined}
                 className={`bg-inherit ${index === 0 ? "first:rounded-t-md" : ""} ${index === array.length - 1 ? "last:rounded-b-md" : ""}`}
               >
                 <TableCell
@@ -129,6 +132,19 @@ function PopupTable({
                   {mark ? (
                     <span className="block text-xs font-normal text-muted-foreground">
                       {codeTitle(mark.code)}
+                    </span>
+                  ) : null}
+                  {mark?.fromFeed ? (
+                    <span
+                      data-feed-note
+                      className="block text-xs font-normal text-muted-foreground"
+                    >
+                      Value from the feed file (routes.txt)
+                    </span>
+                  ) : null}
+                  {mark?.note ? (
+                    <span className="block text-xs font-normal text-muted-foreground">
+                      {mark.note}
                     </span>
                   ) : null}
                 </TableCell>

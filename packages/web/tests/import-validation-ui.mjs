@@ -7990,6 +7990,176 @@ try {
       }
     },
   )
+  await scenario(
+    "74b route notices on every routes.txt column: Info shows the field at fault, with the feed's value when the route lacks it",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const { routesFeedZip } = await import("./helpers/routes-feed.mjs")
+      const zip = join(outDir, "routes.zip")
+      await writeFile(zip, await routesFeedZip())
+      // routes.txt of the feed, by csvRowNumber - 2.
+      const routeAt = [
+        "R_DUP",
+        "R_DUP",
+        "R_FK",
+        "R_WS",
+        "R_TYPE",
+        "R_URL",
+        "R_COLOR",
+        "R_SORT",
+        "R_CONT",
+      ]
+      const openRoute = async (page, code, routeId) => {
+        await validationPage(page, `?code=${code}`)
+        await noticeTable(page, code).waitFor({ timeout: 60_000 })
+        const link = noticeTable(page, code)
+          .getByRole("link", { name: `Open route ${routeId}`, exact: true })
+          .first()
+        await link.waitFor({ timeout: 60_000 })
+        await link.click()
+        await page.waitForFunction(() => location.pathname !== "/validation", undefined, {
+          timeout: 30_000,
+        })
+        await landed(page, new RegExp(`Route ID:? ?${routeId}\\b`))
+        await page.locator("tr[data-field]:visible").first().waitFor()
+      }
+      // The marked rows on screen: column -> its text, whether its value is the feed's, its note.
+      const markedRows = (page) =>
+        page.locator("tr[data-notice-highlight]").evaluateAll((trs) =>
+          Object.fromEntries(
+            trs.map((tr) => [
+              tr.getAttribute("data-field"),
+              {
+                text: tr.innerText.replace(/\s+/g, " ").trim(),
+                source: tr.getAttribute("data-value-source") ?? "route",
+                feedNote: tr.querySelector("[data-feed-note]")?.innerText ?? null,
+                value: tr.cells[tr.cells.length - 1].innerText.trim(),
+              },
+            ]),
+          ),
+        )
+      const { page, context } = await openApp()
+      try {
+        await upload(page, zip)
+        await waitForApp(page)
+        const stored = (await storedNotices(page)).filter((n) => n.filename === "routes.txt")
+        d.stored = stored.map(
+          (n) => `${n.code} row ${n.row} ${n.fields.fieldName}=${n.fields.fieldValue}`,
+        )
+        // What this validation build reports on the feed's routes.txt (every row-level notice with a
+        // field and a value must land on a marked row with that value on screen).
+        const named = stored.filter((n) => n.fields.fieldName)
+        const columns = new Set(named.map((n) => n.fields.fieldName))
+        for (const column of [
+          "route_color",
+          "route_url",
+          "route_sort_order",
+          "route_type",
+          "continuous_pickup",
+          "continuous_drop_off",
+        ]) {
+          assert.ok(columns.has(column), `the validator reports a notice on routes.txt ${column}`)
+        }
+        d.rows = {}
+        for (const [code, routeId] of [
+          ...new Set(named.map((n) => `${n.code}|${routeAt[n.row - 2]}`)),
+        ].map((key) => key.split("|"))) {
+          await openRoute(page, code, routeId)
+          const mine = named.filter((n) => n.code === code && routeAt[n.row - 2] === routeId)
+          const rows = (d.rows[`${code} ${routeId}`] = await markedRows(page))
+          // Every named column is a marked row, and shows the notice's value.
+          for (const notice of mine) {
+            const column =
+              notice.fields.fieldName === "route_type" ? "route_type_name" : notice.fields.fieldName
+            const row = rows[column]
+            assert.ok(row, `${code} on ${routeId}: ${column} is marked (${Object.keys(rows)})`)
+            if (notice.fields.fieldName === "route_type") {
+              assert.match(
+                row.text,
+                new RegExp(`routes\\.txt route_type: ${notice.fields.fieldValue}`),
+              )
+            } else {
+              assert.ok(
+                row.value.includes(String(notice.fields.fieldValue)),
+                `${code} on ${routeId}: ${column} shows ${notice.fields.fieldValue}, shows "${row.value}"`,
+              )
+            }
+          }
+          assert.deepEqual(
+            Object.keys(rows).sort(),
+            mine
+              .map((n) =>
+                n.fields.fieldName === "route_type" ? "route_type_name" : n.fields.fieldName,
+              )
+              .sort(),
+            `${code} on ${routeId}: the marked rows`,
+          )
+          const marks = await marksOnScreen(page)
+          assert.equal(marks.length, mine.length)
+          for (const mark of marks) assert.equal(mark.code, code)
+        }
+        // The case the Info table cannot read from the database: continuous_pickup 7 on R_CONT.
+        await openRoute(page, "unexpected_enum_value", "R_CONT")
+        const cont = (d.cont = await markedRows(page))
+        assert.equal(cont.continuous_pickup.value, "7")
+        assert.equal(
+          cont.continuous_pickup.source,
+          "feed",
+          "a column no query reads: the feed's value",
+        )
+        assert.match(cont.continuous_pickup.feedNote, /Value from the feed file \(routes\.txt\)/)
+        assert.equal(cont.continuous_drop_off.value, "8")
+        assert.match(cont.continuous_pickup.text, /^Continuous Pickup .*Unexpected enum value.*7$/)
+        await markShots(s, page, "74b-continuous", 2, (d.contLooks = {}))
+        // Info with no link: back to its six rows.
+        await nav(page, "/routes/info?selectedRouteId=R_CONT")
+        await landed(page, /Route ID:? ?R_CONT\b/)
+        await noMarks(page, "no notice linked")
+        assert.equal(await page.locator("tr[data-field]").count(), 6)
+      } finally {
+        await context.close()
+      }
+
+      // ---- the fixture of the sweep: stoptimes-continuous+, route R4 has continuous_pickup=7 -------
+      const fixture = env.GTFS_CONTINUOUS_ZIP
+      if (!fixture) {
+        s.entry.notes = "stoptimes-continuous+ part skipped: GTFS_CONTINUOUS_ZIP is not set"
+        return
+      }
+      const session = await openApp()
+      try {
+        const { page } = session
+        await upload(page, fixture)
+        await waitForApp(page)
+        const notice = (await storedNotices(page)).find(
+          (n) => n.code === "unexpected_enum_value" && n.fields.fieldName === "continuous_pickup",
+        )
+        assert.ok(notice, "the validator reports continuous_pickup on routes.txt")
+        assert.equal(String(notice.fields.fieldValue), "7")
+        await validationPage(page, "?code=unexpected_enum_value")
+        const link = noticeTable(page, "unexpected_enum_value")
+          .getByRole("link", { name: "Open route R4", exact: true })
+          .first()
+        await link.waitFor({ timeout: 60_000 })
+        await link.click()
+        await landed(page, /Route ID:? ?R4\b/)
+        await page.locator("tr[data-field]:visible").first().waitFor()
+        const rows = (d.r4 = await markedRows(page))
+        assert.deepEqual(Object.keys(rows), ["continuous_pickup"])
+        assert.equal(rows.continuous_pickup.value, "7")
+        assert.equal(rows.continuous_pickup.source, "feed")
+        assert.match(rows.continuous_pickup.feedNote, /Value from the feed file/)
+        const marks = await marksOnScreen(page)
+        assert.deepEqual(
+          marks.map((mark) => [mark.code, mark.field, mark.inView]),
+          [["unexpected_enum_value", "continuous_pickup", true]],
+        )
+        await s.shot(page, "74b-r4-1280", undefined, true)
+      } finally {
+        await session.context.close()
+      }
+    },
+  )
 } catch (error) {
   result.failure = String(error?.stack || error)
 } finally {
