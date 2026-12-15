@@ -5,7 +5,13 @@
 import { noticeFields, noticeFilename, type EntityRef } from "./entities"
 import type { NoticeFocus } from "./noticeFocus"
 import type { NoticeRow, Severity } from "./report"
-import { gtfsDigits, formatGtfsDate, isGtfsDate, type ServiceCalendar } from "@/lib/serviceCalendar"
+import {
+  exceptionDateKey,
+  gtfsDigits,
+  formatGtfsDate,
+  isGtfsDate,
+  type ServiceCalendar,
+} from "@/lib/serviceCalendar"
 
 const sameRef = (a: EntityRef, b: EntityRef) => a.kind === b.kind && a.id === b.id
 
@@ -111,17 +117,18 @@ const CALENDAR_COLUMNS: Readonly<Record<string, CalendarField>> = {
   sunday: "sunday",
 }
 
-// An exception date as written (null when the notice does not say).
+// An exception date as written (null when the notice does not say): the value a notice about the
+// date column names, else the row's key (the validator's typed date for a valid one).
 const writtenDate = (notice: NoticeRow, fields: Record<string, unknown>): string | null => {
+  if (text(fields.fieldName) === "date" && text(fields.fieldValue) !== null)
+    return text(fields.fieldValue)
   const key = notice.rowKey?.date
   if (key !== undefined) return text(key)
-  if (text(fields.fieldName) === "date") return text(fields.fieldValue)
   return null
 }
 
-// The date as the lists of the strip hold it: 8 digits, or the text when it is no date.
-const listedDate = (date: string | null): string | null =>
-  date ? (gtfsDigits(date) ?? date) : null
+// The key a date is matched by in the lists of the strip: 8 digits of a real day, or the text.
+const listedDate = (date: string | null): string | null => (date ? exceptionDateKey(date) : null)
 
 const exceptionDate = (notice: NoticeRow, fields: Record<string, unknown>): string | null =>
   listedDate(writtenDate(notice, fields))
@@ -203,7 +210,7 @@ const calendarFound = (notice: NoticeRow): Found => {
     if (column === "service_id,date") {
       // duplicate_key's composite key: its values are "<service_id>,<date>".
       const value = text(fields.fieldValue1)
-      const date = value ? gtfsDigits(value.slice(value.lastIndexOf(",") + 1)) : null
+      const date = value ? exceptionDateKey(value.slice(value.lastIndexOf(",") + 1)) : null
       return { ...none, fields: ["exceptions"], dates: date ? [date] : [] }
     }
   }
@@ -253,6 +260,20 @@ export const calendarMarks = (notices: readonly NoticeRow[]): CalendarMarks | nu
   return { code: notices[0].code, severity: markSeverity(notices), fields, dates, gaps, written }
 }
 
+// The listed exception dates (as the feed has them) to mark: those a notice names, matched by
+// exceptionDateKey, and for a gap the removed dates inside it (what makes the gap).
+export const markedExceptionDates = (
+  calendar: ServiceCalendar,
+  marks: CalendarMarks | null,
+): string[] => {
+  if (!marks) return []
+  const wanted = new Set([...marks.dates, ...datesInGaps(marks.gaps, calendar.removed)])
+  return [...calendar.added, ...calendar.removed].filter((date) => {
+    const key = exceptionDateKey(date)
+    return key !== null && wanted.has(key)
+  })
+}
+
 export type CalendarAsWritten = {
   // calendar.txt's dates to show as written: the marked ones the strip cannot show as a date.
   dates: Partial<Record<"start_date" | "end_date", string>>
@@ -270,7 +291,7 @@ export const calendarAsWritten = (
 ): CalendarAsWritten => {
   const shown: CalendarAsWritten = { dates: {}, rows: [] }
   if (!marks) return shown
-  const listed = new Set([...calendar.added, ...calendar.removed])
+  const listed = new Set([...calendar.added, ...calendar.removed].map(exceptionDateKey))
   for (const entry of marks.written ?? []) {
     if (entry.file === "calendar.txt") {
       const column = entry.column as "start_date" | "end_date"

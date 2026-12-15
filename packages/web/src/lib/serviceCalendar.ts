@@ -56,7 +56,8 @@ export type CalendarWeekday = {
 }
 
 export type ServiceCalendar = {
-  // 8 digits when the value is a date, else the text as stored; null when empty.
+  // 8 digits when the value is a date, else the text as stored; null when empty. The exception
+  // dates (added, removed) are as the feed has them.
   start: string | null
   end: string | null
   // No calendar.txt row: the service is made of calendar_dates.txt dates, `start` and `end` are its
@@ -85,12 +86,32 @@ const clean = (value: unknown): string | null => {
   return text === "" ? null : text
 }
 
+// An exception date as listed: the text as the feed has it (trimmed). A value the database
+// returned as a date, its 8 digits.
+const listedText = (value: unknown): string | null => {
+  if (value instanceof Date) return gtfsDigits(value)
+  if (value === null || value === undefined) return null
+  const text = String(value).trim()
+  return text === "" ? null : text
+}
+
+// The key an exception date is matched by (a notice's value, a typed date, a listed date): the 8
+// digits of a real day written 20261225 or 2026-12-25 (the validator's typed date), else the text
+// itself (20261225T00, 2026-13-01).
+export const exceptionDateKey = (value: unknown): string | null => {
+  const text = listedText(value)
+  if (text === null) return null
+  const day = /^(\d{4})-?(\d{2})-?(\d{2})$/.exec(text)
+  const digits = day ? `${day[1]}${day[2]}${day[3]}` : null
+  return digits && formatGtfsDate(digits) ? digits : text
+}
+
 const dateList = (value: unknown): string[] =>
   value === null || value === undefined
     ? []
     : String(value)
         .split(",")
-        .map(clean)
+        .map(listedText)
         .filter((date): date is string => date !== null)
         .sort()
 
