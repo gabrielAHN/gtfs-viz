@@ -104,6 +104,12 @@ const routingGroup = (code, file, subjectKey, landed) => {
   const kind = subjectKey?.split(":")[0]
   if (landed.pathname === "/trips/table" && (kind === "trip" || kind === "shape"))
     return tripNoticeGroup(code, file)
+  // A stop time at a station (location_with_unexpected_stop_time): its subject is the stop, and the
+  // link opens the stop time's trip (group B). Its stop landing (the row's trip unknown) is group G.
+  if (landed.pathname === "/trips/table" && kind === "stop")
+    return code === "location_with_unexpected_stop_time" ? tripNoticeGroup(code, file) : null
+  // A service no trip uses lands on /routes/service without selectedRouteId (review round 5, F5):
+  // group A all the same.
   if (landed.pathname === "/routes/service" && kind === "service")
     return CALENDAR_CODES.has(code) || CALENDAR_FILES.has(file) ? "A" : null
   if (landed.pathname === "/routes/info" && kind === "route") return "E"
@@ -603,6 +609,17 @@ const sweepFeed = async (entry, feedOut) => {
           if (!(await link.count())) {
             row.verdict = "NO-LINK"
             row.reason = row.subject === "—" ? "no subject" : "no view for the subject"
+            // A calendar notice about a service always has a place (review round 5, F5): a service no
+            // trip uses opens /routes/service without a route. Group A rows without a link are WRONG.
+            if (
+              checkedGroups.has("A") &&
+              row.subjectKey?.startsWith("service:") &&
+              (CALENDAR_CODES.has(code) || CALENDAR_FILES.has(row.file))
+            ) {
+              row.group = "A"
+              row.verdict = "WRONG"
+              row.reason = "group A: a service notice without an Open link"
+            }
             if (pick === 0) await page.screenshot({ path: join(feedOut, `${shotBase}.png`) })
             rows.push(row)
             log(`    ${code} #${row.rowIndex}: ${row.verdict}`)
