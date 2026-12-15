@@ -296,3 +296,62 @@ test("calendar_dates.txt: a row the lists do not show is shown as written, with 
     { file: "calendar_dates.txt", row: 5, column: "date", value: "2026-13-01", date: "2026-13-01" },
   ])
 })
+
+// ---- review round 7, R7-1: calendar_dates.txt dates as written -----------------------------------
+
+const listed = () =>
+  c.serviceCalendar({
+    service_id: "SV",
+    start_date: "20260101",
+    end_date: "20271231",
+    added_exception_dates: "20260301,2026-12-25,20261225T00",
+    removed_exception_dates: "2026-13-01,20260704",
+  })
+
+test("calendar_dates.txt: a date that is no GTFS date is listed as the feed has it", () => {
+  const calendar = listed()
+  // Not "20261225" (2026-12-25) nor "20261301" (2026-13-01): the text, sorted as text.
+  assert.deepEqual(calendar.added, ["2026-12-25", "20260301", "20261225T00"])
+  assert.deepEqual(calendar.removed, ["2026-13-01", "20260704"])
+})
+
+test("calendar_dates.txt: the dates a notice names are marked as listed", () => {
+  const calendar = listed()
+  const marks = m.calendarMarks([
+    notice("invalid_date", {
+      filename: "calendar_dates.txt",
+      csvRowNumber: 5,
+      fieldName: "date",
+      fieldValue: "2026-12-25",
+    }),
+    notice("invalid_date", {
+      filename: "calendar_dates.txt",
+      csvRowNumber: 6,
+      fieldName: "date",
+      fieldValue: "2026-13-01",
+    }),
+  ])
+  assert.deepEqual(m.markedExceptionDates(calendar, marks), ["2026-12-25", "2026-13-01"])
+  // Listed, so no extra row.
+  assert.deepEqual(m.calendarAsWritten(calendar, marks), { dates: {}, rows: [] })
+  // A valid date the validator names typed (2026-07-04) marks its listed value.
+  const typed = m.calendarMarks([
+    notice(
+      "missing_required_field",
+      { filename: "calendar_dates.txt", csvRowNumber: 7, fieldName: "exception_type" },
+      { rowKey: { service_id: "SV", date: "2026-07-04" } },
+    ),
+  ])
+  assert.deepEqual(m.markedExceptionDates(calendar, typed), ["20260704"])
+  assert.deepEqual(m.markedExceptionDates(calendar, null), [])
+  // A gap marks the removed dates inside it, as listed.
+  const gap = m.calendarMarks([
+    notice("big_gap_in_service", {
+      serviceId: "SV",
+      gapStartDate: "20260701",
+      gapEndDate: "20260710",
+      gapDurationDays: 9,
+    }),
+  ])
+  assert.deepEqual(m.markedExceptionDates(calendar, gap), ["20260704"])
+})

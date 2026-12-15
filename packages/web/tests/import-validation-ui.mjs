@@ -8769,6 +8769,9 @@ try {
             ["invalid_date", "calendar.txt", 3],
             ["invalid_date", "calendar.txt", 4],
             ["invalid_date", "calendar_dates.txt", 4],
+            // Review round 7, R7-1: a dashed date and a 13th month in calendar_dates.txt.
+            ["invalid_date", "calendar_dates.txt", 5],
+            ["invalid_date", "calendar_dates.txt", 6],
             ["unexpected_enum_value", "calendar.txt", 3],
           ]) {
             assert.ok(
@@ -8872,6 +8875,35 @@ try {
               dv.svMarks.some((mark) => mark.text.includes(String(n.fields.fieldValue))),
               `SV: ${n.fields.fieldValue} as written in a mark`,
             )
+          // Review round 7, R7-1: the lists show calendar_dates.txt dates as the feed has them. One
+          // that is no GTFS date is text (no <time>, data-as-written), marked when a notice names it;
+          // a valid one reads as a date, unmarked.
+          dv.svList = await page
+            .locator("[data-service-calendar]:visible [data-exception-date]")
+            .evaluateAll((els) =>
+              els.map((el) => ({
+                date: el.dataset.exceptionDate,
+                text: el.textContent.trim(),
+                asWritten: el.querySelector("[data-as-written]") !== null,
+                time: el.querySelector("time")?.getAttribute("datetime") ?? null,
+                marked: el.closest("[data-notice-highlight]") !== null,
+              })),
+            )
+          const listedAs = (date) => dv.svList.find((item) => item.date === date)
+          for (const date of ["2026-12-25", "2026-13-01", "2026010", "20260229"]) {
+            assert.deepEqual(
+              listedAs(date),
+              { date, text: date, asWritten: true, time: null, marked: true },
+              `${trips}: ${date} listed as written, marked: ${JSON.stringify(dv.svList)}`,
+            )
+          }
+          assert.deepEqual(listedAs("20260704"), {
+            date: "20260704",
+            text: "4 Jul 2026",
+            asWritten: false,
+            time: "2026-07-04",
+            marked: false,
+          })
           await s.shot(page, `82-${trips}-sv-1280`, undefined, true)
           await page.setViewportSize({ width: 390, height: 844 })
           await page.waitForTimeout(500)

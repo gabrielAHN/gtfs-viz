@@ -433,7 +433,8 @@ test("exceptions: sorted, the dates that parse and the ones that do not", () => 
     }),
   )
   assert.deepEqual(cal.added, ["20260101", "20260301"])
-  assert.deepEqual(cal.removed, ["20260704", "20261225", "soon"])
+  // A date that is no GTFS date is kept as the feed has it (review round 7, R7-1: serviceless.test.mjs).
+  assert.deepEqual(cal.removed, ["2026-12-25", "20260704", "soon"])
 })
 
 test("more than six exceptions are collapsed to a count", () => {
