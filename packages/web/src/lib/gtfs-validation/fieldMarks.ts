@@ -159,6 +159,21 @@ const calendarFound = (notice: NoticeRow): Found => {
   return none
 }
 
+// The dates (8 digits) among `dates` that fall inside a gap, both ends included, once each: for
+// big_gap_in_service the removed exception dates (calendar_dates exception_type 2) that make the gap.
+export const datesInGaps = (gaps: readonly ServiceGap[], dates: readonly string[]): string[] => {
+  const found: string[] = []
+  for (const gap of gaps) {
+    const [from, to] = [gtfsDigits(gap.start), gtfsDigits(gap.end)].sort() as [string, string]
+    if (!from || !to) continue
+    for (const date of dates) {
+      const digits = gtfsDigits(date)
+      if (digits && digits >= from && digits <= to && !found.includes(digits)) found.push(digits)
+    }
+  }
+  return found
+}
+
 // The calendar fields the notices (all of one code, about one service) are about; null when they
 // name none the strip shows.
 export const calendarMarks = (notices: readonly NoticeRow[]): CalendarMarks | null => {

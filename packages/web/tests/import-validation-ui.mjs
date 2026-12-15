@@ -7482,6 +7482,8 @@ try {
         return {
           code: el.getAttribute("data-notice-highlight"),
           field: el.getAttribute("data-calendar-field") ?? el.getAttribute("data-field"),
+          date:
+            el.querySelector("[data-exception-date]")?.getAttribute("data-exception-date") ?? null,
           text: el.innerText.replace(/\s+/g, " ").trim(),
           icon: icon?.getAttribute("aria-label") ?? null,
           barWidth: parseFloat(style.borderLeftWidth),
@@ -7863,6 +7865,26 @@ try {
         assert.equal(d.nycMarks[0].inView, true)
         assert.match(d.nycMarks[0].text, /^Ended \d{1,2} [A-Z][a-z]{2} \d{4}$/)
         await markShots(s, page, "73-nyc", 1, (d.nycLooks = {}))
+
+        // ---- the same feed's Saturday service: a gap, and the removed dates inside it ----------
+        const saturday = "ASP26GEN-1039-Saturday-00_C63"
+        const gapCode = "big_gap_in_service"
+        const gap = await storedNoticeFor(page, gapCode, "serviceId", saturday)
+        assert.ok(gap, `the validator reports ${gapCode} for ${saturday}`)
+        d.nycGap = gap.fields
+        await clickOpen(page, gapCode, `Open service ${saturday}`)
+        await landed(page, new RegExp(`SERVICE ${saturday}`), 180_000)
+        await page.locator("[data-service-calendar]:visible").waitFor({ timeout: 60_000 })
+        const satStrip = (d.nycSat = await readStrip(page))
+        const satMarks = (d.nycSatMarks = await marksOnScreen(page))
+        assert.equal(satMarks.filter((mark) => mark.field === "gap").length, 1)
+        assert.deepEqual(
+          satMarks.filter((mark) => mark.field === "exception_date").map((mark) => mark.date),
+          ["20260530", "20260606"],
+          "30 May and 6 Jun are the removed dates inside the gap",
+        )
+        assert.ok(satStrip.dates.includes("20260530"), "the dates are listed (unfolded) on arrival")
+        await s.shot(page, "73-nyc-saturday-1280", undefined, true)
       } finally {
         await session.context.close()
       }
@@ -8165,6 +8187,117 @@ try {
         await s.shot(page, "74b-r4-1280", undefined, true)
       } finally {
         await session.context.close()
+      }
+    },
+  )
+  await scenario(
+    "74c a service no trip uses: /routes/service?selectedServiceId=<id> with no route shows the service's panel (title, calendar strip with its marks, status open on the notice, the note)",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const { unusedServiceZip } = await import("./helpers/calendar-feed.mjs")
+      const zip = join(outDir, "unused-service.zip")
+      await writeFile(zip, await unusedServiceZip())
+      const { page, context } = await openApp()
+      try {
+        await upload(page, zip)
+        await waitForApp(page)
+        const stored = await storedNotices(page)
+        for (const [code, id] of [
+          ["expired_calendar", "SV_UNUSED"],
+          ["big_gap_in_service", "SV_UNUSED_GAP"],
+        ]) {
+          assert.ok(
+            stored.some((n) => n.code === code && n.fields.serviceId === id),
+            `the validator reports ${code} for ${id}`,
+          )
+        }
+        const open = async (id, code, subject = `service%3A${id}`) => {
+          await nav(
+            page,
+            `/routes/service?selectedServiceId=${id}&noticeCode=${code}&noticeSubject=${subject}`,
+          )
+          await page.waitForTimeout(500)
+          assert.equal(new URL(page.url()).pathname, "/routes/service", "no redirect away")
+        }
+        const panel = async () => {
+          await page.locator("[data-service-panel]:visible").waitFor({ timeout: 60_000 })
+          await page.locator("[data-service-calendar]:visible").waitFor({ timeout: 60_000 })
+          return page.locator("[data-service-panel]:visible").evaluate((el) => ({
+            title: el.querySelector("h2")?.innerText.trim() ?? null,
+            note: el.querySelector("[data-service-note]")?.innerText.trim() ?? null,
+            id: el.getAttribute("data-service-panel"),
+          }))
+        }
+
+        // ---- expired_calendar: the end date marked, the status open on the notice ----------------
+        {
+          const code = "expired_calendar"
+          await open("SV_UNUSED", code)
+          d.expired = await panel()
+          assert.equal(d.expired.title, "Service SV_UNUSED")
+          assert.equal(d.expired.id, "SV_UNUSED")
+          assert.equal(d.expired.note, "No trip uses this service")
+          const strip = (d.expiredStrip = await readStrip(page))
+          assert.match(strip.start, /^Start 1 Jan 2026$/)
+          assert.match(strip.end, /^Ended 30 Jun 2026$/)
+          const marks = await marksOnScreen(page)
+          assert.deepEqual(
+            marks.map((mark) => [mark.code, mark.field, mark.icon]),
+            [[code, "end_date", "Warning: Expired calendar"]],
+          )
+          assert.ok(marks[0].inView)
+          d.status = await statusListing(page, code, "service:SV_UNUSED")
+          assert.equal(d.status.expanded, "true", "open on arrival")
+          assert.equal(d.status.focus, code)
+          assert.equal(d.status.items[0], `service:SV_UNUSED ${code}`)
+          await markShots(s, page, "74c-expired", 1, (d.expiredLooks = {}))
+        }
+
+        // ---- big_gap_in_service: the gap and the removed dates inside it, listed ---------------
+        {
+          const code = "big_gap_in_service"
+          await open("SV_UNUSED_GAP", code)
+          d.gap = await panel()
+          assert.equal(d.gap.title, "Service SV_UNUSED_GAP")
+          const strip = (d.gapStrip = await readStrip(page))
+          assert.deepEqual(strip.toggle, { text: "Hide dates", expanded: "true" })
+          const marks = await marksOnScreen(page)
+          assert.equal(marks.filter((mark) => mark.field === "gap").length, 1)
+          assert.equal(marks.filter((mark) => mark.field === "exception_date").length, 15)
+          assert.equal(marks.length, 16)
+          d.gapStatus = await statusListing(page, code, "service:SV_UNUSED_GAP")
+          assert.equal(d.gapStatus.expanded, "true")
+          await s.shot(page, "74c-gap-1280", undefined, true)
+          await page.setViewportSize({ width: 390, height: 844 })
+          await page.waitForTimeout(400)
+          const narrow = await readStrip(page)
+          assert.ok(narrow.overflow[0] <= narrow.overflow[1], "no sideways scroll at 390")
+          await s.shot(page, "74c-gap-390", undefined, true)
+          await page.setViewportSize({ width: 1280, height: 900 })
+        }
+
+        // ---- a foreign code, another subject, an unknown service: nothing marked ----------------
+        {
+          await open("SV_UNUSED", "route_color_contrast")
+          d.foreign = await panel()
+          await noMarks(page, "a foreign noticeCode")
+          await open("SV_UNUSED", "expired_calendar", "service%3ASV_UNUSED_GAP")
+          await panel()
+          await noMarks(page, "a notice about another service")
+          await open("SV_NOPE", "expired_calendar")
+          await page.getByText("Service SV_NOPE is not in this feed").waitFor({ timeout: 60_000 })
+          assert.equal(await page.locator("[data-service-calendar]:visible").count(), 0)
+          await nav(page, "/routes/service?selectedServiceId=SV_UNUSED")
+          d.plain = await panel()
+          await noMarks(page, "no notice linked")
+        }
+
+        // ---- a service a trip uses, opened under its route: the route's page as before -----------
+        await nav(page, "/routes/service?selectedRouteId=R1&selectedServiceId=SV_OLD")
+        await landed(page, /SERVICE SV_OLD/)
+        assert.equal(await page.locator("[data-service-panel]").count(), 0)
+      } finally {
+        await context.close()
       }
     },
   )

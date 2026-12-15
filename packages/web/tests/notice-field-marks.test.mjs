@@ -774,3 +774,27 @@ test("on the database's route: the columns it has show its own value, the others
     "Network ID",
   ])
 })
+
+// ---- big_gap_in_service: the removed exception dates inside the gap -------------------------------
+
+test("the removed dates inside a gap are the ones to mark (both ends included)", () => {
+  const gaps = [{ start: "20260227", end: "20260323", days: 23 }]
+  const removed = ["20260130", "20260227", "20260302", "20260320", "20260323", "20260324", "soon"]
+  assert.deepEqual(m.datesInGaps(gaps, removed), ["20260227", "20260302", "20260320", "20260323"])
+  assert.deepEqual(m.datesInGaps(gaps, []), [])
+  assert.deepEqual(m.datesInGaps([], removed), [])
+  const two = [
+    { start: "20260105", end: "20260108", days: 4 },
+    { start: "20260530", end: "20260606", days: 8 },
+  ]
+  assert.deepEqual(
+    m.datesInGaps(two, ["20260106", "20260530", "20260606", "20260607"]),
+    ["20260106", "20260530", "20260606"],
+    "each gap on its own, once, in order",
+  )
+  assert.deepEqual(
+    m.datesInGaps([{ start: "20260320", end: "20260302", days: null }], ["20260310"]),
+    ["20260310"],
+    "a gap given back to front is still between its two dates",
+  )
+})
