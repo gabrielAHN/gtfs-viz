@@ -7631,7 +7631,9 @@ try {
       // The card draws the stop and the shape (a map canvas) and says which ids it marks.
       const preview = page.locator('[data-notice-highlight][data-notice-mark="map"]').first()
       await preview.locator("canvas").first().waitFor({ timeout: 60_000 })
-      d.highlight = await preview.getAttribute("data-highlight-from")
+      d.highlight = await preview
+        .locator('[data-testid="notice-map-preview"]')
+        .getAttribute("data-highlight-from")
       assert.equal(d.highlight, "G3")
       await statusListing(page, code, "trip:TA1")
       d.looks = await markLooks(s, page, code, "76-shape")

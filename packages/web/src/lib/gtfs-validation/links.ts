@@ -7,6 +7,7 @@
 // lib/duckdb/DataFetching/fetchValidationLinks.ts reads from the app's current data, edits included.
 import { entityKey, parseEntityKey, subjectLabel, type EntityRef } from "./entities"
 import { noticeFocusSearch } from "./noticeFocus"
+import { MAP_VIEW_CODES } from "./tripNoticeMarks"
 
 // A TanStack Router target: `to` is the route's path pattern (with `$param`s in `params`).
 export type LinkTarget = {
@@ -158,8 +159,15 @@ const stopTarget = (id: string, lookup: LinkLookup, code?: string): LinkTarget |
   return { to: "/stops/map", search: { selectedStopId: id } }
 }
 
-const tripTarget = (id: string, lookup: LinkLookup): LinkTarget | null =>
-  lookup.trips.has(id) ? { to: "/trips/table", search: { selectedTripId: id } } : null
+// A trip's landing. A notice about the trip against its shape, or about a shape opened through the
+// trip (tripNoticeMarks.ts group C), opens the trip's Map, which draws the stop or shape point at
+// fault; the others the Timetable (no `view`, as before). Without stop times the trips view has no
+// tabs, so the trip opens as before.
+const tripTarget = (id: string, lookup: LinkLookup, code?: string): LinkTarget | null => {
+  if (!lookup.trips.has(id)) return null
+  const map = code !== undefined && MAP_VIEW_CODES.has(code) && lookup.stopTimesImported
+  return { to: "/trips/table", search: { selectedTripId: id, ...(map ? { view: "map" } : {}) } }
+}
 
 // The view that best shows the entity, or null when there is none: the entity no longer exists
 // (deleted, or a foreign key's missing parent), nothing in the dataset uses it (an unused shape,
@@ -175,7 +183,7 @@ export const noticeLinkTarget = (
     case "stop":
       return stopTarget(ref.id, lookup, code)
     case "trip":
-      return tripTarget(ref.id, lookup)
+      return tripTarget(ref.id, lookup, code)
     case "route":
       return lookup.routes.has(ref.id)
         ? { to: "/routes/route/$routeId", params: { routeId: ref.id } }
@@ -191,7 +199,7 @@ export const noticeLinkTarget = (
     }
     case "shape": {
       const tripId = lookup.shapeTrips.get(ref.id)
-      const target = tripId === undefined ? null : tripTarget(tripId, lookup)
+      const target = tripId === undefined ? null : tripTarget(tripId, lookup, code)
       // The trips view has no shape page: the notice opens a trip that uses the shape, and says so.
       // The trip's selection status also lists its shape's notices, under the shape's name.
       return target

@@ -75,7 +75,7 @@ test("the group of each code", () => {
   assert.equal(m.tripNoticeGroup("point_near_pole", "shapes.txt"), "C")
   assert.equal(m.tripNoticeGroup("point_near_pole", "stops.txt"), null)
   assert.equal(m.tripNoticeGroup("invalid_time", "stop_times.txt"), "B")
-  assert.equal(m.tripNoticeGroup("forbidden_arrival_or_departure_time", null), null)
+  assert.equal(m.tripNoticeGroup("forbidden_arrival_or_departure_time", null), "B")
   assert.equal(m.tripNoticeGroup("missing_recommended_field", "trips.txt"), "D")
   assert.equal(m.tripNoticeGroup("invalid_url", "routes.txt"), null)
   assert.equal(m.tripNoticeGroup("location_with_unexpected_stop_time", null), null)

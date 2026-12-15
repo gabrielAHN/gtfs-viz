@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Link } from "@tanstack/react-router"
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import {
@@ -54,6 +54,7 @@ import { TripsHeader } from "./Header"
 import { useTripColumns } from "./TripColumns"
 import { StopEditPanel } from "./StopEditPanel"
 import { TripStatus } from "@/client/ValidationReport/SubjectStatus"
+import { MarkedField, NoticeMapCard, useScrollToMark, useTripNoticeMarks } from "./NoticeMarks"
 import { RerouteTripDialog } from "./RerouteTripDialog"
 
 function AllTrips({ allTrips, tripTimeBounds, hasStopTimes, search, updateSearch }: AllTripsProps) {
@@ -278,6 +279,31 @@ function AllTrips({ allTrips, tripTimeBounds, hasStopTimes, search, updateSearch
     enabled: !!conn && !!selectedTripId && !!initialized,
     retry: false,
   })
+
+  // The notice an Open link came from, marked when it is about this trip (NoticeMarks.tsx).
+  const noticeMarks = useTripNoticeMarks(
+    selectedTrip ? String(selectedTrip.trip_id) : null,
+    stopTimes,
+  )
+  const markedFields = new Map(noticeMarks.fields.map((f) => [f.field, f]))
+  const markedRowCount = noticeMarks.rows.size
+  useScrollToMark(
+    noticeMarks.code,
+    `${noticeMarks.code}|${selectedTripId}|${tripView}`,
+    !stopTimesLoading &&
+      (tripView === "map"
+        ? noticeMarks.notices.some((n) => n.geometry)
+        : markedRowCount > 0 || noticeMarks.fields.length > 0),
+  )
+
+  // A link that opens this view again with another tab (a notice's Open link) selects that tab.
+  const searchView = search.view === "timeline" || search.view === "map" ? search.view : "timetable"
+  const lastSearchView = useRef(searchView)
+  useEffect(() => {
+    if (lastSearchView.current === searchView) return
+    lastSearchView.current = searchView
+    setTripView(searchView)
+  }, [searchView])
 
   const {
     data: rerouteRoutes = [],
@@ -1220,14 +1246,20 @@ function AllTrips({ allTrips, tripTimeBounds, hasStopTimes, search, updateSearch
                   {formatTripTime(selectedTrip.last_arrival_seconds) || "\u2014"}
                 </div>
               </div>
-              <div>
-                <span className="text-xs text-muted-foreground">Headsign</span>
-                <div
-                  className={`font-medium ${!selectedTrip.trip_headsign ? "text-muted-foreground/50" : ""}`}
-                >
+              {markedFields.has("trip_headsign") ? (
+                <MarkedField field="trip_headsign" mark={markedFields.get("trip_headsign")!.mark}>
                   {selectedTrip.trip_headsign || "\u2014"}
+                </MarkedField>
+              ) : (
+                <div>
+                  <span className="text-xs text-muted-foreground">Headsign</span>
+                  <div
+                    className={`font-medium ${!selectedTrip.trip_headsign ? "text-muted-foreground/50" : ""}`}
+                  >
+                    {selectedTrip.trip_headsign || "\u2014"}
+                  </div>
                 </div>
-              </div>
+              )}
               {selectedTrip.route_name && (
                 <div>
                   <span className="text-xs text-muted-foreground">Route</span>
@@ -1259,16 +1291,30 @@ function AllTrips({ allTrips, tripTimeBounds, hasStopTimes, search, updateSearch
                   </div>
                 </div>
               )}
-              <div>
-                <span className="text-xs text-muted-foreground">
-                  {stopView === "stations" ? "Stations" : "Stops"}
-                </span>
-                <div
-                  className={`font-medium ${stopTimes.length === 0 ? "text-muted-foreground/50" : ""}`}
-                >
+              {markedFields.has("stop_times") ? (
+                <MarkedField field="stop_times" mark={markedFields.get("stop_times")!.mark}>
                   {stopTimesLoading ? "..." : stopTimes.length}
+                </MarkedField>
+              ) : (
+                <div>
+                  <span className="text-xs text-muted-foreground">
+                    {stopView === "stations" ? "Stations" : "Stops"}
+                  </span>
+                  <div
+                    className={`font-medium ${stopTimes.length === 0 ? "text-muted-foreground/50" : ""}`}
+                  >
+                    {stopTimesLoading ? "..." : stopTimes.length}
+                  </div>
                 </div>
-              </div>
+              )}
+              {/* A field the summary does not show, when a notice is about it. */}
+              {noticeMarks.fields
+                .filter((f) => f.field !== "trip_headsign" && f.field !== "stop_times")
+                .map((f) => (
+                  <MarkedField key={f.field} field={f.field} mark={f.mark}>
+                    {f.value ?? "\u2014"}
+                  </MarkedField>
+                ))}
             </div>
           )}
 
@@ -1500,25 +1546,28 @@ function AllTrips({ allTrips, tripTimeBounds, hasStopTimes, search, updateSearch
             compareLoading && compareTrips.length > 0 ? (
               <Skeleton className="h-[50vh] w-full" />
             ) : (
-              <TripMap
-                trips={[
-                  { trip: selectedTrip, stopTimes },
-                  ...compareTrips.map((ct) => ({
-                    trip: ct,
-                    stopTimes: compareStopTimesMap[ct.trip_id] || [],
-                  })),
-                ]}
-                offsetPaths={compareOffsetPaths}
-                selectedStopIdx={viewSelectedIdx}
-                onSelectStop={setViewSelectedIdx}
-                zoomToStopRef={zoomToStopRef}
-                onClickAnyStop={(info) => {
-                  setViewSelectedIdx(info.stopIdx)
-                  setViewSelectedTripIdx(info.tripIdx)
-                }}
-                hiddenTripIndices={hiddenTripIndices}
-                onToggleTripVisibility={toggleTripVisibility}
-              />
+              <>
+                <NoticeMapCard marks={noticeMarks} tripId={String(selectedTrip.trip_id)} />
+                <TripMap
+                  trips={[
+                    { trip: selectedTrip, stopTimes },
+                    ...compareTrips.map((ct) => ({
+                      trip: ct,
+                      stopTimes: compareStopTimesMap[ct.trip_id] || [],
+                    })),
+                  ]}
+                  offsetPaths={compareOffsetPaths}
+                  selectedStopIdx={viewSelectedIdx}
+                  onSelectStop={setViewSelectedIdx}
+                  zoomToStopRef={zoomToStopRef}
+                  onClickAnyStop={(info) => {
+                    setViewSelectedIdx(info.stopIdx)
+                    setViewSelectedTripIdx(info.tripIdx)
+                  }}
+                  hiddenTripIndices={hiddenTripIndices}
+                  onToggleTripVisibility={toggleTripVisibility}
+                />
+              </>
             )
           ) : tripView === "timeline" ? (
             compareLoading && compareTrips.length > 0 ? (
@@ -1730,7 +1779,7 @@ function AllTrips({ allTrips, tripTimeBounds, hasStopTimes, search, updateSearch
               </>
             )
           ) : stopTimes.length > 0 ? (
-            <Timetable stopTimes={stopTimes} view={stopView} />
+            <Timetable stopTimes={stopTimes} view={stopView} marks={noticeMarks.rows} />
           ) : null}
         </div>
       )}

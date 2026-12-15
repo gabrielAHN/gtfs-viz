@@ -1,7 +1,7 @@
 // The map of a notice about stops, a stop and its shape, or shape points: the shape as a line, the
 // stops or points the notice names highlighted and labelled, the point each stop matched on the
 // shape. The same map components as the trip map (MapContainer, DeckglMap), fitted to the points.
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { LineLayer, PathLayer, ScatterplotLayer, TextLayer } from "@deck.gl/layers"
 import MapContainer from "@/components/maps/MapContainer"
 import DeckglMap from "@/components/maps/DeckglMap.lazy"
@@ -71,6 +71,26 @@ export default function PreviewPointsMap({
 }) {
   const { theme } = useThemeContext()
   const isDark = theme === "dark"
+  // The map's own size (it is narrower than MAP_WIDTH on a phone): the fit keeps every marked point
+  // inside it.
+  const frame = useRef<HTMLDivElement>(null)
+  const [size, setSize] = useState<{ width: number; height: number } | null>(null)
+  useEffect(() => {
+    const el = frame.current
+    if (!el) return
+    const measure = () =>
+      el.clientWidth > 0 && el.clientHeight > 0
+        ? setSize((prev) =>
+            prev?.width === el.clientWidth && prev?.height === el.clientHeight
+              ? prev
+              : { width: el.clientWidth, height: el.clientHeight },
+          )
+        : undefined
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
   const fit = useMemo(() => {
     // Fit the marked points and their matches; the shape is context, however long it is.
     const marked = [...preview.points.filter((p) => p.role === "highlight"), ...preview.matches]
@@ -80,9 +100,10 @@ export default function PreviewPointsMap({
         : preview.shape
           ? preview.shape.map(([lon, lat]) => ({ lat, lon }))
           : preview.points
-    return fitView(basis)
-  }, [preview])
+    return fitView(basis, size?.width, size?.height)
+  }, [preview, size])
   const [viewState, setViewState] = useState<any>(fit.viewState)
+  useEffect(() => setViewState(fit.viewState), [fit])
 
   const layers = useMemo(() => {
     const list: any[] = []
@@ -223,7 +244,7 @@ export default function PreviewPointsMap({
         )}
       </div>
       <div className="rounded-md border shadow-sm">
-        <div className={`${heightClassName} overflow-hidden`}>
+        <div ref={frame} className={`${heightClassName} overflow-hidden`}>
           <MapContainer instructionText="Drag to move, scroll to zoom">
             <div className="h-full w-full">
               <DeckglMap
