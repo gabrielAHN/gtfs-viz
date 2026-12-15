@@ -5603,6 +5603,37 @@ try {
         ])
         await page.keyboard.press("Escape")
         await examples.waitFor({ state: "detached", timeout: 10_000 })
+        // Closing returns focus to the Examples button, and Radix's focus scope does it once more in a
+        // timer after the menu unmounts: a focus moved before that timer runs is taken back (the
+        // flake: Tab or Enter then acted from the Examples button). Wait until focus is on the
+        // button and has stayed there for 300 ms with no focus change.
+        d.refocus = await page.evaluate(
+          () =>
+            new Promise((resolve) => {
+              const started = performance.now()
+              let changed = performance.now()
+              let moves = 0
+              const onFocus = () => {
+                changed = performance.now()
+                moves++
+              }
+              document.addEventListener("focusin", onFocus, true)
+              const check = () => {
+                const now = performance.now()
+                const onButton = document.activeElement?.textContent?.trim() === "Examples"
+                if ((onButton && now - changed >= 300) || now - started > 5000) {
+                  document.removeEventListener("focusin", onFocus, true)
+                  resolve({ onButton, moves, ms: Math.round(now - started) })
+                } else setTimeout(check, 50)
+              }
+              setTimeout(check, 50)
+            }),
+        )
+        assert.equal(
+          d.refocus.onButton,
+          true,
+          `focus back on Examples: ${JSON.stringify(d.refocus)}`,
+        )
 
         // Choose file by keyboard: Tab from the (empty) URL field, a focus ring, Enter opens the picker.
         await page.getByRole("textbox", { name: "Paste a GTFS zip URL", exact: true }).focus()
@@ -5614,6 +5645,11 @@ try {
         assert.equal(d.focused.name, "Choose file")
         assert.notEqual(d.focused.ring, "none", "a focus ring")
         await s.shot(page, "53-dropzone-focus")
+        // Still on Choose file when Enter is pressed (the screenshot takes time).
+        assert.equal(
+          await page.evaluate(() => document.activeElement?.textContent?.trim()),
+          "Choose file",
+        )
         const chooser = page.waitForEvent("filechooser", { timeout: 10_000 })
         await page.keyboard.press("Enter")
         d.chooserOpened = Boolean(await chooser)
@@ -5631,8 +5667,17 @@ try {
         const zone = page.getByTestId("import-bar")
         await zone.dispatchEvent("dragenter", { dataTransfer })
         await zone.dispatchEvent("dragover", { dataTransfer })
-        d.dragging = await page.getByTestId("drop-overlay").isVisible()
+        // The overlay is React state set by a window listener: it shows on the next render, which
+        // isVisible() does not wait for (the flake: false under load). Nothing ends the drag here,
+        // so it must show and stay.
+        d.dragging = await page
+          .getByTestId("drop-overlay")
+          .waitFor({ state: "visible", timeout: 5_000 })
+          .then(() => true)
+          .catch(() => false)
         assert.equal(d.dragging, true)
+        await page.waitForTimeout(300)
+        assert.equal(await page.getByTestId("drop-overlay").isVisible(), true, "the overlay stays")
         await s.shot(page, "53-dropzone-dragging")
         await zone.dispatchEvent("drop", { dataTransfer })
         await page
