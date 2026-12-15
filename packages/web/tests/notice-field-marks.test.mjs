@@ -1,0 +1,494 @@
+// Which field of a service's calendar or a route a validation notice is about, so the route views mark
+// it on arrival from an Open link (src/lib/gtfs-validation/fieldMarks.ts), and how the service tab's
+// Calendar strip reads a service's row (src/lib/serviceCalendar.ts). Pure: notices and rows in, the
+// fields to mark and the text to show out.
+import assert from "node:assert/strict"
+import { fileURLToPath } from "node:url"
+import test from "node:test"
+import { build } from "esbuild"
+
+const src = fileURLToPath(new URL("../src", import.meta.url))
+const load = async (entry) => {
+  const result = await build({
+    entryPoints: [`${src}/${entry}`],
+    bundle: true,
+    format: "esm",
+    platform: "neutral",
+    write: false,
+    alias: { "@": src },
+  })
+  return import(
+    `data:text/javascript;base64,${Buffer.from(result.outputFiles[0].contents).toString("base64")}`
+  )
+}
+const m = await load("lib/gtfs-validation/fieldMarks.ts")
+const c = await load("lib/serviceCalendar.ts")
+
+// A stored notice: its row columns and the extension's notice fields.
+const notice = (code, fields = {}, extra = {}) => ({
+  code,
+  severity: extra.severity ?? "WARNING",
+  filename: extra.filename ?? fields.filename ?? null,
+  csvRowNumber: fields.csvRowNumber ?? null,
+  notice: JSON.stringify(fields),
+  ...(extra.rowKey ? { rowKey: extra.rowKey } : {}),
+})
+const fieldsOf = (marks) => [...marks.fields].sort()
+
+// ---- which notices are at fault for the arrival -----------------------------------------------
+
+const svc = { kind: "service", id: "SV" }
+const focus = (code, subject = svc) => ({ code, subject })
+
+test("only the notices of the linked code about the linked subject are at fault", () => {
+  const a = notice("expired_calendar", { serviceId: "SV", csvRowNumber: 2 })
+  const b = notice("big_gap_in_service", { serviceId: "SV" })
+  assert.deepEqual(m.noticesAtFault([a, b], focus("expired_calendar"), svc), [a])
+  assert.deepEqual(m.noticesAtFault([a, b], null, svc), [], "no focus: nothing")
+  assert.deepEqual(
+    m.noticesAtFault([a, b], focus("expired_calendar", { kind: "service", id: "OTHER" }), svc),
+    [],
+    "a notice about another service",
+  )
+  assert.deepEqual(m.noticesAtFault([a, b], focus("route_color_contrast"), svc), [], "foreign code")
+  assert.deepEqual(m.noticesAtFault([], focus("expired_calendar"), svc), [])
+})
+
+test("the mark's severity is the worst of the notices", () => {
+  const warn = notice("x", {}, { severity: "WARNING" })
+  const err = notice("x", {}, { severity: "ERROR" })
+  const info = notice("x", {}, { severity: "INFO" })
+  assert.equal(m.markSeverity([info, warn]), "WARNING")
+  assert.equal(m.markSeverity([info, err, warn]), "ERROR")
+  assert.equal(m.markSeverity([info]), "INFO")
+  assert.equal(m.markSeverity([notice("x", {}, { severity: "odd" })]), "INFO")
+})
+
+// ---- group A: the calendar's field -----------------------------------------------------------
+
+test("expired_calendar marks the end date", () => {
+  const marks = m.calendarMarks([notice("expired_calendar", { serviceId: "SV", csvRowNumber: 2 })])
+  assert.equal(marks.code, "expired_calendar")
+  assert.equal(marks.severity, "WARNING")
+  assert.deepEqual(fieldsOf(marks), ["end_date"])
+  assert.deepEqual(marks.gaps, [])
+  assert.equal(marks.dates.size, 0)
+})
+
+test("service_extends_far_in_the_future marks the end date too", () => {
+  const marks = m.calendarMarks([
+    notice("service_extends_far_in_the_future", {
+      serviceId: "SV",
+      serviceWindowEndDate: "2028-12-01",
+    }),
+  ])
+  assert.deepEqual(fieldsOf(marks), ["end_date"])
+})
+
+test("big_gap_in_service names its gap's two dates; without them the dates are marked", () => {
+  const marks = m.calendarMarks([
+    notice("big_gap_in_service", {
+      serviceId: "GAP14",
+      gapStartDate: "2026-01-12",
+      gapEndDate: "2026-01-27",
+      gapDurationDays: 14,
+    }),
+    notice("big_gap_in_service", {
+      serviceId: "GAP14",
+      gapStartDate: "2026-03-01",
+      gapEndDate: "2026-03-20",
+      gapDurationDays: 18,
+    }),
+  ])
+  assert.deepEqual(fieldsOf(marks), [])
+  assert.deepEqual(marks.gaps, [
+    { start: "20260112", end: "20260127", days: 14 },
+    { start: "20260301", end: "20260320", days: 18 },
+  ])
+  assert.deepEqual([...marks.dates].sort(), ["20260112", "20260127", "20260301", "20260320"])
+  const bare = m.calendarMarks([notice("big_gap_in_service", { serviceId: "GAP14" })])
+  assert.deepEqual(fieldsOf(bare), ["dates"])
+  assert.deepEqual(bare.gaps, [])
+  const odd = m.calendarMarks([
+    notice("big_gap_in_service", { serviceId: "G", gapStartDate: "soon", gapEndDate: "later" }),
+  ])
+  assert.deepEqual(fieldsOf(odd), ["dates"], "dates that do not parse are not guessed")
+})
+
+test("service_has_no_active_day_of_the_week marks the weekdays", () => {
+  const marks = m.calendarMarks([
+    notice("service_has_no_active_day_of_the_week", { serviceId: "NOACT", csvRowNumber: 3 }),
+  ])
+  assert.deepEqual(fieldsOf(marks), ["weekdays"])
+})
+
+test("a row of calendar.txt: the field it names", () => {
+  const field = (code, fieldName, extra = {}) =>
+    fieldsOf(
+      m.calendarMarks([
+        notice(code, { filename: "calendar.txt", csvRowNumber: 3, fieldName, ...extra }),
+      ]),
+    )
+  assert.deepEqual(field("invalid_date", "end_date", { fieldValue: "2026-12-31" }), ["end_date"])
+  assert.deepEqual(field("invalid_date", "start_date", { fieldValue: "x" }), ["start_date"])
+  assert.deepEqual(field("unexpected_enum_value", "monday", { fieldValue: 2 }), ["monday"])
+  assert.deepEqual(field("invalid_integer", "sunday", { fieldValue: "x" }), ["sunday"])
+  assert.deepEqual(field("missing_required_field", "end_date"), ["end_date"])
+  assert.deepEqual(field("non_ascii_or_non_printable_char", "service_id"), ["service_id"])
+  assert.deepEqual(field("leading_or_trailing_whitespaces", "service_id"), ["service_id"])
+  assert.equal(
+    m.calendarMarks([
+      notice("unknown_column", { filename: "calendar.txt", fieldName: "holiday_name", index: 11 }),
+    ]),
+    null,
+    "a column the strip does not show",
+  )
+})
+
+test("start_and_end_range_out_of_order on calendar.txt marks both ends", () => {
+  const marks = m.calendarMarks([
+    notice("start_and_end_range_out_of_order", {
+      filename: "calendar.txt",
+      csvRowNumber: 3,
+      entityId: "SV2",
+      startFieldName: "start_date",
+      startValue: "20270101",
+      endFieldName: "end_date",
+      endValue: "20260101",
+    }),
+  ])
+  assert.deepEqual(fieldsOf(marks), ["end_date", "start_date"])
+})
+
+test("duplicate_key: the service id of calendar.txt; the date of calendar_dates.txt", () => {
+  const cal = m.calendarMarks([
+    notice("duplicate_key", {
+      filename: "calendar.txt",
+      fieldName1: "service_id",
+      fieldValue1: "SV",
+      oldCsvRowNumber: 2,
+      newCsvRowNumber: 3,
+    }),
+  ])
+  assert.deepEqual(fieldsOf(cal), ["service_id"])
+  const dates = m.calendarMarks([
+    notice("duplicate_key", {
+      filename: "calendar_dates.txt",
+      fieldName1: "service_id,date",
+      fieldValue1: "SV,20260105",
+      oldCsvRowNumber: 2,
+      newCsvRowNumber: 4,
+    }),
+  ])
+  assert.deepEqual(fieldsOf(dates), ["exceptions"])
+  assert.deepEqual([...dates.dates], ["20260105"])
+})
+
+test("a row of calendar_dates.txt: the date it names, or the exception type", () => {
+  const date = m.calendarMarks([
+    notice(
+      "invalid_date",
+      {
+        filename: "calendar_dates.txt",
+        csvRowNumber: 2,
+        fieldName: "date",
+        fieldValue: "20260229",
+      },
+      { rowKey: { service_id: "SV", date: "20260229" } },
+    ),
+  ])
+  assert.deepEqual(fieldsOf(date), ["exceptions"])
+  assert.deepEqual([...date.dates], ["20260229"])
+  // The import reads the validator's typed date (2026-12-01); a recheck the CSV text (20261201).
+  const typed = m.calendarMarks([
+    notice(
+      "missing_required_field",
+      { filename: "calendar_dates.txt", csvRowNumber: 2, fieldName: "exception_type" },
+      { rowKey: { service_id: "SV", date: "2026-12-01" } },
+    ),
+  ])
+  assert.deepEqual(fieldsOf(typed), ["exceptions"])
+  assert.deepEqual([...typed.dates], ["20261201"])
+  const type = m.calendarMarks([
+    notice("unexpected_enum_value", {
+      filename: "calendar_dates.txt",
+      csvRowNumber: 3,
+      fieldName: "exception_type",
+      fieldValue: 3,
+    }),
+  ])
+  assert.deepEqual(fieldsOf(type), ["exceptions"])
+  assert.equal(type.dates.size, 0)
+  const id = m.calendarMarks([
+    notice("non_ascii_or_non_printable_char", {
+      filename: "calendar_dates.txt",
+      csvRowNumber: 563,
+      fieldName: "service_id",
+      fieldValue: "C41987ASZPÁ-0031",
+    }),
+  ])
+  assert.deepEqual(fieldsOf(id), ["service_id"])
+})
+
+test("a foreign key from calendar_dates.txt marks the service id", () => {
+  const marks = m.calendarMarks([
+    notice("foreign_key_violation", {
+      childFilename: "calendar_dates.txt",
+      childFieldName: "service_id",
+      csvRowNumber: 4,
+      fieldValue: "NOPE",
+      parentFilename: "calendar.txt",
+      parentFieldName: "service_id",
+    }),
+  ])
+  assert.deepEqual(fieldsOf(marks), ["service_id"])
+})
+
+test("notices about other files, other codes, or no field mark nothing", () => {
+  assert.equal(
+    m.calendarMarks([
+      notice("invalid_integer", { filename: "trips.txt", fieldName: "direction_id" }),
+    ]),
+    null,
+  )
+  assert.equal(m.calendarMarks([notice("stops_too_close", { stopId1: "A", stopId2: "B" })]), null)
+  assert.equal(m.calendarMarks([notice("invalid_row_length", { filename: "calendar.txt" })]), null)
+  assert.equal(m.calendarMarks([]), null)
+})
+
+// ---- group E: the route's field ---------------------------------------------------------------
+
+const routeFields = (code, fields = {}, extra = {}) => {
+  const marks = m.routeMarks([notice(code, fields, extra)])
+  return marks ? fieldsOf(marks) : null
+}
+
+test("route notices that name their own fields", () => {
+  assert.deepEqual(routeFields("route_color_contrast", { routeId: "R1", routeColor: "#FFFFFF" }), [
+    "route_color",
+    "route_text_color",
+  ])
+  assert.deepEqual(routeFields("route_short_name_too_long", { routeId: "R3" }), [
+    "route_short_name",
+  ])
+  assert.deepEqual(routeFields("route_long_name_contains_short_name", { routeId: "R3" }), [
+    "route_long_name",
+    "route_short_name",
+  ])
+  assert.deepEqual(routeFields("route_both_short_and_long_name_missing", { routeId: "R2" }), [
+    "route_long_name",
+    "route_short_name",
+  ])
+  assert.deepEqual(routeFields("inconsistent_route_type_for_block_id", { blockId: "B1" }), [
+    "route_type",
+  ])
+})
+
+test("same_name_and_description_for_route marks the name field it names and the description", () => {
+  assert.deepEqual(
+    routeFields("same_name_and_description_for_route", {
+      routeId: "R4",
+      specifiedField: "route_long_name",
+      routeDesc: "X",
+    }),
+    ["route_desc", "route_long_name"],
+  )
+  assert.deepEqual(
+    routeFields("same_name_and_description_for_route", {
+      routeId: "R4",
+      specifiedField: "route_short_name",
+    }),
+    ["route_desc", "route_short_name"],
+  )
+  assert.deepEqual(
+    routeFields("same_name_and_description_for_route", { routeId: "R4" }),
+    ["route_desc"],
+    "no named field: only the description is certain",
+  )
+})
+
+test("duplicate_route_name marks the names it carries", () => {
+  assert.deepEqual(
+    routeFields("duplicate_route_name", { routeShortName: "D", routeLongName: "Dup" }),
+    ["route_long_name", "route_short_name"],
+  )
+  assert.deepEqual(
+    routeFields("duplicate_route_name", { routeShortName: "D", routeLongName: "" }),
+    ["route_short_name"],
+  )
+  assert.deepEqual(routeFields("duplicate_route_name", { routeLongName: "Dup" }), [
+    "route_long_name",
+  ])
+})
+
+test("a row of routes.txt: the field it names", () => {
+  const row = (code, fieldName, extra = {}) =>
+    routeFields(code, { filename: "routes.txt", csvRowNumber: 3, fieldName, ...extra })
+  assert.deepEqual(row("invalid_color", "route_color", { fieldValue: "FF00" }), ["route_color"])
+  assert.deepEqual(row("invalid_color", "route_text_color"), ["route_text_color"])
+  assert.deepEqual(row("invalid_url", "route_url"), ["route_url"])
+  assert.deepEqual(row("mixed_case_recommended_field", "route_long_name"), ["route_long_name"])
+  assert.deepEqual(row("unexpected_enum_value", "route_type", { fieldValue: 99 }), ["route_type"])
+  assert.deepEqual(row("number_out_of_range", "route_sort_order"), ["route_sort_order"])
+  assert.deepEqual(row("missing_required_field", "route_id"), ["route_id"])
+  assert.deepEqual(row("missing_recommended_field", "route_desc"), ["route_desc"])
+  assert.deepEqual(row("new_line_in_value", "route_long_name"), ["route_long_name"])
+})
+
+test("duplicate_key and foreign keys of routes.txt", () => {
+  assert.deepEqual(
+    routeFields("duplicate_key", {
+      filename: "routes.txt",
+      fieldName1: "route_id",
+      fieldValue1: "R1",
+      oldCsvRowNumber: 2,
+      newCsvRowNumber: 3,
+    }),
+    ["route_id"],
+  )
+  assert.deepEqual(
+    routeFields("foreign_key_violation", {
+      childFilename: "routes.txt",
+      childFieldName: "agency_id",
+      csvRowNumber: 3,
+      fieldValue: "ZZ",
+      parentFilename: "agency.txt",
+      parentFieldName: "agency_id",
+    }),
+    ["agency_id"],
+  )
+})
+
+test("a row of another file, or no field, marks nothing on a route", () => {
+  assert.equal(
+    routeFields("mixed_case_recommended_field", { filename: "stops.txt", fieldName: "stop_name" }),
+    null,
+  )
+  assert.equal(routeFields("same_stop_and_route_url", { stopId: "S", routeId: "R" }), null)
+  assert.equal(routeFields("invalid_row_length", { filename: "routes.txt" }), null)
+  assert.equal(m.routeMarks([]), null)
+  assert.equal(
+    m.routeMarks([notice("route_short_name_too_long", {}, { severity: "INFO" })]).severity,
+    "INFO",
+  )
+})
+
+// ---- the strip reads a service's row ----------------------------------------------------------
+
+const row = (over = {}) => ({
+  service_id: "SV",
+  monday: 1,
+  tuesday: 1,
+  wednesday: 1,
+  thursday: 1,
+  friday: 1,
+  saturday: 0,
+  sunday: 0,
+  start_date: "20260104",
+  end_date: "20260630",
+  added_dates: 0,
+  removed_dates: 0,
+  first_exception_date: null,
+  last_exception_date: null,
+  added_exception_dates: null,
+  removed_exception_dates: null,
+  ...over,
+})
+
+test("dates read as 4 Jan 2026, with the GTFS value and an ISO date", () => {
+  assert.equal(c.formatGtfsDate("20260104"), "4 Jan 2026")
+  assert.equal(c.formatGtfsDate("2026-01-04"), "4 Jan 2026")
+  assert.equal(c.formatGtfsDate("20261231"), "31 Dec 2026")
+  assert.equal(c.formatGtfsDate("20260229"), null, "no such day")
+  assert.equal(c.formatGtfsDate("soon"), null)
+  assert.equal(c.formatGtfsDate(null), null)
+  assert.equal(c.gtfsDigits("2026-01-04"), "20260104")
+  assert.equal(c.gtfsDigits(new Date(Date.UTC(2026, 0, 4))), "20260104")
+  assert.equal(c.isoDate("20260104"), "2026-01-04")
+})
+
+test("a service with a calendar: start, end, weekdays", () => {
+  const cal = c.serviceCalendar(row())
+  assert.equal(cal.datesOnly, false)
+  assert.equal(cal.start, "20260104")
+  assert.equal(cal.end, "20260630")
+  assert.deepEqual(
+    cal.weekdays.map((day) => `${day.label}${day.on ? "+" : "-"}`),
+    ["Mon+", "Tue+", "Wed+", "Thu+", "Fri+", "Sat-", "Sun-"],
+  )
+  assert.deepEqual(cal.weekdays.map((day) => day.key).slice(0, 2), ["monday", "tuesday"])
+  assert.equal(cal.runsOnNoDay, false)
+  assert.equal(c.serviceCalendar(row({ monday: 2 })).weekdays[0].on, false, "only 1 means it runs")
+  assert.equal(c.serviceCalendar(row({ monday: 2 })).weekdays[0].raw, 2)
+})
+
+test("exceptions: sorted, the dates that parse and the ones that do not", () => {
+  const cal = c.serviceCalendar(
+    row({
+      added_dates: 2,
+      removed_dates: 3,
+      added_exception_dates: "20260301,20260101",
+      removed_exception_dates: "2026-12-25,20260704,soon",
+    }),
+  )
+  assert.deepEqual(cal.added, ["20260101", "20260301"])
+  assert.deepEqual(cal.removed, ["20260704", "20261225", "soon"])
+})
+
+test("more than six exceptions are collapsed to a count", () => {
+  const dates = (n) =>
+    Array.from({ length: n }, (_, i) => `202601${String(i + 1).padStart(2, "0")}`)
+  const six = c.serviceCalendar(row({ removed_exception_dates: dates(6).join(",") }))
+  assert.equal(c.collapsed(six), false, "six are shown")
+  const added = c.serviceCalendar(
+    row({ added_exception_dates: dates(2).join(","), removed_exception_dates: dates(4).join(",") }),
+  )
+  assert.equal(c.collapsed(added), false, "two added and four removed are six in all")
+  const seven = c.serviceCalendar(
+    row({ added_exception_dates: dates(2).join(","), removed_exception_dates: dates(5).join(",") }),
+  )
+  assert.equal(c.collapsed(seven), true, "seven in all")
+  const many = c.serviceCalendar(
+    row({
+      added_exception_dates: dates(3).join(","),
+      removed_exception_dates: dates(12).join(","),
+    }),
+  )
+  assert.equal(c.collapsed(many), true)
+  assert.equal(c.exceptionCountText(many), "3 added, 12 removed")
+  assert.equal(
+    c.exceptionCountText(c.serviceCalendar(row({ removed_exception_dates: "20260101" }))),
+    "1 removed",
+  )
+  assert.equal(c.exceptionCountText(c.serviceCalendar(row())), "No exception dates")
+})
+
+test("a service defined only by calendar_dates shows its first and last date and says so", () => {
+  const cal = c.serviceCalendar(
+    row({
+      monday: 0,
+      tuesday: 0,
+      wednesday: 0,
+      thursday: 0,
+      friday: 0,
+      start_date: null,
+      end_date: null,
+      added_dates: 2,
+      first_exception_date: "20260105",
+      last_exception_date: "20260630",
+      added_exception_dates: "20260630,20260105",
+    }),
+  )
+  assert.equal(cal.datesOnly, true)
+  assert.equal(cal.start, "20260105", "the first date")
+  assert.equal(cal.end, "20260630", "the last date")
+  assert.equal(cal.runsOnNoDay, false, "dates-only services run on their dates, not on weekdays")
+})
+
+test("the weekdays say when a service with a calendar runs on none", () => {
+  const none = c.serviceCalendar(
+    row({ monday: 0, tuesday: 0, wednesday: 0, thursday: 0, friday: 0, saturday: 0, sunday: 0 }),
+  )
+  assert.equal(none.runsOnNoDay, true)
+  assert.equal(none.datesOnly, false)
+})
