@@ -1260,10 +1260,9 @@ function AllTrips({ allTrips, tripTimeBounds, hasStopTimes, search, updateSearch
                   </div>
                 </div>
               )}
-              {selectedTrip.route_name && (
-                <div>
-                  <span className="text-xs text-muted-foreground">Route</span>
-                  <div className="font-medium">
+              {selectedTrip.route_name &&
+                (() => {
+                  const link = (
                     <Link
                       to="/routes/info"
                       search={{ selectedRouteId: selectedTrip.route_id }}
@@ -1271,13 +1270,22 @@ function AllTrips({ allTrips, tripTimeBounds, hasStopTimes, search, updateSearch
                     >
                       {selectedTrip.route_name}
                     </Link>
-                  </div>
-                </div>
-              )}
-              {selectedTrip.service_id && (
-                <div>
-                  <span className="text-xs text-muted-foreground">Service</span>
-                  <div className="font-medium">
+                  )
+                  const marked = markedFields.get("route_id")
+                  return marked ? (
+                    <MarkedField field="route_id" mark={marked.mark}>
+                      {link}
+                    </MarkedField>
+                  ) : (
+                    <div>
+                      <span className="text-xs text-muted-foreground">Route</span>
+                      <div className="font-medium">{link}</div>
+                    </div>
+                  )
+                })()}
+              {selectedTrip.service_id &&
+                (() => {
+                  const link = (
                     <Link
                       to="/routes/service"
                       search={{
@@ -1288,9 +1296,19 @@ function AllTrips({ allTrips, tripTimeBounds, hasStopTimes, search, updateSearch
                     >
                       {selectedTrip.service_id}
                     </Link>
-                  </div>
-                </div>
-              )}
+                  )
+                  const marked = markedFields.get("service_id")
+                  return marked ? (
+                    <MarkedField field="service_id" mark={marked.mark}>
+                      {link}
+                    </MarkedField>
+                  ) : (
+                    <div>
+                      <span className="text-xs text-muted-foreground">Service</span>
+                      <div className="font-medium">{link}</div>
+                    </div>
+                  )
+                })()}
               {markedFields.has("stop_times") ? (
                 <MarkedField field="stop_times" mark={markedFields.get("stop_times")!.mark}>
                   {stopTimesLoading ? "..." : stopTimes.length}
@@ -1309,7 +1327,13 @@ function AllTrips({ allTrips, tripTimeBounds, hasStopTimes, search, updateSearch
               )}
               {/* A field the summary does not show, when a notice is about it. */}
               {noticeMarks.fields
-                .filter((f) => f.field !== "trip_headsign" && f.field !== "stop_times")
+                .filter(
+                  (f) =>
+                    f.field !== "trip_headsign" &&
+                    f.field !== "stop_times" &&
+                    !(f.field === "route_id" && selectedTrip.route_name) &&
+                    !(f.field === "service_id" && selectedTrip.service_id),
+                )
                 .map((f) => (
                   <MarkedField key={f.field} field={f.field} mark={f.mark}>
                     {f.value ?? "\u2014"}

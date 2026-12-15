@@ -25,6 +25,11 @@
 //   NO-LINK  the row has no Open link (no subject, or its table was not imported)
 //   WRONG    the landing is Not Found, shows no selection, has no selection status, or its status
 //            does not list the notice on arrival (NOTE links too)
+// Routing (val-ux2 routing/SHARED.md): a row whose code is in groups A-E is also WRONG unless its
+// landing shows the group's view (B, D: the trip's Timetable; C: the trip's Map; A: the route's
+// service view; E: the route's Info) and at least one visible [data-notice-highlight="<code>"] in the
+// viewport. GTFS_SWEEP_GROUPS (default ABCDE) limits the groups checked: groups A and E need the
+// route views' marks (worker C's branch).
 import assert from "node:assert/strict"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { createServer as httpServer } from "node:http"
@@ -46,6 +51,72 @@ const webRoot = fileURLToPath(new URL("..", import.meta.url))
 const { chromium } = await import("@playwright/test")
 const { createServer } = await import("vite")
 const { tripPairsFeedZip } = await import("./helpers/trip-pairs-feed.mjs")
+const { build: esbuild } = await import("esbuild")
+const srcRoot = fileURLToPath(new URL("../src", import.meta.url))
+const bundled = await esbuild({
+  entryPoints: [`${srcRoot}/lib/gtfs-validation/tripNoticeMarks.ts`],
+  bundle: true,
+  format: "esm",
+  platform: "neutral",
+  write: false,
+  alias: { "@": srcRoot },
+})
+const { tripNoticeGroup } = await import(
+  `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].contents).toString("base64")}`
+)
+const checkedGroups = new Set((env.GTFS_SWEEP_GROUPS || "ABCDE").toUpperCase().split(""))
+const CALENDAR_CODES = new Set([
+  "expired_calendar",
+  "big_gap_in_service",
+  "service_has_no_active_day_of_the_week",
+])
+const CALENDAR_FILES = new Set(["calendar.txt", "calendar_dates.txt"])
+
+// The routing group of a checked row (SHARED.md), from its code, the file it names (the notice
+// table's File or Child File column), its subject and where its link landed; null for F and G.
+const routingGroup = (code, file, subjectKey, landed) => {
+  const params = landed.searchParams
+  if (params.get("compareTripIds")) return null
+  const kind = subjectKey?.split(":")[0]
+  if (landed.pathname === "/trips/table" && (kind === "trip" || kind === "shape"))
+    return tripNoticeGroup(code, file)
+  if (landed.pathname === "/routes/service" && kind === "service")
+    return CALENDAR_CODES.has(code) || CALENDAR_FILES.has(file) ? "A" : null
+  if (landed.pathname === "/routes/info" && kind === "route") return "E"
+  return null
+}
+const GROUP_VIEWS = { A: "Calendar", B: "Timetable", C: "Map", D: "Timetable", E: "Info" }
+
+// What a landing shows for the routing check: the active trip tab and the visible marks of `code`
+// in the viewport (waiting up to 15 s for them to be drawn and scrolled to).
+const routingProbe = async (page, code, group) => {
+  let found = { tab: null, marks: 0, inViewport: 0 }
+  for (let waited = 0; waited <= 15_000; waited += 500) {
+    found = await page.evaluate((code) => {
+      const tab = document.querySelector('[role="tab"][data-state="active"]')
+      const marks = [
+        ...document.querySelectorAll(`[data-notice-highlight="${CSS.escape(code)}"]`),
+      ].filter((el) => el.getClientRects().length > 0)
+      const inViewport = marks.filter((el) => {
+        const r = el.getBoundingClientRect()
+        return (
+          r.height > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth
+        )
+      })
+      return {
+        tab: tab ? tab.textContent.trim() : null,
+        marks: marks.length,
+        inViewport: inViewport.length,
+        calendar: !!document.querySelector("[data-calendar-strip], [data-testid=calendar-strip]"),
+      }
+    }, code)
+    if (found.inViewport > 0) break
+    await page.waitForTimeout(500)
+  }
+  const view =
+    group === "A" ? (found.calendar ? "Calendar" : null) : group === "E" ? "Info" : found.tab
+  return { ...found, view }
+}
 
 const requests = []
 const repo = httpServer(async (req, res) => {
@@ -399,6 +470,17 @@ const sweepFeed = async (entry, feedOut) => {
               .evaluate((td) => td.firstChild?.textContent ?? td.textContent)
           ).trim()
           row.subjectKey = subjectKeyOf(row.subject)
+          // The file the notice names (row-level notices): its File or Child File column.
+          row.file = await target.evaluate((tr) => {
+            const heads = [...tr.closest("table").querySelectorAll("thead th")].map((th) =>
+              th.textContent.trim(),
+            )
+            const at = heads.findIndex((h) => h === "File")
+            const child = heads.findIndex((h) => h === "Child File")
+            const cells = tr.querySelectorAll("td")
+            const value = (i) => (i >= 0 ? cells[i]?.textContent.trim() || null : null)
+            return value(at) ?? value(child)
+          })
           row.linksInFirstPage = await table.getByRole("link", { name: /^Open / }).count()
           const link = cell.getByRole("link")
           if (!(await link.count())) {
@@ -503,6 +585,30 @@ const sweepFeed = async (entry, feedOut) => {
             row.verdict = "OK"
             row.reason = "status lists the notice on arrival"
           }
+          // Routing: the group's view, and the data at fault marked in it.
+          row.group = routingGroup(code, row.file, row.subjectKey, landed)
+          if (row.group && checkedGroups.has(row.group) && !probe.notFound) {
+            const routing = await routingProbe(page, code, row.group)
+            lap("marks")
+            row.view = routing.view
+            row.marks = routing.marks
+            row.marksInViewport = routing.inViewport
+            const expectedView = GROUP_VIEWS[row.group]
+            if (row.verdict === "OK" || row.verdict === "NOTE") {
+              if (routing.view !== expectedView) {
+                row.verdict = "WRONG"
+                row.reason = `group ${row.group}: lands on ${routing.view ?? "no view"}, not ${expectedView}`
+              } else if (routing.inViewport === 0) {
+                row.verdict = "WRONG"
+                row.reason =
+                  routing.marks > 0
+                    ? `group ${row.group}: marked, but not scrolled into view`
+                    : `group ${row.group}: nothing marked`
+              } else {
+                row.reason = `${row.reason}; group ${row.group}: ${expectedView}, ${routing.inViewport} marked`
+              }
+            }
+          }
           const shot = `${shotBase}.png`
           await page.screenshot({ path: join(feedOut, shot) })
           row.screenshot = join(feedOut.split("/").at(-1), shot)
@@ -537,6 +643,9 @@ const table = (rows) => {
     "landed",
     "selected",
     "status lists it on arrival",
+    "group",
+    "view",
+    "marked",
     "verdict",
     "reason",
     "map preview: M",
@@ -562,6 +671,9 @@ const table = (rows) => {
               ? "yes"
               : "no"
             : "no status here",
+        r.group ?? "",
+        r.view ?? "",
+        r.marksInViewport ?? "",
         r.verdict,
         r.reason,
         r.mapPreview ? "map preview: M" : "",
