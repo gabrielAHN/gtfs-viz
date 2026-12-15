@@ -7116,7 +7116,7 @@ try {
               await page.evaluate(() => {
                 const el = document.activeElement
                 const title = el?.getAttribute("title") ?? ""
-                return /^Switch to/.test(title)
+                return title.startsWith("Switch to")
                   ? "Theme"
                   : (el?.getAttribute("aria-label") ?? el?.textContent?.trim())
               }),
