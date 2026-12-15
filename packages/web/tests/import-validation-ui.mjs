@@ -7529,7 +7529,7 @@ try {
             .map((d) => d.getAttribute("data-exception-date")),
           toggle: (() => {
             const button = [...el.querySelectorAll("button")].find((b) =>
-              /dates$/.test(b.textContent.trim()),
+              b.textContent.trim().endsWith("dates"),
             )
             return button
               ? { text: button.textContent.trim(), expanded: button.getAttribute("aria-expanded") }
