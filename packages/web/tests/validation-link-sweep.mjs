@@ -34,7 +34,7 @@
 import assert from "node:assert/strict"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { createServer as httpServer } from "node:http"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { createRequire } from "node:module"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
@@ -53,11 +53,22 @@ await mkdir(tablesDir, { recursive: false })
 // packages/web, read-only) to run this sweep against another build. Packages, helpers and sources
 // all come from that root.
 const webRoot = resolve(env.GTFS_SWEEP_WEB_ROOT || fileURLToPath(new URL("..", import.meta.url)))
+// A package as webRoot's code imports it: its ESM entry ("import" export or "module"), else what
+// require would load.
 const fromWeb = async (spec) => {
-  const mod = await import(
-    pathToFileURL(createRequire(join(webRoot, "package.json")).resolve(spec)).href
-  )
-  return mod.default && typeof mod.default === "object" ? { ...mod.default, ...mod } : mod
+  for (let dir = webRoot; ; dir = dirname(dir)) {
+    const pkgDir = join(dir, "node_modules", spec)
+    const pkg = await readFile(join(pkgDir, "package.json"), "utf8").then(JSON.parse, () => null)
+    if (pkg) {
+      const dot = typeof pkg.exports === "object" ? (pkg.exports["."] ?? pkg.exports) : null
+      const entry =
+        (typeof dot === "object" && dot && (dot.import?.default ?? dot.import)) ||
+        pkg.module ||
+        createRequire(join(webRoot, "package.json")).resolve(spec)
+      return import(pathToFileURL(resolve(pkgDir, entry)).href)
+    }
+    if (dirname(dir) === dir) throw new Error(`${spec} not found from ${webRoot}`)
+  }
 }
 const { chromium } = await fromWeb("@playwright/test")
 const { createServer } = await fromWeb("vite")
