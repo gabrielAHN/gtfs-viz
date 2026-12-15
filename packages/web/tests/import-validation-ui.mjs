@@ -100,20 +100,26 @@
 //     at most 60% of 1280x900
 //   55 the progress card (Skip validation, Cancel) and the error card (Details collapsed, Try again)
 //   56 the memory prompt by keyboard: focus moves in, Tab stays inside, Escape is Cancel
-//   57-63 the import bar (agent/landing-url): a URL field with Load, Choose file, the mode and an
-//     Examples menu; a second server on another port serves the URL fixtures (/cors/* with CORS,
-//     /plain/* without):
-//   57 a URL with CORS lands like a chosen file in each mode (Import + validate, Import, Validate)
+//   62-69 the import bar (agent/landing-url, agent/import-one): one URL field with one button
+//     (Choose file while the field is empty, Load URL once it holds text), the mode and an Examples
+//     menu; a second server on another port serves the URL fixtures (/cors/* with CORS, /plain/*
+//     without):
+//   62 a URL with CORS lands like a chosen file in each mode (Import + validate, Import, Validate)
 //     and gets the memory prompt over the import limit; nothing fetched before the submit or from
 //     the page's query string
-//   58 a URL without CORS: the inline CORS error (download the zip, then Choose file), nothing imported
-//   59 inline errors: HTTP 404, not a zip, network error, another scheme, empty
-//   60 the Examples menu by keyboard (Enter, arrows, Escape, Enter loads the example, answered by
+//   63 a URL without CORS: the inline CORS error (download the zip, then Choose file), nothing imported
+//   64 inline errors: HTTP 404, not a zip, network error, another scheme; an empty field submits
+//     nothing
+//   65 the Examples menu by keyboard (Enter, arrows, Escape, Enter loads the example, answered by
 //     page.route with bart-ok.zip)
-//   61 a zip dropped anywhere on the landing page: the overlay while dragging, then the import
-//   62 the storage note (OPFS blocked by the test): one line, Retry storage reopens storage
-//   63 layout: at most 140 px under the tagline at 1280, one row for the URL and the file, focus
+//   66 a zip dropped anywhere on the landing page: the overlay while dragging, then the import
+//   67 the storage note (OPFS blocked by the test): one line, Retry storage reopens storage
+//   68 layout: at most 140 px under the tagline at 1280, one row for the field and its button, focus
 //     rings, hover keeps text and background colours, text >= 4.5:1 and edges >= 3:1, light and dark
+//   69 one import button: Choose file (type=button, opens the picker, imports) while the field is
+//     empty, the same element named Load URL (type=submit; Enter and click submit) once it holds a
+//     link, one width in both states, Clear URL, an empty Enter does nothing; 1280 and 390, light and
+//     dark
 // Writes <out>/result.json, the screenshots and the downloaded report files.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
@@ -5473,7 +5479,8 @@ try {
         height: Math.round(r.height),
       }
     }, selector)
-  // The import bar's Choose file button (the drop zone before agent/landing-url).
+  // The import bar's button, Choose file while the URL field is empty (the drop zone before
+  // agent/landing-url).
   const dropZone = (page) => page.getByRole("button", { name: "Choose file", exact: true })
 
   await scenario(
@@ -5563,8 +5570,8 @@ try {
         await page.keyboard.press("Escape")
         await examples.waitFor({ state: "detached", timeout: 10_000 })
 
-        // Choose file by keyboard: Tab from Load, a focus ring, Enter opens the picker.
-        await page.getByRole("button", { name: "Load URL", exact: true }).focus()
+        // Choose file by keyboard: Tab from the (empty) URL field, a focus ring, Enter opens the picker.
+        await page.getByRole("textbox", { name: "Paste a GTFS zip URL", exact: true }).focus()
         await page.keyboard.press("Tab")
         d.focused = await page.evaluate(() => ({
           name: document.activeElement?.textContent?.trim(),
@@ -6192,6 +6199,8 @@ try {
   }
   const urlField = (page) => page.getByRole("textbox", { name: URL_FIELD, exact: true })
   const fileButton = (page) => page.getByRole("button", { name: "Choose file", exact: true })
+  // The same button once the field holds text (agent/import-one).
+  const loadButton = (page) => page.getByRole("button", { name: "Load URL", exact: true })
   const urlError = (page) => page.getByTestId("url-error")
   const examplesButton = (page) => page.getByRole("button", { name: "Examples", exact: true })
   const examplesMenu = (page) => page.getByRole("menu", { name: "Examples" })
@@ -6344,7 +6353,7 @@ try {
         assert.equal(await stored(page), null, "nothing validated before the answer")
         await s.shot(page, "62-url-prompt")
         await page.getByRole("button", { name: "Cancel", exact: true }).click()
-        await fileButton(page).waitFor({ timeout: 60_000 })
+        await loadButton(page).waitFor({ timeout: 60_000 })
         assert.equal(await stored(page), null)
       } finally {
         await context.close()
@@ -6372,7 +6381,7 @@ try {
   )
 
   await scenario(
-    "64 URL errors inline: 404, not a zip, network error, other scheme, empty (no request for the last two)",
+    "64 URL errors inline: 404, not a zip, network error, other scheme (no request); an empty field submits nothing",
     async (s) => {
       const d = (s.entry.data = {})
       const { context, page } = await openBarApp()
@@ -6394,12 +6403,18 @@ try {
         )
         d.scheme = await failsInline(page, "ftp://example.com/feed.zip", URL_MESSAGES.scheme)
         assert.deepEqual(d.scheme.requests, [])
-        // Empty: Load (the button) with nothing typed.
+        // Empty: there is no Load URL to press (the button is Choose file) and Enter submits nothing;
+        // emptying the field took the last error away.
         await urlField(page).fill("")
-        await page.getByRole("button", { name: "Load URL", exact: true }).click()
-        await urlError(page).waitFor({ timeout: 10_000 })
-        d.empty = await urlError(page).textContent()
-        assert.equal(d.empty, URL_MESSAGES.empty)
+        const beforeEmpty = fixtureRequests.length
+        await urlField(page).press("Enter")
+        await page.waitForTimeout(500)
+        d.empty = {
+          loadButtons: await loadButton(page).count(),
+          errors: await urlError(page).count(),
+          requests: fixtureRequests.slice(beforeEmpty),
+        }
+        assert.deepEqual(d.empty, { loadButtons: 0, errors: 0, requests: [] })
         await s.shot(page, "64-empty")
       } finally {
         await context.close()
@@ -6561,7 +6576,7 @@ try {
   )
 
   await scenario(
-    "68 import bar layout: at most 140 px under the tagline at 1280 (storage note included), not taller than before at 390; one row for URL, Load and Choose file; focus rings; hover keeps colours; contrast in light and dark",
+    "68 import bar layout: at most 140 px under the tagline at 1280 (storage note included), not taller than before at 390; one row for the URL field and its button; focus rings; hover keeps colours; contrast in light and dark",
     async (s) => {
       const d = (s.entry.data = {})
       for (const theme of ["light", "dark"]) {
@@ -6594,7 +6609,6 @@ try {
                 block: box(block),
                 bar: box(bar),
                 field: box(document.querySelector('input[type="url"]')),
-                load: box(document.querySelector('button[aria-label="Load URL"]')),
                 file: box(document.querySelector('[data-testid="upload-file"]')),
                 mode: box(document.querySelector('[role="radiogroup"]')),
                 examples: box(document.querySelector('[data-testid="example-datasets"]')),
@@ -6605,13 +6619,12 @@ try {
             at.underTagline = at.block.bottom - at.tagline.bottom
             t[`at${width}`] = at
             assert.equal(at.scrollX, false, `${width}: no horizontal scroll`)
-            // One row: the field, Load and Choose file share a line.
+            // One row: the field and its button share a line.
             const mid = (b) => (b.top + b.bottom) / 2
             assert.ok(
               Math.abs(mid(at.field) - mid(at.file)) <= 2,
               `${width}: field and file in a row`,
             )
-            assert.ok(Math.abs(mid(at.field) - mid(at.load)) <= 2, `${width}: Load in the row`)
             assert.ok(at.note.top >= at.bar.top && at.note.bottom <= at.block.bottom)
             if (width === 1280) {
               assert.ok(at.underTagline <= 140, `1280: ${at.underTagline}px under the tagline`)
@@ -6692,7 +6705,7 @@ try {
           for (const edge of t.contrast.edges)
             assert.ok(edge.ratio >= 3, `${theme}: ${edge.name} edge ${edge.ratio}:1`)
 
-          // Focus: Tab from the field reaches Load, Choose file, the mode and Examples, each with a ring.
+          // Focus: Tab from the (empty) field reaches Choose file, the mode and Examples, each with a ring.
           await urlField(page).focus()
           const ringOf = () =>
             page.evaluate(() => {
@@ -6705,13 +6718,13 @@ try {
               }
             })
           t.focus = [await ringOf()]
-          for (let i = 0; i < 4; i++) {
+          for (let i = 0; i < 3; i++) {
             await page.keyboard.press("Tab")
             t.focus.push(await ringOf())
           }
           assert.deepEqual(
             t.focus.map((f) => f.name),
-            [URL_FIELD, "Load URL", "Choose file", "Import + validate", "Examples"],
+            [URL_FIELD, "Choose file", "Import + validate", "Examples"],
           )
           for (const f of t.focus) assert.ok(f.ring, `${theme}: a focus ring on ${f.name}`)
           if (theme === "light") await s.shot(page, "68-focus-examples")
@@ -6721,7 +6734,6 @@ try {
           await page.evaluate(() => document.activeElement?.blur())
           t.hover = []
           for (const [name, locator] of [
-            ["Load URL", page.getByRole("button", { name: "Load URL", exact: true })],
             ["Choose file", fileButton(page)],
             ["Examples", examplesButton(page)],
             ["Import", modeRadio(page, "Import")],
@@ -6750,6 +6762,251 @@ try {
               `${theme}: ${name} background on hover`,
             )
             assert.notEqual(hovered.cue, idle.cue, `${theme}: ${name} shows a hover cue`)
+          }
+        } finally {
+          await context.close()
+        }
+      }
+    },
+  )
+  await scenario(
+    "69 one import button: Choose file while the URL field is empty (opens the picker, imports), the same element named Load URL once it holds a link (Enter and click submit), one width in both states; Clear URL; an empty Enter does nothing; 1280 and 390, light and dark",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const PLACEHOLDER = "Paste a GTFS zip URL or choose a file"
+      // Row 1 (the form): the field, its placeholder and whether it fits, and every visible button
+      // with its name, type and box; the URL group's box.
+      const readRow = (page) =>
+        page.locator('[data-testid="import-bar"] form').evaluate((form) => {
+          const box = (el) => {
+            const r = el.getBoundingClientRect()
+            const round = (n) => Math.round(n * 10) / 10
+            return {
+              left: round(r.left),
+              right: round(r.right),
+              top: round(r.top),
+              bottom: round(r.bottom),
+              width: round(r.width),
+              height: round(r.height),
+            }
+          }
+          const field = form.querySelector('input[type="url"]')
+          const group = form.querySelector('[data-testid="url-group"]')
+          const style = getComputedStyle(field, "::placeholder")
+          const ctx = document.createElement("canvas").getContext("2d")
+          ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`
+          const fieldStyle = getComputedStyle(field)
+          const room =
+            field.clientWidth -
+            parseFloat(fieldStyle.paddingLeft) -
+            parseFloat(fieldStyle.paddingRight)
+          return {
+            fieldName: field.getAttribute("aria-label"),
+            placeholder: field.placeholder,
+            placeholderFits: ctx.measureText(field.placeholder).width <= room + 0.5,
+            field: box(field),
+            group: box(group),
+            buttons: [...form.querySelectorAll("button")]
+              .filter((el) => el.getClientRects().length > 0)
+              .map((el) => ({
+                name: el.getAttribute("aria-label") ?? el.innerText.trim(),
+                type: el.type,
+                inField: group.contains(el),
+                box: box(el),
+              })),
+          }
+        })
+      const mid = (b) => (b.top + b.bottom) / 2
+      const mainButton = (row) => row.buttons.filter((b) => !b.inField)
+      for (const theme of ["light", "dark"]) {
+        const t = (d[theme] = {})
+        const { context, page } = await openBarApp({ theme })
+        let choosers = 0
+        page.on("filechooser", () => {
+          choosers += 1
+        })
+        try {
+          for (const [width, height] of [
+            [1280, 900],
+            [390, 844],
+          ]) {
+            await page.setViewportSize({ width, height })
+            await page.waitForTimeout(300)
+            const w = (t[`at${width}`] = {})
+            await urlField(page).fill("")
+            await page.mouse.move(5, 5)
+            // Empty: one button in the row, Choose file, type=button, joined to the field's right edge.
+            w.empty = await readRow(page)
+            assert.equal(w.empty.fieldName, URL_FIELD)
+            assert.equal(w.empty.placeholder, PLACEHOLDER)
+            assert.deepEqual(
+              w.empty.buttons.map((b) => [b.name, b.type]),
+              [["Choose file", "button"]],
+              `${theme} ${width}: one button in row 1`,
+            )
+            const choose = w.empty.buttons[0].box
+            assert.ok(Math.abs(choose.left - w.empty.group.right) <= 1, "joined to the field")
+            assert.ok(Math.abs(mid(choose) - mid(w.empty.group)) <= 1, "one line")
+            assert.ok(Math.abs(choose.height - w.empty.group.height) <= 1, "as tall as the field")
+            assert.ok(w.empty.placeholderFits, `${theme} ${width}: the placeholder fits the field`)
+            await fileButton(page).evaluate((el) => {
+              el.__u3 = true
+            })
+            await s.shot(page, `69-${theme}-${width}-empty`)
+
+            // A link: the same element, now Load URL (type=submit), the same width; Clear URL
+            // inside the field, a 24 px target at least.
+            await urlField(page).fill(fixtureUrl("/cors/missing.zip"))
+            await page.mouse.move(5, 5)
+            w.link = await readRow(page)
+            assert.deepEqual(
+              mainButton(w.link).map((b) => [b.name, b.type]),
+              [["Load URL", "submit"]],
+              `${theme} ${width}: one button beside the field`,
+            )
+            assert.deepEqual(
+              w.link.buttons.filter((b) => b.inField).map((b) => b.name),
+              ["Clear URL"],
+            )
+            const load = mainButton(w.link)[0].box
+            const clear = w.link.buttons.find((b) => b.inField).box
+            w.sameElement = await loadButton(page).evaluate((el) => el.__u3 === true)
+            assert.ok(w.sameElement, "Choose file and Load URL are one element")
+            assert.ok(
+              Math.abs(load.width - choose.width) <= 0.5,
+              `width ${choose.width} -> ${load.width}`,
+            )
+            assert.ok(Math.abs(load.left - choose.left) <= 0.5, "the button does not move")
+            assert.ok(Math.abs(mid(load) - mid(w.link.group)) <= 1, "one line")
+            assert.ok(
+              clear.width >= 24 && clear.height >= 24,
+              `Clear URL ${clear.width}x${clear.height}`,
+            )
+            await s.shot(page, `69-${theme}-${width}-link`)
+          }
+          await page.setViewportSize({ width: 1280, height: 900 })
+
+          // The label changes under focus: focus stays on the button.
+          await urlField(page).fill("")
+          await fileButton(page).focus()
+          await page.evaluate((value) => {
+            const input = document.querySelector('[data-testid="import-bar"] input[type="url"]')
+            const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set
+            set.call(input, value)
+            input.dispatchEvent(new Event("input", { bubbles: true }))
+          }, fixtureUrl("/cors/missing.zip"))
+          await loadButton(page).waitFor({ timeout: 5_000 })
+          t.focusKept = await page.evaluate(() => ({
+            name: document.activeElement?.textContent?.trim(),
+            marked: document.activeElement?.__u3 === true,
+          }))
+          assert.deepEqual(t.focusKept, { name: "Load URL", marked: true })
+
+          // Hover on Load URL: text and background colours stay, an edge cue shows.
+          await page.evaluate(() => document.activeElement?.blur())
+          const read = () =>
+            loadButton(page).evaluate((el) => {
+              const style = getComputedStyle(el)
+              return {
+                color: style.color,
+                background: style.backgroundColor,
+                cue: `${style.borderTopColor}|${style.textDecorationLine}|${style.boxShadow}`,
+              }
+            })
+          const idle = await read()
+          await loadButton(page).hover()
+          await page.waitForTimeout(250)
+          const hovered = await read()
+          await page.mouse.move(5, 5)
+          t.hover = { idle, hovered }
+          assert.equal(hovered.color, idle.color, `${theme}: Load URL text colour on hover`)
+          assert.equal(
+            hovered.background,
+            idle.background,
+            `${theme}: Load URL background on hover`,
+          )
+          assert.notEqual(hovered.cue, idle.cue, `${theme}: Load URL shows a hover cue`)
+
+          // Enter submits the link; so does a click on Load URL (the same handler: inline errors).
+          let before = fixtureRequests.length
+          await urlField(page).fill(fixtureUrl("/cors/missing.zip"))
+          await urlField(page).press("Enter")
+          await urlError(page).waitFor({ timeout: 60_000 })
+          t.enter = {
+            error: await urlError(page).textContent(),
+            requests: fixtureRequests.slice(before),
+          }
+          assert.deepEqual(t.enter, {
+            error: URL_MESSAGES.notFound,
+            requests: ["GET /cors/missing.zip"],
+          })
+          before = fixtureRequests.length
+          await urlField(page).fill(fixtureUrl("/cors/page.zip"))
+          await loadButton(page).click()
+          await urlError(page).waitFor({ timeout: 60_000 })
+          t.click = {
+            error: await urlError(page).textContent(),
+            requests: fixtureRequests.slice(before),
+            choosers,
+          }
+          assert.deepEqual(t.click, {
+            error: URL_MESSAGES.notZip,
+            requests: ["GET /cors/page.zip"],
+            choosers: 0,
+          })
+          if (theme === "light") await s.shot(page, "69-light-1280-error")
+
+          // Clear URL: the field empties, focus goes back into it, the button is Choose file again
+          // and the error went with the edit.
+          await page.getByRole("button", { name: "Clear URL", exact: true }).click()
+          await fileButton(page).waitFor({ timeout: 5_000 })
+          t.cleared = {
+            value: await urlField(page).inputValue(),
+            focus: await page.evaluate(() => document.activeElement?.getAttribute("aria-label")),
+            errors: await urlError(page).count(),
+            clearButtons: await page.getByRole("button", { name: "Clear URL" }).count(),
+          }
+          assert.deepEqual(t.cleared, { value: "", focus: URL_FIELD, errors: 0, clearButtons: 0 })
+
+          // Enter in the empty field (and in one holding only spaces): nothing happens.
+          for (const value of ["", "   "]) {
+            await urlField(page).fill(value)
+            before = fixtureRequests.length
+            const choosersBefore = choosers
+            await urlField(page).press("Enter")
+            await page.waitForTimeout(500)
+            const empty = {
+              errors: await urlError(page).count(),
+              requests: fixtureRequests.slice(before),
+              choosers: choosers - choosersBefore,
+              progress: await page.getByTestId("import-progress").count(),
+              button: (await fileButton(page).count()) === 1,
+            }
+            t[value ? "spacesEnter" : "emptyEnter"] = empty
+            assert.deepEqual(
+              empty,
+              { errors: 0, requests: [], choosers: 0, progress: 0, button: true },
+              `Enter with ${JSON.stringify(value)}`,
+            )
+          }
+
+          if (theme === "light") {
+            // Choose file opens the picker; the chosen zip is imported (Import: no validation).
+            await urlField(page).fill("")
+            await chooseMode(page, "Import")
+            const chooser = page.waitForEvent("filechooser", { timeout: 10_000 })
+            await fileButton(page).click()
+            await (await chooser).setFiles(BART)
+            await waitForApp(page)
+            const full = await storedFull(page)
+            t.imported = {
+              path: new URL(page.url()).pathname,
+              label: full?.label,
+              skipped: full?.skipped ?? false,
+            }
+            assert.notEqual(t.imported.path, "/", "the app opened")
+            assert.equal(t.imported.label, "bart-ok.zip")
+            assert.equal(t.imported.skipped, true)
           }
         } finally {
           await context.close()
