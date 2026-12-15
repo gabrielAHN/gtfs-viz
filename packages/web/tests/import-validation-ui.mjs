@@ -1058,7 +1058,11 @@ try {
         .waitFor({ timeout: 60_000 })
       s.entry.data.station.url = new URL(second.page.url()).pathname
       s.entry.data.station.status = await statusText(second.page, /^Validation: /)
-      assert.equal(s.entry.data.station.href, "/stations/station/LAKE")
+      // The link opens the station and names the notice it came from (its status lists it first).
+      const stationHref = new URL(s.entry.data.station.href, "http://app.invalid")
+      assert.equal(stationHref.pathname, "/stations/station/LAKE")
+      assert.equal(stationHref.searchParams.get("noticeCode"), "same_name_and_description_for_stop")
+      assert.equal(stationHref.searchParams.get("noticeSubject"), "stop:LAKE")
       assert.match(s.entry.data.station.status, /warning/)
       await s.shot(second.page, "2-open-station")
       await second.context.close()
@@ -5684,7 +5688,8 @@ try {
         const card = page.getByTestId("import-progress")
         d.progressButtons = await card.getByRole("button").allTextContents()
         assert.ok(d.progress.height <= 140, `the progress card is ${d.progress.height}px tall`)
-        assert.ok(d.progress.width <= 400)
+        // No wider than the landing column the import bar sits in (max-w-md, 448 px).
+        assert.ok(d.progress.width <= 448, `the progress card is ${d.progress.width}px wide`)
         assert.deepEqual(d.progressButtons, ["Skip validation", "Cancel"])
         await s.shot(page, "55-progress")
         await card.getByRole("button", { name: "Cancel", exact: true }).click()
