@@ -42,8 +42,36 @@ interface ImportBarProps {
 
 const holdsFiles = (event: DragEvent) => Boolean(event.dataTransfer?.types.includes("Files"))
 
+// A dialog is open: the validation report, the memory prompt or any other (the Examples menu is a
+// role=menu popover, not one of these).
+const dialogOpen = () => document.querySelector('[role="dialog"], [role="alertdialog"]') !== null
+
+// While a dialog is open, a file dragged over the page is refused: no overlay, no import, and the
+// browser does not open the zip either (the drag is cancelled with dropEffect "none"). Returns
+// whether the event was refused.
+const refuseUnderDialog = (event: DragEvent) => {
+  if (!holdsFiles(event) || !dialogOpen()) return false
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = "none"
+  return true
+}
+
+// Refuses file drags and drops while a dialog is open, for when the import bar (which also does it,
+// in usePageFileDrop) is not on the page: under the memory prompt.
+export function useRefuseFileDropsUnderDialogs(active: boolean) {
+  React.useEffect(() => {
+    if (!active) return
+    const events = ["dragenter", "dragover", "drop"] as const
+    for (const type of events) window.addEventListener(type, refuseUnderDialog)
+    return () => {
+      for (const type of events) window.removeEventListener(type, refuseUnderDialog)
+    }
+  }, [active])
+}
+
 // Whether a file is being dragged over the page. Counted per element entered and left, so moving
 // between children does not flicker; leaving the window (no related target) or dropping ends it.
+// Under an open dialog the page takes no file (refuseUnderDialog).
 function usePageFileDrop(onDrop: (file: File | undefined) => void) {
   const [dragging, setDragging] = React.useState(false)
   const onDropRef = React.useRef(onDrop)
@@ -51,12 +79,21 @@ function usePageFileDrop(onDrop: (file: File | undefined) => void) {
   React.useEffect(() => {
     let depth = 0
     const enter = (event: DragEvent) => {
+      if (refuseUnderDialog(event)) {
+        depth = 0
+        setDragging(false)
+        return
+      }
       if (!holdsFiles(event)) return
       event.preventDefault()
       depth += 1
       setDragging(true)
     }
     const over = (event: DragEvent) => {
+      if (refuseUnderDialog(event)) {
+        setDragging(false)
+        return
+      }
       if (!holdsFiles(event)) return
       // Without this the browser opens (downloads) the zip instead of dropping it here.
       event.preventDefault()
@@ -71,6 +108,11 @@ function usePageFileDrop(onDrop: (file: File | undefined) => void) {
       }
     }
     const drop = (event: DragEvent) => {
+      if (refuseUnderDialog(event)) {
+        depth = 0
+        setDragging(false)
+        return
+      }
       if (!holdsFiles(event)) return
       event.preventDefault()
       depth = 0

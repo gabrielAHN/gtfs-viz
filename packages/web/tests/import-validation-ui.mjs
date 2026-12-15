@@ -122,6 +122,8 @@
 //     dark
 //   70 the GitHub, Docs and theme buttons on /: one row centred under the import bar (within 24 px,
 //     after the storage note), not in the top-right corner; Tab order, hover, the theme still switches
+//   71 a zip dragged over an open dialog (the validation report, the memory prompt) is refused: no
+//     overlay, the drag cancelled, nothing imported, the dialog stays
 // Writes <out>/result.json, the screenshots and the downloaded report files.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
@@ -7176,6 +7178,152 @@ try {
           await context.close()
         }
       }
+    },
+  )
+  await scenario(
+    "71 a zip dragged over an open dialog is refused: over the validation report and over the memory prompt there is no overlay, the drag is cancelled with dropEffect none, nothing is imported and the dialog stays; with the report closed a drag shows the overlay again",
+    async (s) => {
+      const d = (s.entry.data = {})
+      // Dispatches a drag event with the zip on the open dialog; returns whether the page cancelled
+      // it (so the browser does not open the zip) and the drop effect it set.
+      const dragOnDialog = (page, type, transfer) =>
+        page.evaluate(
+          ([type, transfer]) => {
+            const target = document.querySelector('[role="dialog"]')
+            const event = new DragEvent(type, {
+              bubbles: true,
+              cancelable: true,
+              dataTransfer: transfer,
+            })
+            target.dispatchEvent(event)
+            return { cancelled: event.defaultPrevented, effect: transfer.dropEffect }
+          },
+          [type, transfer],
+        )
+      // Whether an import's progress card shows from now on (a MutationObserver in the page).
+      const watchProgress = (page) =>
+        page.evaluate(() => {
+          window.__progressSeen = false
+          const seen = () => {
+            if (document.querySelector('[data-testid="import-progress"]'))
+              window.__progressSeen = true
+          }
+          new MutationObserver(seen).observe(document.body, { childList: true, subtree: true })
+          seen()
+        })
+      // Both parts run, then their checks (so a failure in one still records the other).
+      const checks = []
+      // Over the report: Validate a link (the report opens on the landing page), then a zip dragged
+      // over the report and dropped on it. (A DataTransfer made by the page keeps dropEffect "none"
+      // whatever a listener sets, so the effect is recorded but tells nothing.)
+      {
+        const { context, page } = await openBarApp()
+        try {
+          await chooseMode(page, "Validate")
+          await submitUrl(page, fixtureUrl("/cors/bart-ok.zip"))
+          const report = page.getByRole("dialog", { name: "Validation report" })
+          await report.waitFor({ timeout: 600_000 })
+          await page.waitForTimeout(1000)
+          const storedBefore = JSON.stringify(await storedFull(page))
+          const requestsBefore = fixtureRequests.length
+          await watchProgress(page)
+          const transfer = await bartTransfer(page)
+          const events = {}
+          for (const type of ["dragenter", "dragover"])
+            events[type] = await dragOnDialog(page, type, transfer)
+          const overlayWhileDragging = await page.getByTestId("drop-overlay").count()
+          await s.shot(page, "71-drag-over-report")
+          events.drop = await dragOnDialog(page, "drop", transfer)
+          await page.waitForTimeout(6000)
+          d.report = {
+            events,
+            overlayWhileDragging,
+            overlayAfter: await page.getByTestId("drop-overlay").count(),
+            reportOpen: await report.isVisible(),
+            progressSeen: await page.evaluate(() => window.__progressSeen),
+            path: new URL(page.url()).pathname,
+            storedSame: JSON.stringify(await storedFull(page)) === storedBefore,
+            requests: fixtureRequests.slice(requestsBefore),
+          }
+          checks.push(() =>
+            assert.deepEqual(d.report, {
+              events: {
+                dragenter: { cancelled: true, effect: "none" },
+                dragover: { cancelled: true, effect: "none" },
+                drop: { cancelled: true, effect: "none" },
+              },
+              overlayWhileDragging: 0,
+              overlayAfter: 0,
+              reportOpen: true,
+              progressSeen: false,
+              path: "/",
+              storedSame: true,
+              requests: [],
+            }),
+          )
+          // The report closed: a zip dragged over the page shows the overlay again.
+          if (d.report.progressSeen)
+            await page
+              .getByTestId("import-progress")
+              .waitFor({ state: "detached", timeout: 600_000 })
+          if (await report.isVisible()) await page.keyboard.press("Escape")
+          await report.waitFor({ state: "detached", timeout: 30_000 })
+          const again = await bartTransfer(page)
+          await page.locator("h1").dispatchEvent("dragenter", { dataTransfer: again })
+          await page.locator("h1").dispatchEvent("dragover", { dataTransfer: again })
+          await page.getByTestId("drop-overlay").waitFor({ timeout: 5_000 })
+          d.overlayAfterClose = true
+          await page.evaluate(() =>
+            document.documentElement.dispatchEvent(
+              new DragEvent("dragleave", { bubbles: true, relatedTarget: null }),
+            ),
+          )
+          await page.getByTestId("drop-overlay").waitFor({ state: "detached", timeout: 5_000 })
+        } finally {
+          await context.close()
+        }
+      }
+      // Over the memory prompt (the import bar is not on the page then).
+      {
+        const { context, page } = await openBarApp({ importLimit: BART_LIMIT })
+        try {
+          await submitUrl(page, fixtureUrl("/cors/bart-ok.zip"))
+          await promptHeading(page).waitFor({ timeout: 300_000 })
+          await watchProgress(page)
+          const transfer = await bartTransfer(page)
+          const events = {}
+          for (const type of ["dragenter", "dragover", "drop"])
+            events[type] = await dragOnDialog(page, type, transfer)
+          await page.waitForTimeout(3000)
+          d.prompt = {
+            events,
+            overlay: await page.getByTestId("drop-overlay").count(),
+            promptOpen: await promptHeading(page).isVisible(),
+            progressSeen: await page.evaluate(() => window.__progressSeen),
+            stored: await stored(page),
+          }
+          checks.push(() =>
+            assert.deepEqual(d.prompt, {
+              events: {
+                dragenter: { cancelled: true, effect: "none" },
+                dragover: { cancelled: true, effect: "none" },
+                drop: { cancelled: true, effect: "none" },
+              },
+              overlay: 0,
+              promptOpen: true,
+              progressSeen: false,
+              stored: null,
+            }),
+          )
+          if (d.prompt.promptOpen) {
+            await page.getByRole("button", { name: "Cancel", exact: true }).click()
+            await loadButton(page).waitFor({ timeout: 60_000 })
+          }
+        } finally {
+          await context.close()
+        }
+      }
+      for (const check of checks) check()
     },
   )
 } catch (error) {

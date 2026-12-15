@@ -63,7 +63,7 @@ import {
   zipFileName,
 } from "@/lib/gtfs-ingestion/urlImport"
 
-import ImportBar from "./ImportBar"
+import ImportBar, { useRefuseFileDropsUnderDialogs } from "./ImportBar"
 import ImportPrompt from "./ImportPrompt"
 import ValidationReportDialog from "./ValidationReportDialog"
 
@@ -1242,6 +1242,9 @@ export default function FileImporter() {
   }
 
   const showUploadComponents = !LoadingState && !importPrompt
+  // The import bar refuses a zip dragged over an open dialog; without the bar (the memory prompt is
+  // up, or an import runs) this does it.
+  useRefuseFileDropsUnderDialogs(!showUploadComponents)
   useEffect(() => {
     if (!showUploadComponents) return
     // A URL that did not download: focus on its field, which names the error.
