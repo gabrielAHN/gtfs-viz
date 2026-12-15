@@ -7403,6 +7403,320 @@ try {
       }
     },
   )
+  // --- agent/notice-views ---
+  // 75-79 (agent/notice-views, val-ux2 routing worker T): a notice's Open link lands on the trip view
+  // that shows the data at fault, marked (data-notice-highlight="<code>", an inset left bar or a ring
+  // in the severity's colour and an icon named "<Severity>: <Code title>"), scrolled into view:
+  //   75 group B, fast_travel_between_far_stops on TF (helpers/map-feed.mjs): Timetable active, both
+  //     stop-time rows (sequences 1 and 10) marked and in the viewport; the status lists the notice
+  //   76 group C, stop_too_far_from_shape on TA1: Map active (view=map in the URL), the notice's map
+  //     card marks stop G3 against shape SA
+  //   77 group D, trip_headsign_matches_intermediate_stop on T_zz_headsign (helpers/links-feed.mjs): the
+  //     summary's Headsign field marked, and the stop row it matches (MID, sequence 2)
+  //   78 the mark goes when another trip is selected (the selected-trip bar, then TB1 in the table)
+  //   79 a foreign or malformed noticeCode, or a noticeSubject naming another trip, marks nothing and
+  //     throws nothing
+  // Each at 1280x900 and 390x844, light and dark: the marks in the viewport, the mark's colour at least
+  // 3:1 against its background and the text at least 4.5:1; hover changes no text or background colour.
+  const markSessions = {}
+  const markSession = async (name, build) => {
+    if (markSessions[name]) {
+      current = markSessions[name].page
+      return markSessions[name]
+    }
+    const zip = join(outDir, `${name}.zip`)
+    await writeFile(zip, await build())
+    const session = await openApp()
+    await upload(session.page, zip)
+    await waitForApp(session.page)
+    markSessions[name] = session
+    return session
+  }
+
+  const marks = (page, code) =>
+    page.locator(code ? `[data-notice-highlight="${code}"]` : "[data-notice-highlight]")
+
+  // What a landing marks, read from the DOM: each visible mark's kind, sequence or field, its icon's
+  // name, whether it is in the viewport, its colours, and the contrast of the mark and its text.
+  const readMarks = (page, code) =>
+    marks(page, code).evaluateAll((els) => {
+      const parse = (text) => {
+        const m = /rgba?\(([^)]+)\)/.exec(text || "")
+        if (m) {
+          const [r, g, b, a = 1] = m[1]
+            .split(/[,\s/]+/)
+            .filter(Boolean)
+            .map(Number)
+          return [r, g, b, a]
+        }
+        const h = /#([0-9a-f]{6})/i.exec(text || "")
+        if (h) return [0, 2, 4].map((i) => parseInt(h[1].slice(i, i + 2), 16)).concat(1)
+        return null
+      }
+      // The background an element is drawn on: its own and its ancestors' backgrounds, composed.
+      const backdrop = (el) => {
+        const layers = []
+        for (let node = el; node; node = node.parentElement) {
+          const c = parse(getComputedStyle(node).backgroundColor)
+          if (c && c[3] > 0) layers.push(c)
+          if (c && c[3] >= 1) break
+        }
+        let out = [255, 255, 255]
+        for (const [r, g, b, a] of layers.reverse())
+          out = [r * a + out[0] * (1 - a), g * a + out[1] * (1 - a), b * a + out[2] * (1 - a)]
+        return out
+      }
+      const lum = (c) => 0.2126 * ch(c[0]) + 0.7152 * ch(c[1]) + 0.0722 * ch(c[2])
+      function ch(v) {
+        const s = v / 255
+        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+      }
+      const ratio = (a, b) => {
+        const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x)
+        return Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100
+      }
+      return els
+        .filter((el) => el.getClientRects().length > 0)
+        .map((el) => {
+          const rect = el.getBoundingClientRect()
+          const style = getComputedStyle(el)
+          const mark = parse(style.getPropertyValue("--notice-mark"))
+          const bg = backdrop(el)
+          const textEl = el.querySelector("[data-notice-text]") ?? el
+          const text = parse(getComputedStyle(textEl).color)
+          const icon = el.querySelector("[data-notice-icon]")
+          return {
+            tag: el.tagName.toLowerCase(),
+            kind: el.getAttribute("data-notice-mark"),
+            sequence: el.getAttribute("data-stop-sequence"),
+            field: el.getAttribute("data-trip-field"),
+            icon: icon?.getAttribute("aria-label") ?? null,
+            text: el.innerText.replace(/\s+/g, " ").trim().slice(0, 120),
+            inViewport:
+              rect.bottom > 0 &&
+              rect.top < innerHeight &&
+              rect.right > 0 &&
+              rect.left < innerWidth &&
+              rect.height > 0,
+            markContrast: mark ? ratio(mark, bg) : null,
+            textContrast: text ? ratio(text, backdrop(textEl)) : null,
+            colours: `${style.color}|${style.backgroundColor}`,
+            hoverProbe: `${textEl === el ? "" : getComputedStyle(textEl).color}`,
+          }
+        })
+    })
+
+  const activeTab = (page) =>
+    page
+      .locator('[role="tab"][data-state="active"]:visible')
+      .first()
+      .innerText()
+      .then((t) => t.trim())
+      .catch(() => null)
+
+  // Waits for `count` visible marks of `code` (at least one); returns them.
+  const awaitMarks = async (page, code, count = 1, timeout = 60_000) => {
+    let found = []
+    for (let waited = 0; waited <= timeout; waited += 500) {
+      found = await readMarks(page, code)
+      if (found.length >= count) return found
+      await page.waitForTimeout(500)
+    }
+    assert.fail(`${count} marks of ${code} expected, found ${JSON.stringify(found).slice(0, 600)}`)
+  }
+
+  // The four looks: each mark in the viewport (scrolled there on arrival, and again after a resize
+  // by the landing's own scroll), its colours, and no colour change on hover.
+  const markLooks = async (s, page, code, name) => {
+    const looks = {}
+    for (const dark of [false, true]) {
+      await setTheme(page, dark)
+      for (const [width, height] of [
+        [1280, 900],
+        [390, 844],
+      ]) {
+        await page.setViewportSize({ width, height })
+        await page.waitForTimeout(500)
+        await marks(page, code).first().scrollIntoViewIfNeeded()
+        await page.waitForTimeout(300)
+        const found = await readMarks(page, code)
+        const first = marks(page, code).first()
+        await page.mouse.move(1, 1)
+        const idle = await first.evaluate((el) => {
+          const s = getComputedStyle(el)
+          return `${s.color}|${s.backgroundColor}`
+        })
+        await first.hover()
+        await page.waitForTimeout(250)
+        const hovered = await first.evaluate((el) => {
+          const s = getComputedStyle(el)
+          return `${s.color}|${s.backgroundColor}`
+        })
+        await page.mouse.move(1, 1)
+        const key = `${width}-${dark ? "dark" : "light"}`
+        looks[key] = { found, idle, hovered }
+        await s.shot(page, `${name}-${key}`, undefined, true)
+        assert.ok(found.length > 0, `${key}: no visible mark`)
+        assert.ok(found[0].inViewport, `${key}: the first mark is not in the viewport`)
+        for (const mark of found) {
+          assert.ok(mark.markContrast >= 3, `${key}: mark contrast ${mark.markContrast}`)
+          assert.ok(mark.textContrast >= 4.5, `${key}: text contrast ${mark.textContrast}`)
+          assert.match(mark.icon ?? "", /^(Error|Warning|Info): /, `${key}: icon name`)
+        }
+        assert.equal(hovered, idle, `${key}: hover changed the mark's colours`)
+      }
+    }
+    await setTheme(page, false)
+    await page.setViewportSize({ width: 1280, height: 900 })
+    return looks
+  }
+
+  const mapMarkSession = () => markSession("notice-views-map", () => mapFeedZip())
+  const linksMarkSession = () => markSession("notice-views-links", () => linksFeedZip())
+
+  await scenario(
+    "75 a stop-time pair notice lands on the trip's Timetable with both rows marked and in view",
+    async (s) => {
+      const { page } = await mapMarkSession()
+      const code = "fast_travel_between_far_stops"
+      const d = (s.entry.data = {})
+      const { href, url } = await clickOpen(page, code, "Open trip TF")
+      d.href = href
+      assert.equal(url.pathname, "/trips/table")
+      assert.equal(url.search, `?selectedTripId=TF&noticeCode=${code}&noticeSubject=trip%3ATF`)
+      const found = await awaitMarks(page, code, 2)
+      d.tab = await activeTab(page)
+      assert.equal(d.tab, "Timetable")
+      d.rows = found.map((mark) => ({
+        kind: mark.kind,
+        sequence: mark.sequence,
+        inViewport: mark.inViewport,
+      }))
+      assert.deepEqual(
+        found.filter((mark) => mark.kind === "stop-time").map((mark) => mark.sequence),
+        ["1", "10"],
+      )
+      assert.ok(
+        found.every((mark) => mark.inViewport),
+        "both rows in the viewport on arrival",
+      )
+      assert.equal(found[0].icon, "Warning: Fast travel between far stops")
+      // The status panel is unchanged: it lists the notice, open, on arrival.
+      await statusListing(page, code, "trip:TF")
+      d.looks = await markLooks(s, page, code, "75-pair")
+    },
+  )
+
+  await scenario(
+    "76 a shape notice lands on the trip's Map with the stop at fault marked",
+    async (s) => {
+      const { page } = await mapMarkSession()
+      const code = "stop_too_far_from_shape"
+      const d = (s.entry.data = {})
+      const { url } = await clickOpen(page, code, "Open trip TA1")
+      assert.equal(url.pathname, "/trips/table")
+      assert.equal(
+        url.search,
+        `?selectedTripId=TA1&view=map&noticeCode=${code}&noticeSubject=trip%3ATA1`,
+      )
+      const found = await awaitMarks(page, code, 1)
+      d.tab = await activeTab(page)
+      assert.equal(d.tab, "Map")
+      d.marks = found.map(({ kind, text, inViewport, icon }) => ({ kind, text, inViewport, icon }))
+      const card = found.find((mark) => mark.kind === "map")
+      assert.ok(card, "the map card is marked")
+      assert.match(card.text, /Stop G3/)
+      assert.match(card.text, /shape SA/)
+      assert.ok(card.inViewport, "the map card is in the viewport on arrival")
+      // The card draws the stop and the shape (a map canvas) and says which ids it marks.
+      const preview = page.locator('[data-notice-highlight][data-notice-mark="map"]').first()
+      await preview.locator("canvas").first().waitFor({ timeout: 60_000 })
+      d.highlight = await preview
+        .locator('[data-testid="notice-map-preview"]')
+        .getAttribute("data-highlight-from")
+      assert.equal(d.highlight, "G3")
+      await statusListing(page, code, "trip:TA1")
+      d.looks = await markLooks(s, page, code, "76-shape")
+    },
+  )
+
+  await scenario("77 a trip-field notice marks the field in the trip summary", async (s) => {
+    const { page } = await linksMarkSession()
+    const code = "trip_headsign_matches_intermediate_stop"
+    const d = (s.entry.data = {})
+    const { url } = await clickOpen(page, code, "Open trip T_zz_headsign")
+    assert.equal(
+      url.search,
+      `?selectedTripId=T_zz_headsign&noticeCode=${code}&noticeSubject=trip%3AT_zz_headsign`,
+    )
+    const found = await awaitMarks(page, code, 2)
+    d.tab = await activeTab(page)
+    assert.equal(d.tab, "Timetable")
+    d.marks = found.map(({ kind, field, sequence, text }) => ({ kind, field, sequence, text }))
+    const field = found.find((mark) => mark.kind === "field")
+    assert.equal(field?.field, "trip_headsign")
+    assert.match(field.text, /Headsign/)
+    assert.match(field.text, /Mid/)
+    const row = found.find((mark) => mark.kind === "stop-time")
+    assert.equal(row?.sequence, "2")
+    assert.match(row.text, /MID|Mid/)
+    d.looks = await markLooks(s, page, code, "77-field")
+  })
+
+  await scenario("78 the mark goes when another trip is selected", async (s) => {
+    const { page } = await mapMarkSession()
+    const code = "fast_travel_between_far_stops"
+    const d = (s.entry.data = {})
+    await clickOpen(page, code, "Open trip TF")
+    await awaitMarks(page, code, 2)
+    // The selected-trip bar unselects the trip; then TB1 is chosen in the table.
+    await page.locator('[role="button"]', { hasText: "TF" }).first().click()
+    await page.locator("tr", { hasText: "TB1" }).first().click()
+    await page.waitForFunction(
+      () => new URL(location.href).searchParams.get("selectedTripId") === "TB1",
+    )
+    await page.waitForTimeout(2500)
+    d.url = page.url()
+    d.marks = await readMarks(page)
+    assert.deepEqual(d.marks, [])
+    await s.shot(page, "78-other-trip")
+  })
+
+  await scenario(
+    "79 a foreign or malformed noticeCode marks nothing and throws nothing",
+    async (s) => {
+      const { page } = await mapMarkSession()
+      const d = (s.entry.data = {})
+      const errorsBefore = result.errors.length
+      for (const [key, search] of [
+        ["foreign", "?selectedTripId=TF&noticeCode=stops_too_close&noticeSubject=trip%3ATF"],
+        ["unknown", "?selectedTripId=TF&noticeCode=zzz_not_a_code&noticeSubject=trip%3ATF"],
+        ["malformed", "?selectedTripId=TF&noticeCode=Not-A-Code%3Cb%3E&noticeSubject=trip%3ATF"],
+        [
+          "bad-subject",
+          "?selectedTripId=TF&noticeCode=fast_travel_between_far_stops&noticeSubject=nope",
+        ],
+        [
+          "other-trip",
+          "?selectedTripId=TF&noticeCode=fast_travel_between_far_stops&noticeSubject=trip%3ATA1",
+        ],
+        [
+          "map-foreign",
+          "?selectedTripId=TA1&view=map&noticeCode=unused_trip&noticeSubject=trip%3ATA1",
+        ],
+      ]) {
+        await nav(page, `/trips/table${search}`)
+        await page.getByRole("tab", { name: "Timetable" }).waitFor({ timeout: 60_000 })
+        await page.waitForTimeout(2500)
+        d[key] = { marks: await marks(page).count(), tab: await activeTab(page) }
+        assert.equal(d[key].marks, 0, key)
+      }
+      await s.shot(page, "79-foreign")
+      d.pageErrors = result.errors.slice(errorsBefore)
+      assert.deepEqual(d.pageErrors, [])
+    },
+  )
+  // --- end agent/notice-views ---
 } catch (error) {
   result.failure = String(error?.stack || error)
 } finally {

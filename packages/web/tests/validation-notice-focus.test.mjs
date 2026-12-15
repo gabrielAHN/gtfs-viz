@@ -109,7 +109,13 @@ test("a shape notice opens a trip that uses it; the notice names the shape", () 
   )
   assert.deepEqual(link.target, {
     to: "/trips/table",
-    search: { selectedTripId: "T1", noticeCode: "single_shape_point", noticeSubject: "shape:SH" },
+    // A shape notice opens the trip's Map (val-ux2 routing group C).
+    search: {
+      selectedTripId: "T1",
+      view: "map",
+      noticeCode: "single_shape_point",
+      noticeSubject: "shape:SH",
+    },
     note: "Shape SH has no page: a trip that uses it is opened",
   })
 })

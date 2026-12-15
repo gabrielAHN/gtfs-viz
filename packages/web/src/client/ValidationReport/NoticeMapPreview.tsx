@@ -87,7 +87,7 @@ type PanelProps = {
   cacheKey: string
 }
 
-function NoticeMapPanel({ id, geometry, cacheKey }: PanelProps) {
+export function NoticeMapPanel({ id, geometry, cacheKey }: PanelProps) {
   const duckDB = useDuckDB()
   const conn = duckDB?.conn
   const { data: imported } = useQuery({
