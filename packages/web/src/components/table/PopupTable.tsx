@@ -8,13 +8,29 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { DATA_STATUS, WHEELCHAIR_STATUS } from "@/components/style"
+import { cn } from "@/lib/utils"
+import { MarkIcon, markEdge } from "@/client/Routes/noticeMarks"
+import { codeTitle, type Severity } from "@/lib/gtfs-validation"
 
-function PopupTable({ Data, ColumnsData, ColumnName }) {
+// A row the validation notice a link came from is about: keyed by the row's column key.
+export type PopupMark = { code: string; severity: Severity }
+
+function PopupTable({
+  Data,
+  ColumnsData,
+  ColumnName,
+  Marks,
+}: {
+  Data: any
+  ColumnsData: string[]
+  ColumnName: string[]
+  Marks?: Record<string, PopupMark>
+}) {
   if (!Data) {
     return null
   }
 
-  const ColumnData = ColumnName.reduce((obj, key, index) => {
+  const ColumnData = ColumnName.reduce<Record<string, string>>((obj, key, index) => {
     obj[key] = ColumnsData[index]
     return obj
   }, {})
@@ -94,17 +110,34 @@ function PopupTable({ Data, ColumnsData, ColumnName }) {
     <div className="w-full border rounded-md overflow-hidden">
       <Table>
         <TableBody>
-          {Object.entries(ColumnData).map(([column, columnKey], index, array) => (
-            <TableRow
-              key={column}
-              className={`bg-inherit ${index === 0 ? "first:rounded-t-md" : ""} ${index === array.length - 1 ? "last:rounded-b-md" : ""}`}
-            >
-              <TableCell className="font-medium">{column}</TableCell>
-              <TableCell className="text-right">
-                {renderCellValue(columnKey, Data[columnKey])}
-              </TableCell>
-            </TableRow>
-          ))}
+          {Object.entries(ColumnData).map(([column, columnKey], index, array) => {
+            const mark = Marks?.[columnKey]
+            return (
+              <TableRow
+                key={column}
+                data-field={columnKey}
+                data-notice-highlight={mark?.code}
+                className={`bg-inherit ${index === 0 ? "first:rounded-t-md" : ""} ${index === array.length - 1 ? "last:rounded-b-md" : ""}`}
+              >
+                <TableCell
+                  className={cn("font-medium", mark && ["border-l-4", markEdge(mark.severity)])}
+                >
+                  <span className="flex flex-wrap items-center gap-x-2">
+                    {column}
+                    {mark ? <MarkIcon code={mark.code} severity={mark.severity} /> : null}
+                  </span>
+                  {mark ? (
+                    <span className="block text-xs font-normal text-muted-foreground">
+                      {codeTitle(mark.code)}
+                    </span>
+                  ) : null}
+                </TableCell>
+                <TableCell className="text-right">
+                  {renderCellValue(columnKey, Data[columnKey])}
+                </TableCell>
+              </TableRow>
+            )
+          })}
         </TableBody>
       </Table>
     </div>

@@ -23,6 +23,7 @@ const load = async (entry) => {
 }
 const m = await load("lib/gtfs-validation/fieldMarks.ts")
 const c = await load("lib/serviceCalendar.ts")
+const r = await load("lib/routeInfoRows.ts")
 
 // A stored notice: its row columns and the extension's notice fields.
 const notice = (code, fields = {}, extra = {}) => ({
@@ -491,4 +492,63 @@ test("the weekdays say when a service with a calendar runs on none", () => {
   )
   assert.equal(none.runsOnNoDay, true)
   assert.equal(none.datesOnly, false)
+})
+
+// ---- route Info's rows -------------------------------------------------------------------------
+
+const route = {
+  route_id: "R1",
+  route_name: "Line One",
+  route_type_name: "Bus",
+  stop_count: 4,
+  station_count: 0,
+  trip_count: 12,
+  route_short_name: "1",
+  route_long_name: "Line One",
+  route_desc: null,
+  route_color: "FF00",
+  route_text_color: "000000",
+}
+
+test("route Info shows what it showed, and the same rows with nothing at fault", () => {
+  const rows = r.routeInfoRows(route, new Set())
+  assert.deepEqual(rows.columns, [
+    "route_id",
+    "route_name",
+    "route_type_name",
+    "stop_count",
+    "station_count",
+    "trip_count",
+  ])
+  assert.deepEqual(rows.names, ["Route ID", "Route Name", "Type", "Stops", "Stations", "Trips"])
+  assert.deepEqual(rows.marked, [])
+})
+
+test("a field Info shows is marked where it is; one it does not show is added, read-only", () => {
+  const id = r.routeInfoRows(route, new Set(["route_id"]))
+  assert.deepEqual(id.marked, ["route_id"])
+  assert.equal(id.columns.length, 6)
+  const type = r.routeInfoRows(route, new Set(["route_type"]))
+  assert.deepEqual(type.marked, ["route_type_name"], "the Type row shows route_type")
+  const color = r.routeInfoRows(route, new Set(["route_color", "route_text_color"]))
+  assert.deepEqual(color.marked, ["route_color", "route_text_color"])
+  assert.deepEqual(color.columns.slice(0, 4), [
+    "route_id",
+    "route_name",
+    "route_color",
+    "route_text_color",
+  ])
+  assert.deepEqual(color.names.slice(2, 4), ["Color", "Text Color"])
+  assert.equal(color.columns.length, 8)
+  const names = r.routeInfoRows(route, new Set(["route_long_name", "route_short_name"]))
+  assert.deepEqual(names.names.slice(2, 4), ["Short Name", "Long Name"])
+  const empty = r.routeInfoRows(route, new Set(["route_desc"]))
+  assert.deepEqual(empty.marked, ["route_desc"], "an empty field is shown too (as -)")
+  assert.equal(empty.names[2], "Description")
+})
+
+test("a field the route has no column for is not guessed", () => {
+  const rows = r.routeInfoRows(route, new Set(["route_url", "route_sort_order"]))
+  assert.deepEqual(rows.marked, [])
+  assert.equal(rows.columns.length, 6)
 })

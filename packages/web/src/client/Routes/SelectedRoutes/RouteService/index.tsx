@@ -25,6 +25,7 @@ import FormPopup from "@/components/ui/formpopup"
 import { CalendarForm } from "./CalendarForm"
 import { TripForm } from "./TripForm"
 import SubjectStatus from "@/client/ValidationReport/SubjectStatus"
+import ServiceCalendarStrip from "./ServiceCalendarStrip"
 import { secondsValue, formatTripTime, formatTimeRange } from "@/lib/tripUtils"
 import { serviceDays, gtfsDateToDay, dayToDisplay, serviceInDateRange } from "@/lib/gtfsDateUtils"
 
@@ -493,6 +494,12 @@ function RouteService({
                 </Button>
               </div>
             </div>
+          ) : null}
+          {selectedService && !isDeleting ? (
+            <ServiceCalendarStrip
+              key={String(selectedService.service_id)}
+              service={selectedService}
+            />
           ) : null}
           {selectedService && !isDeleting ? (
             <SubjectStatus
