@@ -108,13 +108,21 @@ const routingProbe = async (page, code, group) => {
         marks: marks.length,
         inViewport: inViewport.length,
         calendar: !!document.querySelector("[data-calendar-strip], [data-testid=calendar-strip]"),
+        // A trip without tabs (no stop times, or stop_times.txt not imported) shows its summary only.
+        summary: !!document.querySelector("[data-trip-summary]"),
       }
     }, code)
     if (found.inViewport > 0) break
     await page.waitForTimeout(500)
   }
   const view =
-    group === "A" ? (found.calendar ? "Calendar" : null) : group === "E" ? "Info" : found.tab
+    group === "A"
+      ? found.calendar
+        ? "Calendar"
+        : null
+      : group === "E"
+        ? "Info"
+        : (found.tab ?? (found.summary ? "Trip summary" : null))
   return { ...found, view }
 }
 
@@ -595,7 +603,11 @@ const sweepFeed = async (entry, feedOut) => {
             row.marksInViewport = routing.inViewport
             const expectedView = GROUP_VIEWS[row.group]
             if (row.verdict === "OK" || row.verdict === "NOTE") {
-              if (routing.view !== expectedView) {
+              // A trip without tabs: its summary is where trip fields (D) are marked.
+              const viewOk =
+                routing.view === expectedView ||
+                (row.group === "D" && routing.view === "Trip summary")
+              if (!viewOk) {
                 row.verdict = "WRONG"
                 row.reason = `group ${row.group}: lands on ${routing.view ?? "no view"}, not ${expectedView}`
               } else if (routing.inViewport === 0) {

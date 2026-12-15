@@ -1232,11 +1232,37 @@ function AllTrips({ allTrips, tripTimeBounds, hasStopTimes, search, updateSearch
           disabled
         </div>
       )}
+      {/* Without stop times there is no summary: the trip fields a notice names are shown marked. */}
+      {selectedTrip &&
+        !isPicking &&
+        !hasStopTimes &&
+        !saveMutation.isPending &&
+        noticeMarks.fields.length > 0 && (
+          <div
+            data-trip-summary
+            className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-md border p-3 text-sm"
+          >
+            {noticeMarks.fields.map((f) => (
+              <MarkedField key={f.field} field={f.field} mark={f.mark}>
+                {f.field === "stop_times"
+                  ? "not imported"
+                  : f.field === "trip_headsign"
+                    ? selectedTrip.trip_headsign || "\u2014"
+                    : f.field === "route_id"
+                      ? selectedTrip.route_name || f.value || "\u2014"
+                      : (f.value ?? "\u2014")}
+              </MarkedField>
+            ))}
+          </div>
+        )}
 
       {selectedTrip && !isPicking && hasStopTimes && !saveMutation.isPending && (
         <div className="space-y-3">
           {!isEditing && (
-            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-md border p-3 text-sm">
+            <div
+              data-trip-summary
+              className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-md border p-3 text-sm"
+            >
               <div>
                 <span className="text-xs text-muted-foreground">Time</span>
                 <div
