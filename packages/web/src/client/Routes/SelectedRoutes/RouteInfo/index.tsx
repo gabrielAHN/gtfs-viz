@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useMemo, useRef, useState } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { useRouter } from "@tanstack/react-router"
 import PopupTable from "@/components/table/PopupTable"
@@ -9,6 +9,9 @@ import { useDuckDB } from "@/context/duckdb.client"
 import { mutationDeleteRouteFn } from "@/lib/duckdb/DataEditing/editRoutes"
 import { refreshRoutesTables } from "@/lib/extensions"
 import SubjectStatus from "@/client/ValidationReport/SubjectStatus"
+import { routeInfoRows } from "@/lib/routeInfoRows"
+import { routeMarks } from "@/lib/gtfs-validation/fieldMarks"
+import { useNoticesAtFault, useScrollToMark } from "@/client/Routes/noticeMarks"
 
 function RouteInfo({ route, routeStops = [] }: { route: any; routeStops?: any[] }) {
   const router = useRouter()
@@ -20,6 +23,15 @@ function RouteInfo({ route, routeStops = [] }: { route: any; routeStops?: any[] 
   })
   const [isFormMutating, setIsFormMutating] = useState(false)
   const routeColor = route.route_color_hex || getRouteTypeColor(route.route_type_name)
+  // Arriving from a route notice: the field it names is marked, and shown when the table does not.
+  const atFault = useNoticesAtFault({ kind: "route", id: String(route.route_id) })
+  const marks = useMemo(() => routeMarks(atFault), [atFault])
+  const rows = useMemo(
+    () => routeInfoRows(route, marks?.fields ?? new Set<string>()),
+    [route, marks],
+  )
+  const tableRef = useRef<HTMLDivElement>(null)
+  useScrollToMark(tableRef, marks ? `${marks.code}|${rows.columns.join()}` : "")
 
   const invalidateRouteQueries = () => {
     ;[
@@ -79,18 +91,23 @@ function RouteInfo({ route, routeStops = [] }: { route: any; routeStops?: any[] 
         <span className="text-sm font-medium">{route.route_type_name || "Route"}</span>
       </div>
       <SubjectStatus subjects={[{ kind: "route", id: String(route.route_id) }]} className="mb-2" />
-      <PopupTable
-        Data={route}
-        ColumnsData={[
-          "route_id",
-          "route_name",
-          "route_type_name",
-          "stop_count",
-          "station_count",
-          "trip_count",
-        ]}
-        ColumnName={["Route ID", "Route Name", "Type", "Stops", "Stations", "Trips"]}
-      />
+      <div ref={tableRef}>
+        <PopupTable
+          Data={route}
+          ColumnsData={rows.columns}
+          ColumnName={rows.names}
+          Marks={
+            marks
+              ? Object.fromEntries(
+                  rows.marked.map((column) => [
+                    column,
+                    { code: marks.code, severity: marks.severity },
+                  ]),
+                )
+              : undefined
+          }
+        />
+      </div>
     </div>
   )
 }

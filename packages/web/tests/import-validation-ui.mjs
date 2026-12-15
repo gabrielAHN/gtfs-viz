@@ -136,6 +136,17 @@
 //     overlay, the drag cancelled, nothing imported, the dialog stays
 //   72 (agent/import-one) hover on a selection status's links keeps text and background colours,
 //     light and dark
+//   73-74 an Open link lands on the data at fault (agent/calendar-view; helpers/calendar-feed.mjs):
+//   73 a calendar notice (expired_calendar, big_gap_in_service, service_has_no_active_day_of_the_week,
+//     unexpected_enum_value): the service tab's Calendar strip under the banner (dates as 4 Jan 2026 with
+//     the GTFS value and <time datetime>, weekdays, exceptions folded behind "Show dates" above six, a
+//     dates-only service says so) with the field at fault marked [data-notice-highlight] (the end date
+//     as "Ended <date>", the gap, the weekdays, the weekday named), in view, edge and icon >= 3:1, light
+//     and dark at 1280 and 390, no colour change on hover; selecting another service, a foreign or
+//     malformed noticeCode mark nothing; with GTFS_NYC_SUBWAY_ZIP the user's case (expired_calendar for
+//     service ASP26GEN-1038-Sunday-00_C41 on route 1)
+//   74 a route notice (invalid_color, route_short_name_too_long, route_color_contrast): route Info marks
+//     the field it names, adding its row (Color, Short Name, Text Color) when the table does not show it
 // Writes <out>/result.json, the screenshots and the downloaded report files.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
@@ -7717,6 +7728,582 @@ try {
     },
   )
   // --- end agent/notice-views ---
+  // --- agent/calendar-view scenarios ---
+  // 73-74: an Open link lands on the data at fault. The route service tab shows the selected service's
+  // calendar (a Calendar strip: start, end, weekdays, exception dates), and an Open link from a
+  // calendar notice (expired_calendar, big_gap_in_service, ...) marks the field at fault; route Info
+  // marks the route field a route notice names (and shows it when the table does not). Every mark
+  // is a [data-notice-highlight="<code>"] element with a bar or ring in the severity's colour, an
+  // icon named "<Severity>: <Code title>", and nothing that changes on hover.
+  const { calendarFeedZip } = await import("./helpers/calendar-feed.mjs")
+
+  const calendarSession = async () => {
+    const zip = join(outDir, "calendar.zip")
+    await writeFile(zip, await calendarFeedZip())
+    const { page, context } = await openApp()
+    await upload(page, zip)
+    await waitForApp(page)
+    return { page, context }
+  }
+
+  // Every visible mark on the page: its code, the field it is on, its text, its icon's name, whether it
+  // is inside the viewport, and the contrast (>= 3 needed) of its edge (left border or ring) and its
+  // icon against what is behind them.
+  const marksOnScreen = (page) =>
+    page.evaluate(() => {
+      const parse = (c) => {
+        const m = c.match(/rgba?\(([^)]+)\)/)
+        if (!m) return null
+        const [r, g, b, a = 1] = m[1]
+          .split(/[ ,/]+/)
+          .filter(Boolean)
+          .map(Number)
+        return [r, g, b, a]
+      }
+      const lum = ([r, g, b]) => {
+        const f = (v) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+        return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
+      }
+      const ratio = (a, b) => {
+        const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p)
+        return Math.round(((x + 0.05) / (y + 0.05)) * 100) / 100
+      }
+      const blend = (top, under) => [0, 1, 2].map((i) => top[i] * top[3] + under[i] * (1 - top[3]))
+      const behind = (el) => {
+        const layers = []
+        for (let node = el; node; node = node.parentElement) {
+          const bg = parse(getComputedStyle(node).backgroundColor)
+          if (bg && bg[3] > 0) layers.push(bg)
+        }
+        let colour = [255, 255, 255]
+        for (const layer of layers.reverse()) colour = blend(layer, colour)
+        return colour
+      }
+      const shown = (el) => {
+        const rect = el.getBoundingClientRect()
+        const style = getComputedStyle(el)
+        return rect.width > 0 && rect.height > 0 && style.visibility !== "hidden"
+      }
+      return [...document.querySelectorAll("[data-notice-highlight]")].filter(shown).map((el) => {
+        const rect = el.getBoundingClientRect()
+        const edgeEl = el.tagName === "TR" ? el.cells[0] : el
+        const style = getComputedStyle(edgeEl)
+        const bar = parse(style.borderLeftColor)
+        const ring = parse((style.boxShadow.match(/rgba?\([^)]+\)/) ?? [""])[0])
+        const edge = parseFloat(style.borderLeftWidth) >= 3 ? bar : ring
+        const icon = el.querySelector('[role="img"]')
+        const iconColour = icon ? parse(getComputedStyle(icon).color) : null
+        return {
+          code: el.getAttribute("data-notice-highlight"),
+          field: el.getAttribute("data-calendar-field") ?? el.getAttribute("data-field"),
+          text: el.innerText.replace(/\s+/g, " ").trim(),
+          icon: icon?.getAttribute("aria-label") ?? null,
+          barWidth: parseFloat(style.borderLeftWidth),
+          ringShadow: style.boxShadow,
+          edgeContrast: edge ? ratio(edge, behind(edgeEl)) : null,
+          iconContrast: iconColour ? ratio(iconColour, behind(icon)) : null,
+          inView:
+            rect.top >= 0 &&
+            rect.left >= 0 &&
+            rect.bottom <= innerHeight &&
+            rect.right <= innerWidth,
+        }
+      })
+    })
+
+  // The Calendar strip on screen: its text, its fields' text, the weekdays that run.
+  const readStrip = (page) =>
+    page
+      .locator("[data-service-calendar]:visible")
+      .first()
+      .evaluate((el) => {
+        const field = (name) =>
+          el
+            .querySelector(`[data-calendar-field="${name}"]`)
+            ?.innerText.replace(/\s+/g, " ")
+            .trim() ?? null
+        const time = (name) => {
+          const t = el.querySelector(`[data-calendar-field="${name}"] time`)
+          return t ? { datetime: t.getAttribute("datetime"), title: t.getAttribute("title") } : null
+        }
+        const rect = el.getBoundingClientRect()
+        const banner = el.previousElementSibling
+        return {
+          text: el.innerText.replace(/\s+/g, " ").trim(),
+          datesOnly: el.getAttribute("data-dates-only"),
+          start: field("start_date"),
+          end: field("end_date"),
+          startTime: time("start_date"),
+          endTime: time("end_date"),
+          runs: [...el.querySelectorAll("[data-runs]")].map(
+            (day) => `${day.getAttribute("data-calendar-field")}:${day.getAttribute("data-runs")}`,
+          ),
+          dates: [...el.querySelectorAll("[data-exception-date]")]
+            .filter((d) => d.getBoundingClientRect().width > 0)
+            .map((d) => d.getAttribute("data-exception-date")),
+          toggle: (() => {
+            const button = [...el.querySelectorAll("button")].find((b) =>
+              b.textContent.trim().endsWith("dates"),
+            )
+            return button
+              ? { text: button.textContent.trim(), expanded: button.getAttribute("aria-expanded") }
+              : null
+          })(),
+          height: Math.round(rect.height),
+          width: Math.round(rect.width),
+          bannerText: banner?.innerText.replace(/\s+/g, " ").trim() ?? null,
+          next: el.nextElementSibling?.hasAttribute("data-validation-status") ?? false,
+          overflow: [document.documentElement.scrollWidth, innerWidth],
+        }
+      })
+
+  const noMarks = async (page, why) => {
+    await page.waitForTimeout(800)
+    const marks = await marksOnScreen(page)
+    assert.deepEqual(marks, [], `${why}: nothing is marked`)
+  }
+
+  // The four looks of a marked landing: 1280 and 390 px, light and dark. Each is checked: the marks
+  // are inside the viewport, their edge and icon have >= 3:1 against what is behind them, the page
+  // does not scroll sideways.
+  const markShots = async (s, page, name, expectCount, record) => {
+    for (const dark of [false, true]) {
+      await setTheme(page, dark)
+      for (const [width, height] of [
+        [1280, 900],
+        [390, 844],
+      ]) {
+        await page.setViewportSize({ width, height })
+        await page.waitForTimeout(500)
+        await page
+          .locator("[data-notice-highlight]:visible")
+          .first()
+          .scrollIntoViewIfNeeded()
+          .catch(() => {})
+        const look = `${dark ? "dark" : "light"} ${width}`
+        const marks = await marksOnScreen(page)
+        record[look] = marks
+        assert.equal(
+          marks.length,
+          expectCount,
+          `${look}: ${expectCount} marks, got ${marks.length}`,
+        )
+        for (const mark of marks) {
+          assert.ok(
+            mark.edgeContrast >= 3,
+            `${look}: ${mark.field} edge contrast ${mark.edgeContrast}`,
+          )
+          assert.ok(
+            mark.iconContrast >= 3,
+            `${look}: ${mark.field} icon contrast ${mark.iconContrast}`,
+          )
+          assert.ok(mark.icon, `${look}: ${mark.field} has an icon with a name`)
+          assert.ok(mark.inView, `${look}: ${mark.field} is in view`)
+        }
+        const overflow = await page.evaluate(() => [
+          document.documentElement.scrollWidth,
+          innerWidth,
+        ])
+        assert.ok(overflow[0] <= overflow[1], `${look}: sideways scroll ${overflow}`)
+        await s.shot(page, `${name}-${width}-${dark ? "dark" : "light"}`, undefined, true)
+      }
+    }
+    await setTheme(page, false)
+    await page.setViewportSize({ width: 1280, height: 900 })
+  }
+
+  // Hover over a mark changes no colour: text, background, border and ring stay as they were.
+  const markHoverKeepsLook = async (page) => {
+    const mark = page.locator("[data-notice-highlight]:visible").first()
+    const read = () =>
+      mark.evaluate((el) => {
+        const edgeEl = el.tagName === "TR" ? el.cells[0] : el
+        const style = getComputedStyle(edgeEl)
+        return [
+          style.color,
+          style.backgroundColor,
+          style.borderLeftColor,
+          style.boxShadow,
+          style.textDecorationLine,
+        ].join("|")
+      })
+    await page.mouse.move(2, 2)
+    const idle = await read()
+    await mark.hover()
+    await page.waitForTimeout(250)
+    assert.equal(await read(), idle, "hover over a mark changes no colour")
+    await page.mouse.move(2, 2)
+  }
+
+  const storedNoticeFor = async (page, code, key, id) =>
+    (await storedNotices(page)).find((notice) => notice.code === code && notice.fields[key] === id)
+
+  await scenario(
+    "73 a calendar notice lands on the service tab: the Calendar strip shows the service's dates and the field at fault is marked",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const { page, context } = await calendarSession()
+      try {
+        // ---- expired_calendar: the end date, marked "Ended 30 Jun 2026" -----------------------
+        {
+          const code = "expired_calendar"
+          const { href, url } = await clickOpen(page, code, "Open service SV_OLD")
+          d.expiredHref = href
+          assert.equal(url.pathname, "/routes/service")
+          assert.equal(url.searchParams.get("selectedServiceId"), "SV_OLD")
+          assert.equal(url.searchParams.get("noticeCode"), code)
+          await landed(page, /SERVICE SV_OLD/)
+          await page.locator("[data-service-calendar]:visible").waitFor({ timeout: 60_000 })
+          const strip = (d.expired = await readStrip(page))
+          assert.match(strip.start, /^Start 1 Jan 2026$/)
+          assert.deepEqual(strip.startTime, {
+            datetime: "2026-01-01",
+            title: "GTFS value 20260101",
+          })
+          assert.match(strip.end, /^Ended 30 Jun 2026$/)
+          assert.deepEqual(strip.endTime, { datetime: "2026-06-30", title: "GTFS value 20260630" })
+          assert.deepEqual(strip.runs, [
+            "monday:true",
+            "tuesday:true",
+            "wednesday:true",
+            "thursday:true",
+            "friday:true",
+            "saturday:true",
+            "sunday:true",
+          ])
+          assert.match(strip.bannerText, /SV_OLD/, "the strip is right under the service banner")
+          assert.equal(strip.next, true, "and right above the validation status")
+          assert.ok(strip.height <= 110, `one or two lines at 1280: ${strip.height}px`)
+          const marks = (d.expiredMarks = await marksOnScreen(page))
+          assert.equal(marks.length, 1, JSON.stringify(marks))
+          assert.equal(marks[0].code, code)
+          assert.equal(marks[0].field, "end_date")
+          assert.match(marks[0].text, /^Ended 30 Jun 2026$/)
+          assert.equal(marks[0].icon, "Warning: Expired calendar")
+          assert.equal(marks[0].inView, true)
+          await markHoverKeepsLook(page)
+          await markShots(s, page, "73-expired", 1, (d.looks = {}))
+
+          // ---- the user's selection: another service, the marks leave -------------------------
+          // The banner's x clears the selection and shows the services table again.
+          await page
+            .locator("[data-service-calendar]")
+            .evaluate((el) => el.previousElementSibling.querySelector("button").click())
+          await page
+            .getByRole("row", { name: /SV_FEW/ })
+            .first()
+            .click({ timeout: 15_000 })
+          await page.waitForFunction(() =>
+            /SV_FEW/.test(
+              document.querySelector("[data-service-calendar]")?.previousElementSibling
+                ?.innerText ?? "",
+            ),
+          )
+          await noMarks(page, "another service is selected")
+          d.few = await readStrip(page)
+          assert.match(d.few.start, /^Start 1 Jan 2026$/)
+          assert.match(d.few.end, /^End 31 Dec 2027$/, "not marked: End, not Ended")
+          assert.deepEqual(d.few.dates.sort(), ["20261225", "20261227"])
+          assert.equal(d.few.toggle, null, "two exception dates are shown, nothing to fold")
+          assert.match(d.few.text, /Added \(1\) 27 Dec 2026/)
+          assert.match(d.few.text, /Removed \(1\) 25 Dec 2026/)
+          assert.ok(d.few.height <= 110, `SV_FEW strip ${d.few.height}px`)
+        }
+
+        // ---- a code the service has no notice of, a bad code: nothing marked, nothing thrown ----
+        {
+          const errors = result.errors.length
+          await nav(
+            page,
+            "/routes/service?selectedRouteId=R1&selectedServiceId=SV_OLD&noticeCode=route_color_contrast&noticeSubject=service:SV_OLD",
+          )
+          await page.locator("[data-service-calendar]:visible").waitFor()
+          await noMarks(page, "a foreign noticeCode")
+          await nav(
+            page,
+            "/routes/service?selectedRouteId=R1&selectedServiceId=SV_OLD&noticeCode=Bad%20code!&noticeSubject=service:SV_OLD",
+          )
+          await noMarks(page, "a malformed noticeCode")
+          await nav(
+            page,
+            "/routes/service?selectedRouteId=R1&selectedServiceId=SV_OLD&noticeCode=expired_calendar&noticeSubject=service:SV_NODAY",
+          )
+          await noMarks(page, "a notice about another service")
+          assert.equal(result.errors.length, errors, "no page error")
+        }
+
+        // ---- a service made only of calendar_dates.txt: first and last date, and it says so ----
+        // (The validation extension this suite uses reports no expired_calendar for a dates-only
+        // service, so it is opened by the service id; nothing is marked, nothing is at fault.)
+        {
+          await nav(page, "/routes/service?selectedRouteId=R1&selectedServiceId=SV_DATES")
+          await landed(page, /SERVICE SV_DATES/)
+          await page.locator("[data-service-calendar]:visible").waitFor()
+          const strip = (d.datesOnly = await readStrip(page))
+          assert.equal(strip.datesOnly, "true")
+          assert.match(strip.start, /^First date 5 Jan 2026$/)
+          assert.match(strip.end, /^Last date 30 Jun 2026$/)
+          assert.match(strip.text, /Dates only: no calendar\.txt row/)
+          assert.deepEqual(strip.runs, [], "no weekdays for a dates-only service")
+          assert.deepEqual(strip.dates.sort(), ["20260105", "20260630"])
+          await noMarks(page, "no notice linked")
+          await s.shot(page, "73-dates-only-1280", undefined, true)
+        }
+
+        // ---- big_gap_in_service: the gap's two dates; more than six exceptions are folded ------
+        {
+          const code = "big_gap_in_service"
+          const notice = await storedNoticeFor(page, code, "serviceId", "SV_EXC")
+          assert.ok(notice, "the validator reports a gap in SV_EXC")
+          d.gapNotice = notice.fields
+          await clickOpen(page, code, "Open service SV_EXC")
+          await landed(page, /SERVICE SV_EXC/)
+          await page.locator("[data-service-calendar]:visible").waitFor()
+          let strip = (d.gap = await readStrip(page))
+          assert.match(strip.text, /2 added, 16 removed/, "folded to a count")
+          assert.deepEqual(strip.toggle, { text: "Show dates", expanded: "false" })
+          assert.deepEqual(strip.dates, [], "no date is listed while folded")
+          const marks = await marksOnScreen(page)
+          assert.deepEqual(
+            marks.map((mark) => [mark.code, mark.field]),
+            [[code, "gap"]],
+          )
+          const month = (digits) => {
+            const [y, m, day] = [digits.slice(0, 4), digits.slice(5, 7), digits.slice(8, 10)]
+            return `${Number(day)} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][Number(m) - 1]} ${y}`
+          }
+          assert.ok(marks[0].text.includes(month(notice.fields.gapStartDate)), marks[0].text)
+          assert.ok(marks[0].text.includes(month(notice.fields.gapEndDate)), marks[0].text)
+          assert.ok(marks[0].text.includes(`${notice.fields.gapDurationDays} days`), marks[0].text)
+          assert.equal(marks[0].icon, "Info: Big gap in service")
+          await s.shot(page, "73-gap-folded-1280", undefined, true)
+          await page.getByRole("button", { name: "Show dates" }).click()
+          strip = d.gapOpen = await readStrip(page)
+          assert.deepEqual(strip.toggle, { text: "Hide dates", expanded: "true" })
+          assert.equal(strip.dates.length, 18)
+          assert.ok(strip.dates.includes("20260302") && strip.dates.includes("20261225"))
+          await s.shot(page, "73-gap-open-1280", undefined, true)
+          await page.getByRole("button", { name: "Hide dates" }).click()
+          assert.deepEqual((await readStrip(page)).dates, [])
+          await page.setViewportSize({ width: 390, height: 844 })
+          await page.waitForTimeout(400)
+          d.gap390 = await readStrip(page)
+          assert.ok(d.gap390.overflow[0] <= d.gap390.overflow[1], "no sideways scroll at 390")
+          await s.shot(page, "73-gap-folded-390", undefined, true)
+          await page.getByRole("button", { name: "Show dates" }).click()
+          await s.shot(page, "73-gap-open-390", undefined, true)
+          await page.setViewportSize({ width: 1280, height: 900 })
+        }
+
+        // ---- no active day: the weekdays; a row-level notice: the weekday it names -------------
+        {
+          const code = "service_has_no_active_day_of_the_week"
+          await clickOpen(page, code, "Open service SV_NODAY")
+          await landed(page, /SERVICE SV_NODAY/)
+          await page.locator("[data-service-calendar]:visible").waitFor()
+          const strip = (d.noDay = await readStrip(page))
+          assert.ok(
+            strip.runs.every((day) => day.endsWith(":false")),
+            strip.runs.join(),
+          )
+          assert.match(strip.text, /on no day of the week/)
+          const marks = await marksOnScreen(page)
+          assert.deepEqual(
+            marks.map((mark) => [mark.code, mark.field]),
+            [[code, "weekdays"]],
+          )
+          await markShots(s, page, "73-no-day", 1, (d.noDayLooks = {}))
+        }
+        {
+          const code = "unexpected_enum_value"
+          await clickOpen(page, code, "Open service SV_ENUM")
+          await landed(page, /SERVICE SV_ENUM/)
+          await page.locator("[data-service-calendar]:visible").waitFor()
+          const marks = (d.enum = await marksOnScreen(page))
+          assert.deepEqual(
+            marks.map((mark) => [mark.code, mark.field]),
+            [[code, "monday"]],
+          )
+          const strip = await readStrip(page)
+          assert.ok(strip.runs.includes("monday:false"), "monday = 2 is not 1: it does not run")
+          assert.ok(strip.runs.includes("tuesday:true"))
+          await s.shot(page, "73-weekday-1280", undefined, true)
+        }
+      } finally {
+        await context.close()
+      }
+
+      // ---- the user's case: the NYC Subway feed, expired_calendar for service ASP26GEN-1038-Sunday-00_C41
+      const nyc = env.GTFS_NYC_SUBWAY_ZIP
+      if (!nyc) {
+        s.entry.notes = "NYC Subway part skipped: GTFS_NYC_SUBWAY_ZIP is not set"
+        return
+      }
+      const session = await openApp()
+      try {
+        const { page } = session
+        await upload(page, nyc)
+        await waitForApp(page)
+        const service = "ASP26GEN-1038-Sunday-00_C41"
+        const code = "expired_calendar"
+        const notice = await storedNoticeFor(page, code, "serviceId", service)
+        assert.ok(notice, `the validator reports ${code} for ${service}`)
+        const { url } = await clickOpen(page, code, `Open service ${service}`)
+        assert.equal(url.pathname, "/routes/service")
+        assert.match(
+          url.searchParams.get("selectedRouteId"),
+          /^"?1"?$/,
+          "route 1 (a numeric id is a JSON string in the URL)",
+        )
+        assert.equal(url.searchParams.get("selectedServiceId"), service)
+        await landed(page, new RegExp(`SERVICE ${service}`), 180_000)
+        await page.locator("[data-service-calendar]:visible").waitFor({ timeout: 60_000 })
+        const strip = (d.nyc = await readStrip(page))
+        d.nycMarks = await marksOnScreen(page)
+        assert.match(strip.start, /^Start \d{1,2} [A-Z][a-z]{2} \d{4}$/)
+        assert.match(strip.end, /^Ended \d{1,2} [A-Z][a-z]{2} \d{4}$/)
+        assert.deepEqual(
+          strip.runs.filter((day) => day.endsWith(":true")),
+          ["sunday:true"],
+        )
+        assert.equal(d.nycMarks.length, 1)
+        assert.equal(d.nycMarks[0].field, "end_date")
+        assert.equal(d.nycMarks[0].code, code)
+        assert.equal(d.nycMarks[0].inView, true)
+        assert.match(d.nycMarks[0].text, /^Ended \d{1,2} [A-Z][a-z]{2} \d{4}$/)
+        await markShots(s, page, "73-nyc", 1, (d.nycLooks = {}))
+      } finally {
+        await session.context.close()
+      }
+    },
+  )
+
+  await scenario(
+    "74 a route notice lands on route Info and marks the route field it names (shown read-only when the table does not show it)",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const { page, context } = await calendarSession()
+      try {
+        const rows = (page) =>
+          page
+            .locator("tbody tr[data-field]")
+            .evaluateAll((trs) =>
+              trs.map((tr) => [
+                tr.getAttribute("data-field"),
+                tr.innerText.replace(/\s+/g, " ").trim(),
+              ]),
+            )
+
+        // ---- no link: Info as it was -------------------------------------------------------
+        await nav(page, "/routes/info?selectedRouteId=R1")
+        await landed(page, /Route ID:? ?R1\b/)
+        d.plain = await rows(page)
+        assert.deepEqual(
+          d.plain.map(([key]) => key),
+          [
+            "route_id",
+            "route_name",
+            "route_type_name",
+            "stop_count",
+            "station_count",
+            "trip_count",
+          ],
+        )
+        await noMarks(page, "no notice linked")
+
+        // ---- invalid_color: the Color row, with the value that is wrong -------------------------
+        {
+          const code = "invalid_color"
+          const notice = (await storedNotices(page)).find((n) => n.code === code)
+          assert.ok(notice, "the validator reports invalid_color for R1")
+          const { url } = await clickOpen(page, code, "Open route R1")
+          assert.match(url.pathname, /^\/routes\/(route\/R1|info)/)
+          await landed(page, /Route ID:? ?R1\b/)
+          await page.locator("tr[data-field]:visible").first().waitFor()
+          d.colour = await rows(page)
+          assert.deepEqual(
+            d.colour.map(([key]) => key),
+            [
+              "route_id",
+              "route_name",
+              "route_color",
+              "route_type_name",
+              "stop_count",
+              "station_count",
+              "trip_count",
+            ],
+          )
+          const marks = (d.colourMarks = await marksOnScreen(page))
+          assert.equal(marks.length, 1, JSON.stringify(marks))
+          assert.equal(marks[0].code, code)
+          assert.equal(marks[0].field, "route_color")
+          assert.match(marks[0].text, /^Color .*Invalid color FF00$/)
+          const label = { ERROR: "Error", WARNING: "Warning", INFO: "Info" }[notice.severity]
+          assert.equal(marks[0].icon, `${label}: Invalid color`)
+          assert.equal(marks[0].inView, true)
+          await markHoverKeepsLook(page)
+          await markShots(s, page, "74-colour", 1, (d.colourLooks = {}))
+        }
+
+        // ---- route_short_name_too_long on R2; route_color_contrast marks both colours on R3 ------
+        {
+          const code = "route_short_name_too_long"
+          await clickOpen(page, code, "Open route R2")
+          await landed(page, /Route ID:? ?R2\b/)
+          await page.locator("tr[data-field]:visible").first().waitFor()
+          const marks = (d.shortMarks = await marksOnScreen(page))
+          assert.deepEqual(
+            marks.map((mark) => [mark.code, mark.field]),
+            [[code, "route_short_name"]],
+          )
+          assert.match(marks[0].text, /^Short Name .*ABCDEFGHIJKLM$/)
+          await s.shot(page, "74-short-name-1280", undefined, true)
+        }
+        {
+          const code = "route_color_contrast"
+          await clickOpen(page, code, "Open route R3")
+          await landed(page, /Route ID:? ?R3\b/)
+          await page.locator("tr[data-field]:visible").first().waitFor()
+          const marks = (d.contrastMarks = await marksOnScreen(page))
+          assert.deepEqual(
+            marks.map((mark) => [mark.code, mark.field]),
+            [
+              [code, "route_color"],
+              [code, "route_text_color"],
+            ],
+          )
+          await markShots(s, page, "74-contrast", 2, (d.contrastLooks = {}))
+        }
+
+        // ---- the marks leave with the selection; a foreign or bad code marks nothing ------------
+        {
+          const errors = result.errors.length
+          await nav(
+            page,
+            "/routes/info?selectedRouteId=R2&noticeCode=route_color_contrast&noticeSubject=route:R3",
+          )
+          await landed(page, /Route ID:? ?R2\b/)
+          await noMarks(page, "another route is selected")
+          await nav(
+            page,
+            "/routes/info?selectedRouteId=R1&noticeCode=route_short_name_too_long&noticeSubject=route:R1",
+          )
+          await landed(page, /Route ID:? ?R1\b/)
+          await noMarks(page, "a code R1 has no notice of")
+          await nav(
+            page,
+            "/routes/info?selectedRouteId=R1&noticeCode=Bad%20code!&noticeSubject=route:R1",
+          )
+          await noMarks(page, "a malformed noticeCode")
+          d.afterRows = await rows(page)
+          assert.equal(d.afterRows.length, 6, "Info is back to its six rows")
+          assert.equal(result.errors.length, errors, "no page error")
+        }
+      } finally {
+        await context.close()
+      }
+    },
+  )
 } catch (error) {
   result.failure = String(error?.stack || error)
 } finally {

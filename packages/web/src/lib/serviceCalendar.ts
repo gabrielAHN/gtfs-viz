@@ -1,0 +1,124 @@
+// What the service tab's Calendar strip shows of the selected service: its dates, the weekdays it
+// runs and its exception dates, read from the row the services table already uses (calendar.txt's
+// columns and calendar_dates.txt's aggregates, edits included). Pure: a row in, text out.
+import { DAY_LABELS } from "@/lib/gtfsDateUtils"
+
+// More exception dates than this are folded into a count behind a "Show dates" toggle.
+export const COLLAPSE_AFTER = 6
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+// A GTFS date as its eight digits ("20260104"): the text as written, with dashes ("2026-01-04")
+// or as a date the database returned. null for anything else.
+export const gtfsDigits = (value: unknown): string | null => {
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) return null
+    return value.toISOString().slice(0, 10).replace(/-/g, "")
+  }
+  if (typeof value !== "string" && typeof value !== "number") return null
+  const text = String(value).trim()
+  const match = /^(\d{4})-?(\d{2})-?(\d{2})(?:[T ].*)?$/.exec(text)
+  return match ? `${match[1]}${match[2]}${match[3]}` : null
+}
+
+const parts = (digits: string) => ({
+  year: Number(digits.slice(0, 4)),
+  month: Number(digits.slice(4, 6)),
+  day: Number(digits.slice(6, 8)),
+})
+
+// "4 Jan 2026"; null when the value is no date (or no such day: 20260229).
+export const formatGtfsDate = (value: unknown): string | null => {
+  const digits = gtfsDigits(value)
+  if (!digits) return null
+  const { year, month, day } = parts(digits)
+  const date = new Date(Date.UTC(year, month - 1, day))
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1) return null
+  if (date.getUTCDate() !== day) return null
+  return `${day} ${MONTHS[month - 1]} ${year}`
+}
+
+// "2026-01-04", for <time datetime>.
+export const isoDate = (digits: string): string =>
+  `${digits.slice(0, 4)}-${digits.slice(4, 6)}-${digits.slice(6, 8)}`
+
+export type CalendarWeekday = {
+  key: (typeof DAY_LABELS)[number][0]
+  label: string
+  // The service runs that day: calendar.txt says 1 (anything else, 2 included, is not running).
+  on: boolean
+  raw: unknown
+}
+
+export type ServiceCalendar = {
+  // 8 digits when the value is a date, else the text as stored; null when empty.
+  start: string | null
+  end: string | null
+  // No calendar.txt row: the service is made of calendar_dates.txt dates, `start` and `end` are its
+  // first and last.
+  datesOnly: boolean
+  weekdays: CalendarWeekday[]
+  // A calendar row with no weekday set to 1 (not for a dates-only service).
+  runsOnNoDay: boolean
+  added: string[]
+  removed: string[]
+}
+
+const clean = (value: unknown): string | null => {
+  if (value === null || value === undefined) return null
+  const digits = gtfsDigits(value)
+  if (digits) return digits
+  const text = String(value).trim()
+  return text === "" ? null : text
+}
+
+const dateList = (value: unknown): string[] =>
+  value === null || value === undefined
+    ? []
+    : String(value)
+        .split(",")
+        .map(clean)
+        .filter((date): date is string => date !== null)
+        .sort()
+
+export const serviceCalendar = (service: Record<string, any>): ServiceCalendar => {
+  const added = dateList(service.added_exception_dates)
+  const removed = dateList(service.removed_exception_dates)
+  const calendarStart = clean(service.start_date)
+  const calendarEnd = clean(service.end_date)
+  const datesOnly =
+    calendarStart === null && calendarEnd === null && added.length + removed.length > 0
+  const weekdays = DAY_LABELS.map(([key, label]) => ({
+    key,
+    label,
+    on: Number(service[key] || 0) === 1,
+    raw: service[key],
+  }))
+  const exceptionDates = [...added, ...removed].sort()
+  return {
+    start: datesOnly
+      ? (clean(service.first_exception_date) ?? exceptionDates[0] ?? null)
+      : calendarStart,
+    end: datesOnly
+      ? (clean(service.last_exception_date) ?? exceptionDates[exceptionDates.length - 1] ?? null)
+      : calendarEnd,
+    datesOnly,
+    weekdays,
+    runsOnNoDay: !datesOnly && weekdays.every((day) => !day.on),
+    added,
+    removed,
+  }
+}
+
+// Whether the exception dates are folded into a count (more than six in all).
+export const collapsed = (calendar: ServiceCalendar): boolean =>
+  calendar.added.length + calendar.removed.length > COLLAPSE_AFTER
+
+// "3 added, 12 removed"; "No exception dates" when there are none.
+export const exceptionCountText = (calendar: ServiceCalendar): string => {
+  const parts = [
+    calendar.added.length > 0 ? `${calendar.added.length} added` : null,
+    calendar.removed.length > 0 ? `${calendar.removed.length} removed` : null,
+  ].filter((part): part is string => part !== null)
+  return parts.length > 0 ? parts.join(", ") : "No exception dates"
+}
