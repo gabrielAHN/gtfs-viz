@@ -8719,6 +8719,176 @@ try {
       }
     },
   )
+  // --- agent/serviceless (round 6) ---
+  //   82 a calendar notice about a service of a feed with no trips (no trips.txt, as the core-types
+  //     fixture; a trips.txt with its header only, as core-types+): every invalid_date and
+  //     unexpected_enum_value about a service has an "Open service <id>" link to /routes/service
+  //     without a route, which shows the service's panel (no redirect to Info), its calendar strip
+  //     with the field at fault marked and in view, a date the strip cannot read shown as written
+  //     (2026-12-31, 20240230, +0240101, 2026010, ...), and its status open on the notice; 1280 and
+  //     390, light and dark. /routes/service without a service id still goes to Info.
+  await scenario(
+    "82 a calendar notice in a feed with no trips opens the service on its own, the value at fault marked as written",
+    async (s) => {
+      const { servicelessFeedZip } = await import("./helpers/serviceless-feed.mjs")
+      const d = (s.entry.data = {})
+      for (const trips of ["none", "empty"]) {
+        const dv = (d[trips] = {})
+        const zip = join(outDir, `serviceless-${trips}.zip`)
+        await writeFile(zip, await servicelessFeedZip({ trips }))
+        const { page, context } = await openApp()
+        try {
+          await upload(page, zip)
+          await waitForApp(page)
+          dv.flags = await page.evaluate(() => ({
+            trips: sessionStorage.getItem("gtfs_has_trips"),
+            calendar: sessionStorage.getItem("gtfs_has_calendar"),
+          }))
+          // The calendar notices about a service the validator reports, with the value each names.
+          const service = (n) =>
+            n.fields.serviceId ??
+            (n.filename === "calendar.txt" || n.filename === "calendar_dates.txt"
+              ? ({ 2: "SV", 3: "SV2", 4: "SV3" }[n.row] ??
+                (n.filename === "calendar_dates.txt" ? "SV" : null))
+              : null)
+          const wanted = (await storedNotices(page)).filter(
+            (n) =>
+              (n.code === "invalid_date" || n.code === "unexpected_enum_value") &&
+              (n.filename === "calendar.txt" || n.filename === "calendar_dates.txt"),
+          )
+          dv.notices = wanted.map((n) => [
+            n.code,
+            n.filename,
+            n.row,
+            n.fields.fieldName,
+            n.fields.fieldValue,
+          ])
+          for (const [code, file, row] of [
+            ["invalid_date", "calendar.txt", 3],
+            ["invalid_date", "calendar.txt", 4],
+            ["invalid_date", "calendar_dates.txt", 4],
+            ["unexpected_enum_value", "calendar.txt", 3],
+          ]) {
+            assert.ok(
+              wanted.some((n) => n.code === code && n.filename === file && n.row === row),
+              `${trips}: the validator reports ${code} on ${file} row ${row}`,
+            )
+          }
+          // Each code and service once: its Open link, the landing, the marks and the status.
+          const seen = new Set()
+          for (const n of wanted) {
+            const id = service(n)
+            const key = `${n.code}|${id}`
+            if (!id || seen.has(key)) continue
+            seen.add(key)
+            const visit = (dv[key] = {})
+            await validationPage(page, `?code=${n.code}`)
+            await noticeTable(page, n.code).waitFor({ timeout: 60_000 })
+            const link = noticeTable(page, n.code)
+              .getByRole("link", { name: `Open service ${id}`, exact: true })
+              .first()
+            await link.waitFor({ timeout: 60_000 })
+            visit.href = await link.getAttribute("href")
+            const url = new URL(visit.href, "http://localhost")
+            assert.equal(url.pathname, "/routes/service")
+            assert.deepEqual(Object.fromEntries(url.searchParams), {
+              selectedServiceId: id,
+              noticeCode: n.code,
+              noticeSubject: `service:${id}`,
+            })
+            await link.click()
+            await page.locator("[data-service-panel]:visible").waitFor({ timeout: 60_000 })
+            assert.equal(new URL(page.url()).pathname, "/routes/service", "no redirect to Info")
+            await page.locator("[data-service-calendar]:visible").waitFor({ timeout: 60_000 })
+            visit.title = await page.locator("[data-service-panel]:visible h2").innerText()
+            assert.equal(visit.title, `Service ${id}`)
+            let marks = []
+            for (let waited = 0; waited <= 30_000 && marks.length === 0; waited += 500) {
+              marks = await marksOnScreen(page)
+              if (marks.length === 0) await page.waitForTimeout(500)
+            }
+            visit.marks = marks.map(({ code, field, date, text, icon, inView }) => ({
+              code,
+              field,
+              date,
+              text,
+              icon,
+              inView,
+            }))
+            assert.ok(marks.length > 0, `${trips} ${key}: nothing marked`)
+            assert.ok(marks.every((mark) => mark.code === n.code))
+            assert.ok(marks[0].inView, `${trips} ${key}: the mark is in view`)
+            const inStrip = await page
+              .locator(`[data-service-calendar]:visible [data-notice-highlight="${n.code}"]`)
+              .count()
+            assert.equal(inStrip, marks.length, "every mark is in the strip")
+            // Every date value the notices of this code and service name is on screen, as written,
+            // inside a mark.
+            for (const other of wanted) {
+              if (other.code !== n.code || service(other) !== id) continue
+              const name = other.fields.fieldName
+              if (!["start_date", "end_date", "date"].includes(name)) continue
+              const value = String(other.fields.fieldValue)
+              assert.ok(
+                marks.some((mark) => mark.text.includes(value)),
+                `${trips} ${key}: ${name} "${value}" shown as written in a mark: ${JSON.stringify(visit.marks)}`,
+              )
+            }
+            visit.status = await statusListing(page, n.code, `service:${id}`)
+            assert.equal(visit.status.expanded, "true", "the status is open on the notice")
+          }
+          assert.ok(seen.has("invalid_date|SV2") && seen.has("invalid_date|SV"), [...seen].join())
+          // The looks of SV2's landing: start and end marked, as written.
+          await validationPage(page, "?code=invalid_date")
+          const sv2 = noticeTable(page, "invalid_date")
+            .getByRole("link", { name: "Open service SV2", exact: true })
+            .first()
+          await sv2.waitFor({ timeout: 60_000 })
+          await sv2.click()
+          await page.locator("[data-service-calendar]:visible").waitFor({ timeout: 60_000 })
+          await page.waitForTimeout(800)
+          const strip = (dv.sv2Strip = await readStrip(page))
+          assert.match(strip.start, /20240230/)
+          assert.match(strip.end, /2026-12-31/)
+          const sv2Count = wanted.filter(
+            (n) => n.code === "invalid_date" && n.filename === "calendar.txt" && n.row === 3,
+          ).length
+          await markShots(s, page, `82-${trips}-sv2`, sv2Count, (dv.sv2Looks = {}))
+          // The dates of calendar_dates.txt the validator calls invalid, as written, marked.
+          await validationPage(page, "?code=invalid_date")
+          const sv = noticeTable(page, "invalid_date")
+            .getByRole("link", { name: "Open service SV", exact: true })
+            .first()
+          await sv.click()
+          await page.locator("[data-service-calendar]:visible").waitFor({ timeout: 60_000 })
+          await page.waitForTimeout(800)
+          dv.svMarks = await marksOnScreen(page)
+          for (const n of wanted.filter(
+            (n) => n.code === "invalid_date" && n.filename === "calendar_dates.txt",
+          ))
+            assert.ok(
+              dv.svMarks.some((mark) => mark.text.includes(String(n.fields.fieldValue))),
+              `SV: ${n.fields.fieldValue} as written in a mark`,
+            )
+          await s.shot(page, `82-${trips}-sv-1280`, undefined, true)
+          await page.setViewportSize({ width: 390, height: 844 })
+          await page.waitForTimeout(500)
+          await page.locator("[data-notice-highlight]:visible").first().scrollIntoViewIfNeeded()
+          await s.shot(page, `82-${trips}-sv-390`, undefined, true)
+          await page.setViewportSize({ width: 1280, height: 900 })
+          // A visit without a service id still goes to Info; one under a route too (no trips).
+          await nav(page, "/routes/service")
+          await page.waitForURL((u) => u.pathname === "/routes/info", { timeout: 30_000 })
+          await nav(page, "/routes/service?selectedRouteId=R1")
+          await page.waitForURL((u) => u.pathname === "/routes/info", { timeout: 30_000 })
+          dv.redirects = "both to /routes/info"
+        } finally {
+          await context.close()
+        }
+      }
+    },
+  )
+  // --- end agent/serviceless ---
 } catch (error) {
   result.failure = String(error?.stack || error)
 } finally {
