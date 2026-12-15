@@ -93,14 +93,24 @@
 //   45 stop_times.txt left out: the section is a straight line between its two stops with the note "Trip
 //     path not shown: stop_times.txt was not imported"; notices about stop-time rows have no toggle
 //   46 the previews at 390x844 and in the dark theme fit the viewport
-//   53-55 the compact upload / validate tab (agent/landing-slim):
-//   53 the landing panel: wordmark title and tagline, the one-line mode switch, the drop zone (click,
-//     Tab + Enter, a dropped zip), the example list, small corner buttons; fits 1280x900 and 390x844
+//   53-55 the compact landing page (agent/landing-slim; the import bar since agent/landing-url):
+//   53 the landing panel: wordmark title and tagline, the one-line mode switch, Choose file (click,
+//     Tab + Enter opens the picker), a zip dropped anywhere on the page (the overlay), the Examples
+//     menu (its six names, Escape), the small icon buttons; fits 1280x900 and 390x844
 //   54 the memory prompt: one-sentence reason, two chips, a one-line row per file, Details collapsed,
 //     at most 60% of 1280x900
 //   55 the progress card (Skip validation, Cancel) and the error card (Details collapsed, Try again)
 //   56 the memory prompt by keyboard: focus moves in, Tab stays inside, Escape is Cancel
-//   62-69 the import bar (agent/landing-url, agent/import-one): one URL field with one button
+//   57-61 an Open link lands on a view whose selection status lists its notice, open on arrival with
+//     the notice first (agent/link-status; the links feed):
+//   57 a service notice: the services tab, the service's status open; a status not linked to is closed
+//   58 the pathways flow: a pathway's and a node's status open in their panel; a pathway the flow
+//     cannot draw is listed by the station's
+//   59 a shape notice is listed by its trip's status under the shape; a boarding area's by its
+//     platform's
+//   60 a two-trip notice is listed open by the selected trip's status
+//   61 over ten notices on one subject: the linked notice first, the rest behind "and N more"
+//   62-71 the import bar (agent/landing-url, agent/import-one): one URL field with one button
 //     (Choose file while the field is empty, Load URL once it holds text), the mode and an Examples
 //     menu; a second server on another port serves the URL fixtures (/cors/* with CORS, /plain/*
 //     without):
@@ -124,7 +134,8 @@
 //     after the storage note), not in the top-right corner; Tab order, hover, the theme still switches
 //   71 a zip dragged over an open dialog (the validation report, the memory prompt) is refused: no
 //     overlay, the drag cancelled, nothing imported, the dialog stays
-//   72 hover on a selection status's links keeps text and background colours, light and dark
+//   72 (agent/import-one) hover on a selection status's links keeps text and background colours,
+//     light and dark
 // Writes <out>/result.json, the screenshots and the downloaded report files.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
@@ -5489,7 +5500,7 @@ try {
   const dropZone = (page) => page.getByRole("button", { name: "Choose file", exact: true })
 
   await scenario(
-    "53 compact landing: wordmark title and tagline, one-line mode switch, Choose file (keys), a zip dropped on the page, the Examples menu, small corner buttons; 1280 and 390 px",
+    "53 compact landing: wordmark title and tagline, one-line mode switch, Choose file (keys), a zip dropped on the page, the Examples menu, small icon buttons; 1280 and 390 px",
     async (s) => {
       const d = (s.entry.data = {})
       const { context, page } = await openHookedApp()
@@ -5521,11 +5532,11 @@ try {
               })),
               zone: box(document.querySelector('[data-testid="import-bar"]')),
               examples: box(examples),
-              corner: ["GitHub", "Docs"]
+              icons: ["GitHub", "Docs"]
                 .map((name) => document.querySelector(`[aria-label="${name}"]`))
                 .concat(document.querySelector('[title^="Switch to"]'))
                 .map((el) => box(el).width),
-              // The corner buttons' class h-8 (was h-10), measured on a probe: the root font is not 16 px.
+              // The icon buttons' class h-8 (was h-10), measured on a probe: the root font is not 16 px.
               h8: (() => {
                 const probe = document.createElement("div")
                 probe.className = "h-8"
@@ -5551,8 +5562,8 @@ try {
             assert.ok(radio.height <= 32, `${width}: ${radio.text} on one line`)
           assert.ok(at.zone.width <= 480, `${width}: the panel is compact`)
           assert.ok(at.content <= 420, `${width}: title to examples ${at.content}px`)
-          for (const w of at.corner)
-            assert.ok(w <= at.h8, `${width}: corner button ${w}px (h-8 ${at.h8}px)`)
+          for (const w of at.icons)
+            assert.ok(w <= at.h8, `${width}: icon button ${w}px (h-8 ${at.h8}px)`)
           assert.equal(at.scrollX, false, `${width}: no horizontal scroll`)
           assert.equal(at.scrollY, false, `${width}: the landing page fits without scrolling`)
           await s.shot(page, `53-landing-${width}`)
