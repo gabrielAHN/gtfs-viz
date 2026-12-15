@@ -78,7 +78,8 @@ test("the group of each code", () => {
   assert.equal(m.tripNoticeGroup("forbidden_arrival_or_departure_time", null), "B")
   assert.equal(m.tripNoticeGroup("missing_recommended_field", "trips.txt"), "D")
   assert.equal(m.tripNoticeGroup("invalid_url", "routes.txt"), null)
-  assert.equal(m.tripNoticeGroup("location_with_unexpected_stop_time", null), null)
+  // Review round 5, F4: a stop time at a station is group B (its trip's Timetable, the row marked).
+  assert.equal(m.tripNoticeGroup("location_with_unexpected_stop_time", null), "B")
   assert.equal(m.tripNoticeGroup("duplicate_trips", null), null)
   assert.equal(m.tripNoticeView("stop_too_far_from_shape"), "map")
   assert.equal(m.tripNoticeView("fast_travel_between_far_stops"), "timetable")
@@ -332,4 +333,43 @@ test("the accessible name of a mark", () => {
   )
   assert.equal(m.markLabel("ERROR", "Invalid time"), "Error: Invalid time")
   assert.equal(m.markLabel("weird", "X"), "Info: X")
+})
+
+// Review round 5, F4: location_with_unexpected_stop_time marks its stop_times.txt row (by its row
+// number, with the stop it names); a notice found by rechecking edits marks nothing. Its subject is the
+// stop, which names the trip the link opened only through that row: the trips view resolves the row
+// within the selected trip (a row of another trip is never marked).
+test("F4: a stop time at a station marks its row, the stop the subject", () => {
+  const fields = { csvRowNumber: 3, stopId: "ST1", stopName: "Central", stopTimeCsvRowNumber: 19 }
+  const mark = m.tripNoticeMarks(row("location_with_unexpected_stop_time", fields))
+  assert.equal(mark.group, "B")
+  assert.equal(mark.view, "timetable")
+  assert.deepEqual(mark.stopTimes, [{ csvRow: 19, stopId: "ST1" }])
+  assert.deepEqual(mark.fields, [])
+  const edited = m.tripNoticeMarks(
+    row("location_with_unexpected_stop_time", fields, { origin: "edit" }),
+  )
+  assert.deepEqual(edited.stopTimes, [])
+  const focus = { code: "location_with_unexpected_stop_time", subject: { kind: "stop", id: "ST1" } }
+  assert.equal(m.focusNamesTrip(focus, "T7", null), true)
+  assert.equal(m.focusNamesTrip(focus, null, null), false)
+  // Another code about a stop does not name a trip.
+  assert.equal(
+    m.focusNamesTrip({ code: "stops_too_close", subject: { kind: "stop", id: "ST1" } }, "T7", null),
+    false,
+  )
+  // The csv rows a focus on a stop needs resolved in the selected trip.
+  assert.deepEqual(
+    m.focusedStopTimeRows(focus, [
+      row("location_with_unexpected_stop_time", fields),
+      row("location_with_unexpected_stop_time", { ...fields, stopTimeCsvRowNumber: 7 }),
+      row(
+        "location_with_unexpected_stop_time",
+        { ...fields, stopTimeCsvRowNumber: 8 },
+        { origin: "edit" },
+      ),
+      row("stops_too_close", { stopId1: "ST1", stopId2: "X" }),
+    ]),
+    [7, 19],
+  )
 })

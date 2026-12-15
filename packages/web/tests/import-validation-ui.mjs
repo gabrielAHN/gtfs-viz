@@ -7427,6 +7427,11 @@ try {
   //   78 the mark goes when another trip is selected (the selected-trip bar, then TB1 in the table)
   //   79 a foreign or malformed noticeCode, or a noticeSubject naming another trip, marks nothing and
   //     throws nothing
+  //   80 (review round 5, F4) location_with_unexpected_stop_time on T_zz_station, whose second stop
+  //     time is at station ST1: its trip's Timetable, the row marked, the stop the subject (the trip's
+  //     status lists the stop's notice)
+  //   81 (review round 5, F5) expired_calendar on SV_OLD, a service no trip uses: an Open link to
+  //     /routes/service without a route (the landing is worker C's: the sweep checks it after the merge)
   // Each at 1280x900 and 390x844, light and dark: the marks in the viewport, the mark's colour at least
   // 3:1 against its background and the text at least 4.5:1; hover changes no text or background colour.
   const markSessions = {}
@@ -7725,6 +7730,81 @@ try {
       await s.shot(page, "79-foreign")
       d.pageErrors = result.errors.slice(errorsBefore)
       assert.deepEqual(d.pageErrors, [])
+    },
+  )
+  // links-feed with trip T_zz_station (its second stop time at station ST1, stop_times.txt row 192)
+  // and SV_OLD, a calendar that ended in 2020 that no trip uses.
+  const stationMarkSession = () =>
+    markSession("notice-views-station", async () => {
+      const files = linksFeedFiles()
+      files["trips.txt"] += "R1,SV1,T_zz_station,End Stop,\r\n"
+      files["stop_times.txt"] +=
+        "T_zz_station,09:30:00,09:30:00,S1,1\r\n" +
+        "T_zz_station,09:40:00,09:40:00,ST1,2\r\n" +
+        "T_zz_station,09:50:00,09:50:00,S2,3\r\n"
+      files["calendar.txt"] += "SV_OLD,1,1,1,1,1,0,0,20200101,20201231\r\n"
+      const zip = new JSZip()
+      for (const [name, text] of Object.entries(files)) zip.file(name, text)
+      return zip.generateAsync({ type: "nodebuffer" })
+    })
+
+  await scenario(
+    "80 a stop time at a station lands on its trip's Timetable with the row marked",
+    async (s) => {
+      const { page } = await stationMarkSession()
+      const code = "location_with_unexpected_stop_time"
+      const d = (s.entry.data = {})
+      const { href, url } = await clickOpen(page, code, "Open trip T_zz_station")
+      d.href = href
+      assert.equal(url.pathname, "/trips/table")
+      assert.equal(
+        url.search,
+        `?selectedTripId=T_zz_station&noticeCode=${code}&noticeSubject=stop%3AST1`,
+      )
+      const found = await awaitMarks(page, code, 1)
+      d.tab = await activeTab(page)
+      assert.equal(d.tab, "Timetable")
+      d.marks = found.map(({ kind, sequence, text, inViewport, icon }) => ({
+        kind,
+        sequence,
+        text,
+        inViewport,
+        icon,
+      }))
+      assert.deepEqual(
+        found.map((mark) => [mark.kind, mark.sequence]),
+        [["stop-time", "2"]],
+      )
+      assert.match(found[0].text, /Central Station/)
+      assert.ok(found[0].inViewport, "the row is in the viewport on arrival")
+      // The trip's status lists the stop's notice, open, under the stop.
+      await statusListing(page, code, "stop:ST1")
+      d.looks = await markLooks(s, page, code, "80-station")
+    },
+  )
+
+  await scenario(
+    "81 a calendar notice on a service no trip uses links to the service alone",
+    async (s) => {
+      const { page } = await stationMarkSession()
+      const code = "expired_calendar"
+      const d = (s.entry.data = {})
+      await validationPage(page, `?code=${code}`)
+      await noticeTable(page, code).waitFor({ timeout: 60_000 })
+      const link = noticeTable(page, code).getByRole("link", {
+        name: "Open service SV_OLD",
+        exact: true,
+      })
+      await link.waitFor({ timeout: 60_000 })
+      d.href = await link.getAttribute("href")
+      const url = new URL(d.href, "http://localhost")
+      assert.equal(url.pathname, "/routes/service")
+      assert.deepEqual(Object.fromEntries(url.searchParams), {
+        selectedServiceId: "SV_OLD",
+        noticeCode: code,
+        noticeSubject: "service:SV_OLD",
+      })
+      await s.shot(page, "81-service-link")
     },
   )
   // --- end agent/notice-views ---

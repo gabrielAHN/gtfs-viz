@@ -13,6 +13,7 @@ import {
   emptyLinkLookup,
   linkIds,
   focusedNoticeLink,
+  linkStopTimeRow,
   linkSubjects,
   type LinkLookup,
 } from "@/lib/gtfs-validation/links"
@@ -105,7 +106,9 @@ function NoticeTable({ id, code, visible, total, onShowMore, lookup }: NoticeTab
               const subject = noticeSubjects(row)[0]
               const fields = noticeFields(row)
               const link = lookup
-                ? focusedNoticeLink(row.code, noticeSubjects(row), lookup, fields)
+                ? focusedNoticeLink(row.code, noticeSubjects(row), lookup, fields, {
+                    edited: row.origin === "edit",
+                  })
                 : null
               return (
                 <Fragment key={index}>
@@ -186,7 +189,16 @@ function LinkedNoticeTable(props: NoticeSectionProps) {
   const duckDB = useDuckDB()
   const conn = duckDB?.conn
   const ids = useMemo(
-    () => linkIds(props.visible.flatMap((row) => linkSubjects(row.code, noticeSubjects(row)))),
+    () =>
+      linkIds(
+        props.visible.flatMap((row) => linkSubjects(row.code, noticeSubjects(row))),
+        props.visible.flatMap((row) => {
+          const stopTimeRow = linkStopTimeRow(row.code, noticeFields(row), {
+            edited: row.origin === "edit",
+          })
+          return stopTimeRow === null ? [] : [stopTimeRow]
+        }),
+      ),
     [props.visible],
   )
   const { data, isError } = useQuery({

@@ -32,6 +32,10 @@ const lookup = (parts = {}) => ({
   trips: new Set(parts.trips ?? ["T1"]),
   serviceRoutes: new Map(Object.entries(parts.serviceRoutes ?? {})),
   shapeTrips: new Map(Object.entries(parts.shapeTrips ?? {})),
+  services: new Set(parts.services ?? []),
+  stopTimeRowTrips: new Map(
+    Object.entries(parts.stopTimeRowTrips ?? {}).map(([row, id]) => [Number(row), id]),
+  ),
 })
 
 const trip = { kind: "trip", id: "T1" }
@@ -135,7 +139,7 @@ test("other groups keep their landings", () => {
     compareTripIds: "T2",
     view: "timeline",
   })
-  // A stop (group G).
+  // A stop notice whose stop_times row is not known: the stop, as before (group G).
   const stop = l.noticeLink(
     "location_with_unexpected_stop_time",
     [{ kind: "stop", id: "S1" }],
@@ -145,4 +149,114 @@ test("other groups keep their landings", () => {
   // A trip code outside the groups keeps the Timetable without a view parameter.
   const other = l.noticeLink("missing_timepoint_value", [trip], lookup())
   assert.deepEqual(other.target, { to: "/trips/table", search: { selectedTripId: "T1" } })
+})
+
+// Review round 5, F4: location_with_unexpected_stop_time names a stop and the stop_times.txt row that
+// uses it (stopTimeCsvRowNumber). The fault is that row: the link opens the row's trip on the
+// Timetable (the trips view marks the row), keeping the stop as the subject. When the row's trip is
+// not known (not looked up, not in the dataset, a notice found by rechecking edits), the stop.
+const UNEXPECTED = "location_with_unexpected_stop_time"
+const station = { ST1: { locationType: 1, parentStation: null } }
+const unexpectedFields = {
+  csvRowNumber: 3,
+  stopId: "ST1",
+  stopName: "Central",
+  stopTimeCsvRowNumber: 19,
+}
+
+test("F4: a stop time at a station opens its trip's Timetable, the stop the subject", () => {
+  const link = l.focusedNoticeLink(
+    UNEXPECTED,
+    [{ kind: "stop", id: "ST1" }],
+    lookup({ stops: station, trips: ["T7"], stopTimeRowTrips: { 19: "T7" } }),
+    unexpectedFields,
+  )
+  assert.equal(link.label, "Open trip T7")
+  assert.deepEqual(link.target, {
+    to: "/trips/table",
+    search: { selectedTripId: "T7", noticeCode: UNEXPECTED, noticeSubject: "stop:ST1" },
+  })
+})
+
+test("F4: the stop's landing when the row's trip is not known", () => {
+  const stationLanding = { to: "/stations/station/$stationId", params: { stationId: "ST1" } }
+  const subjects = [{ kind: "stop", id: "ST1" }]
+  // The row was not looked up.
+  assert.deepEqual(
+    l.noticeLink(UNEXPECTED, subjects, lookup({ stops: station, trips: ["T7"] }), unexpectedFields)
+      .target,
+    stationLanding,
+  )
+  // Its trip is not in the dataset (deleted by an edit).
+  assert.deepEqual(
+    l.noticeLink(
+      UNEXPECTED,
+      subjects,
+      lookup({ stops: station, trips: [], stopTimeRowTrips: { 19: "T7" } }),
+      unexpectedFields,
+    ).target,
+    stationLanding,
+  )
+  // A notice found by rechecking edits: its row number is the rechecked file's.
+  assert.deepEqual(
+    l.noticeLink(
+      UNEXPECTED,
+      subjects,
+      lookup({ stops: station, trips: ["T7"], stopTimeRowTrips: { 19: "T7" } }),
+      unexpectedFields,
+      { edited: true },
+    ).target,
+    stationLanding,
+  )
+  // No row in the notice.
+  assert.deepEqual(
+    l.noticeLink(
+      UNEXPECTED,
+      subjects,
+      lookup({ stops: station, trips: ["T7"], stopTimeRowTrips: { 19: "T7" } }),
+      { stopId: "ST1" },
+    ).target,
+    stationLanding,
+  )
+})
+
+test("F4: the stop_times rows the links need are looked up", () => {
+  assert.equal(l.linkStopTimeRow(UNEXPECTED, unexpectedFields), 19)
+  assert.equal(l.linkStopTimeRow(UNEXPECTED, unexpectedFields, { edited: true }), null)
+  assert.equal(l.linkStopTimeRow(UNEXPECTED, { stopTimeCsvRowNumber: "19" }), null)
+  assert.equal(l.linkStopTimeRow("stop_too_far_from_shape", { stopTimeCsvRowNumber: 19 }), null)
+  const ids = l.linkIds([{ kind: "stop", id: "ST1" }], [19, 4, 19])
+  assert.deepEqual(ids.stopTimeRows, [4, 19])
+  assert.deepEqual(l.linkIds([{ kind: "stop", id: "ST1" }]).stopTimeRows, [])
+})
+
+// Review round 5, F5: a calendar notice about a service that no trip uses opens the service on its own
+// (/routes/service without a route: worker C's service panel with the calendar strip); a service in
+// use keeps its route's Service tab; a service not in the dataset has no link.
+test("F5: a service no trip uses opens /routes/service without a route", () => {
+  const sv = [{ kind: "service", id: "SV_OLD" }]
+  for (const code of ["expired_calendar", "big_gap_in_service", "invalid_date"]) {
+    const link = l.focusedNoticeLink(code, sv, lookup({ services: ["SV_OLD"] }))
+    assert.equal(link.label, "Open service SV_OLD", code)
+    assert.deepEqual(
+      link.target,
+      {
+        to: "/routes/service",
+        search: { selectedServiceId: "SV_OLD", noticeCode: code, noticeSubject: "service:SV_OLD" },
+      },
+      code,
+    )
+  }
+  const used = l.focusedNoticeLink(
+    "expired_calendar",
+    sv,
+    lookup({ services: ["SV_OLD"], serviceRoutes: { SV_OLD: "R1" } }),
+  )
+  assert.deepEqual(used.target.search, {
+    selectedRouteId: "R1",
+    selectedServiceId: "SV_OLD",
+    noticeCode: "expired_calendar",
+    noticeSubject: "service:SV_OLD",
+  })
+  assert.equal(l.noticeLink("expired_calendar", sv, lookup()), null)
 })
