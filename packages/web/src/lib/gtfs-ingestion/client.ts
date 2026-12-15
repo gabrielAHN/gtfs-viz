@@ -183,6 +183,21 @@ const importDependentsOf = (
 ): GTFSImportFileName[] =>
   USED_FILES.filter((name) => importDependenciesOf(name, available).includes(fileName))
 
+// What the import prompt's Details say a file needs, given the feed's files: not in the feed, the
+// files it requires (those missing marked), required (stops.txt), or optional (a calendar file of a
+// feed without trips.txt, which needs no other file).
+export const importFileNeeds = (fileName: GTFSImportFileName, availableFiles: string[]): string => {
+  const available = new Set(availableFiles.filter(isUsedFile))
+  if (!available.has(fileName)) return "not in this feed"
+  const dependencies = importDependenciesOf(fileName, available)
+  const missing = dependencies.filter((name) => !available.has(name))
+  if (missing.length > 0) return `requires ${missing.join(", ")} (not in this feed)`
+  if (dependencies.length > 0) return `requires ${dependencies.join(", ")}`
+  if (CALENDAR_FILES.has(fileName))
+    return "optional, for the service pages (this feed has no trips.txt)"
+  return "required for GTFS Viz"
+}
+
 export const normalizeGTFSImportSelection = (
   selection?: GTFSImportSelection,
   availableFiles: string[] = [...USED_FILES],

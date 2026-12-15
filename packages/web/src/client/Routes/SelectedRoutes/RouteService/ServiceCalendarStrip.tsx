@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils"
 import {
   calendarAsWritten,
   calendarMarks,
-  datesInGaps,
+  markedExceptionDates,
   type CalendarField,
   type CalendarMarks,
 } from "@/lib/gtfs-validation/fieldMarks"
@@ -18,6 +18,7 @@ import {
   exceptionCountText,
   formatGtfsDate,
   gtfsDigits,
+  isGtfsDate,
   isoDate,
   serviceCalendar,
 } from "@/lib/serviceCalendar"
@@ -47,9 +48,15 @@ function DateText({ value, written }: { value: string | null; written?: string }
   if (value === null) return <span className="text-muted-foreground">none</span>
   const digits = gtfsDigits(value)
   const readable = formatGtfsDate(value)
-  if (!digits || !readable) {
+  // A value that is no GTFS date (YYYYMMDD of a real day), as the feed has it: 2026-12-25 is not
+  // read as 25 Dec 2026.
+  if (!digits || !readable || !isGtfsDate(value)) {
     return (
-      <span className="whitespace-nowrap font-medium" title={`Not a date: ${value}`}>
+      <span
+        className="whitespace-nowrap font-medium"
+        data-as-written
+        title={`As written in the feed, not a GTFS date (YYYYMMDD): ${value}`}
+      >
         {value}
       </span>
     )
@@ -153,10 +160,9 @@ export default function ServiceCalendarStrip({ service }: { service: Record<stri
   const asWritten = calendarAsWritten(calendar, marks)
   const ref = useRef<HTMLElement>(null)
 
-  const inLists = (date: string) => calendar.added.includes(date) || calendar.removed.includes(date)
-  // The dates a notice names, and for a gap the removed dates inside it (what makes the gap).
-  const gapDates = marks ? datesInGaps(marks.gaps, calendar.removed) : []
-  const markedDates = marks ? [...new Set([...marks.dates, ...gapDates])].filter(inLists) : []
+  // The dates a notice names, and for a gap the removed dates inside it (what makes the gap), as
+  // listed (the feed's text).
+  const markedDates = markedExceptionDates(calendar, marks)
   // A notice about a date of calendar_dates.txt marks that date in the lists; the row when the
   // date is not listed (or the notice names the column only).
   const rowMarked =

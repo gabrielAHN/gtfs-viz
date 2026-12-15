@@ -3,7 +3,8 @@
 // "empty"`, as core-types+). Its calendar files carry dates the strip cannot read
 // (import-validation-ui.mjs, scenario 82):
 //   service SV   Mon-Sun 2026-01-01..2027-12-31; calendar_dates 20260229 (added, no such day),
-//                20280229 (exception_type 3) and 2026010 (added, seven digits)
+//                20280229 (exception_type 3), 2026010 (added, seven digits), 2026-12-25 (added,
+//                dashes), 2026-13-01 (removed, no 13th month) and 20260704 (removed, a valid date)
 //   service SV2  start 20240230 (no such day), end 2026-12-31 (dashes), sunday = 2
 //   service SV3  start +0240101, end 20271301 (no 13th month)
 import JSZip from "jszip"
@@ -50,6 +51,9 @@ export const servicelessFeedFiles = ({ trips = "none" } = {}) => {
         ["SV", "20260229", 1],
         ["SV", "20280229", 3],
         ["SV", "2026010", 1],
+        ["SV", "2026-12-25", 1],
+        ["SV", "2026-13-01", 2],
+        ["SV", "20260704", 2],
       ],
     ),
   }

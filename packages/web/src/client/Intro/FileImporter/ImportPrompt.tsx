@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { CLI_DOCS_URL } from "@/lib/links"
 import {
+  importFileNeeds,
   type GTFSImportFileName,
   type GTFSImportSelection,
   type GTFSWebImportPlan,
@@ -167,6 +168,7 @@ export default function ImportPrompt({
   const importing = state.imported.length > 0
   const available = (name: string) =>
     plan.files.some((candidate) => candidate.name === name && candidate.available)
+  const availableNames = plan.files.filter((file) => file.available).map((file) => file.name)
   // What leaving a file out of GTFS Viz disables (only while something is imported).
   const impacts = importing
     ? plan.files.flatMap((file) =>
@@ -317,14 +319,7 @@ export default function ImportPrompt({
               )}
               <ul className="space-y-0.5">
                 {plan.files.map((file) => {
-                  const missing = file.dependencies.filter((name) => !available(name))
-                  const needs = !file.available
-                    ? "not in this feed"
-                    : missing.length > 0
-                      ? `requires ${missing.join(", ")} (not in this feed)`
-                      : file.dependencies.length > 0
-                        ? `requires ${file.dependencies.join(", ")}`
-                        : "required for GTFS Viz"
+                  const needs = importFileNeeds(file.name, availableNames)
                   return (
                     <li key={file.name}>
                       <span className="font-mono">{file.name}</span>: {needs}
