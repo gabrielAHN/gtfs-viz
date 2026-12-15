@@ -8,6 +8,7 @@ import PageFooter from "@/components/PageFooter"
 import { EditIndicator } from "@/components/ui/EditIndicator"
 import { useDuckDB } from "@/context/duckdb.client"
 import RouteService from "@/client/Routes/SelectedRoutes/RouteService"
+import ServicePanel from "@/client/Routes/SelectedRoutes/RouteService/ServicePanel"
 import { getRouteTypeColor } from "@/client/Routes/routeTypeColors"
 import {
   fetchServiceRouteInfoData,
@@ -91,6 +92,11 @@ function RouteServicePage() {
     enabled: !!conn && !!routeId && initialized,
     retry: false,
   })
+
+  // A service with no route (a calendar notice about a service no trip uses): its own panel.
+  if (!routeId && search.selectedServiceId) {
+    return <ServicePanel serviceId={search.selectedServiceId} />
+  }
 
   if (!routeId) {
     return (

@@ -147,6 +147,13 @@
 //     service ASP26GEN-1038-Sunday-00_C41 on route 1)
 //   74 a route notice (invalid_color, route_short_name_too_long, route_color_contrast): route Info marks
 //     the field it names, adding its row (Color, Short Name, Text Color) when the table does not show it
+//   74b every routes.txt column: a row-level route notice marks the row on Info; a column the route
+//     object lacks (continuous_pickup, continuous_drop_off, network_id) is added with the notice's value
+//     and the note "Value from the feed file (routes.txt)"; the stoptimes-continuous+ fixture (route R4)
+//   74c a service no trip uses: /routes/service?selectedServiceId=<id> with no route shows the service's
+//     panel (title, note, calendar strip with its marks, status open on the notice) instead of a redirect
+//   hover on a marked row keeps its colours (74, light and dark); a big_gap_in_service marks the removed
+//     dates inside the gap and unfolds them (73, NYC Saturday service ASP26GEN-1039-Saturday-00_C63)
 // Writes <out>/result.json, the screenshots and the downloaded report files.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
@@ -7753,38 +7760,55 @@ try {
           await landed(page, /SERVICE SV_EXC/)
           await page.locator("[data-service-calendar]:visible").waitFor()
           let strip = (d.gap = await readStrip(page))
-          assert.match(strip.text, /2 added, 16 removed/, "folded to a count")
-          assert.deepEqual(strip.toggle, { text: "Show dates", expanded: "false" })
-          assert.deepEqual(strip.dates, [], "no date is listed while folded")
-          const marks = await marksOnScreen(page)
-          assert.deepEqual(
-            marks.map((mark) => [mark.code, mark.field]),
-            [[code, "gap"]],
-          )
+          assert.match(strip.text, /2 added, 16 removed/)
+          // More than six dates are folded, but some inside the gap are marked: they open on arrival.
+          assert.deepEqual(strip.toggle, { text: "Hide dates", expanded: "true" })
+          assert.equal(strip.dates.length, 18)
+          const marks = (d.gapMarks = await marksOnScreen(page))
+          const gapMark = marks.filter((mark) => mark.field === "gap")
+          assert.equal(gapMark.length, 1)
+          assert.equal(gapMark[0].code, code)
           const month = (digits) => {
             const [y, m, day] = [digits.slice(0, 4), digits.slice(5, 7), digits.slice(8, 10)]
             return `${Number(day)} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][Number(m) - 1]} ${y}`
           }
-          assert.ok(marks[0].text.includes(month(notice.fields.gapStartDate)), marks[0].text)
-          assert.ok(marks[0].text.includes(month(notice.fields.gapEndDate)), marks[0].text)
-          assert.ok(marks[0].text.includes(`${notice.fields.gapDurationDays} days`), marks[0].text)
-          assert.equal(marks[0].icon, "Info: Big gap in service")
-          await s.shot(page, "73-gap-folded-1280", undefined, true)
-          await page.getByRole("button", { name: "Show dates" }).click()
-          strip = d.gapOpen = await readStrip(page)
-          assert.deepEqual(strip.toggle, { text: "Hide dates", expanded: "true" })
-          assert.equal(strip.dates.length, 18)
-          assert.ok(strip.dates.includes("20260302") && strip.dates.includes("20261225"))
+          assert.ok(gapMark[0].text.includes(month(notice.fields.gapStartDate)), gapMark[0].text)
+          assert.ok(gapMark[0].text.includes(month(notice.fields.gapEndDate)), gapMark[0].text)
+          assert.ok(
+            gapMark[0].text.includes(`${notice.fields.gapDurationDays} days`),
+            gapMark[0].text,
+          )
+          assert.equal(gapMark[0].icon, "Info: Big gap in service")
+          // The removed dates inside the gap (every weekday of 2-20 March) are marked, no other date is.
+          const inGap = marks.filter((mark) => mark.field === "exception_date")
+          const weekdays = []
+          for (let day = 2; day <= 20; day++) {
+            const weekday = new Date(Date.UTC(2026, 2, day)).getUTCDay()
+            if (weekday >= 1 && weekday <= 5) weekdays.push(`202603${String(day).padStart(2, "0")}`)
+          }
+          assert.deepEqual(inGap.map((mark) => mark.date).sort(), weekdays)
+          assert.equal(marks.length, 1 + weekdays.length, "the gap and its dates, nothing else")
+          assert.ok(!inGap.some((mark) => mark.date === "20261225"), "25 Dec is outside the gap")
           await s.shot(page, "73-gap-open-1280", undefined, true)
           await page.getByRole("button", { name: "Hide dates" }).click()
-          assert.deepEqual((await readStrip(page)).dates, [])
+          strip = d.gapFolded = await readStrip(page)
+          assert.deepEqual(strip.toggle, { text: "Show dates", expanded: "false" })
+          assert.deepEqual(strip.dates, [])
+          assert.match(strip.text, /2 added, 16 removed/, "folded to a count")
+          assert.equal(
+            (await marksOnScreen(page)).length,
+            1,
+            "only the gap while the dates are folded",
+          )
+          await s.shot(page, "73-gap-folded-1280", undefined, true)
+          await page.getByRole("button", { name: "Show dates" }).click()
           await page.setViewportSize({ width: 390, height: 844 })
           await page.waitForTimeout(400)
           d.gap390 = await readStrip(page)
           assert.ok(d.gap390.overflow[0] <= d.gap390.overflow[1], "no sideways scroll at 390")
-          await s.shot(page, "73-gap-folded-390", undefined, true)
-          await page.getByRole("button", { name: "Show dates" }).click()
           await s.shot(page, "73-gap-open-390", undefined, true)
+          await page.getByRole("button", { name: "Hide dates" }).click()
+          await s.shot(page, "73-gap-folded-390", undefined, true)
           await page.setViewportSize({ width: 1280, height: 900 })
         }
 
