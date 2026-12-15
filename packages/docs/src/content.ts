@@ -209,7 +209,7 @@ export const parts: Part[] = [
             blocks: [
               {
                 type: "text",
-                text: "Open the web app and click **Choose file**, drop a zip anywhere on the page, paste a link to a zip in **Paste a GTFS zip URL** and press **Load**, or pick a feed from **Examples**. A link only works when its server allows downloads from other sites; otherwise download the zip and use **Choose file**. The feed is loaded into DuckDB-WASM and saved in the browser's private storage when it is available, so a reload reopens it.",
+                text: "Open the web app and click **Choose file**, or paste a link to a zip in the field and press **Load URL** (the same button: it reads **Load URL** once the field holds a link). You can also drop a zip anywhere on the page or pick a feed from **Examples**. A link only works when its server allows downloads from other sites; otherwise download the zip and use **Choose file**. The feed is loaded into DuckDB-WASM and saved in the browser's private storage when it is available, so a reload reopens it.",
               },
               {
                 type: "cards",
