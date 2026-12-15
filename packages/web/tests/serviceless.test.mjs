@@ -50,9 +50,7 @@ const bundle = async (contents, resolveDir = `${src}/lib`) => {
   return import(stub(code))
 }
 
-const ingestion = await bundle(
-  `export { normalizeGTFSImportSelection, updateGTFSImportSelection } from "@/lib/gtfs-ingestion/client"`,
-)
+const ingestion = await bundle(`export * from "@/lib/gtfs-ingestion/client"`)
 // The module is new in round 6: a missing one fails its tests, not the file.
 const access = await bundle(`export * from "@/lib/serviceRouteAccess"`).catch((error) => ({
   serviceRouteRedirect: () => assert.fail(`lib/serviceRouteAccess.ts: ${error.message}`),
@@ -354,4 +352,31 @@ test("calendar_dates.txt: the dates a notice names are marked as listed", () => 
     }),
   ])
   assert.deepEqual(m.markedExceptionDates(calendar, gap), ["20260704"])
+})
+
+// ---- review round 7, R7-2: what the import details say each file needs ---------------------------
+
+const CALENDAR_ALONE = "optional, for the service pages (this feed has no trips.txt)"
+
+test("the import details: calendar files without trips.txt are optional, not required", () => {
+  const needs = (name, files) => ingestion.importFileNeeds(name, files)
+  assert.equal(needs("stops.txt", CORE_TYPES), "required for GTFS Viz")
+  assert.equal(needs("calendar.txt", CORE_TYPES), CALENDAR_ALONE)
+  assert.equal(needs("calendar_dates.txt", CORE_TYPES), CALENDAR_ALONE)
+  assert.equal(needs("calendar.txt", ["stops.txt", "calendar.txt"]), CALENDAR_ALONE)
+  assert.equal(needs("routes.txt", CORE_TYPES), "requires stops.txt")
+  assert.equal(needs("pathways.txt", CORE_TYPES), "requires stops.txt")
+  assert.equal(needs("trips.txt", CORE_TYPES), "not in this feed")
+  // With trips.txt, as before.
+  const files = [...CORE_TYPES, "trips.txt"]
+  assert.equal(needs("calendar.txt", files), "requires routes.txt, trips.txt")
+  assert.equal(needs("calendar_dates.txt", files), "requires routes.txt, trips.txt")
+  assert.equal(
+    needs("calendar.txt", ["stops.txt", "trips.txt", "calendar.txt"]),
+    "requires routes.txt (not in this feed)",
+  )
+  assert.equal(
+    needs("trips.txt", ["stops.txt", "trips.txt"]),
+    "requires routes.txt (not in this feed)",
+  )
 })

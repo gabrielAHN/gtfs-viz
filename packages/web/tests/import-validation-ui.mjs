@@ -8916,6 +8916,32 @@ try {
           await nav(page, "/routes/service?selectedRouteId=R1")
           await page.waitForURL((u) => u.pathname === "/routes/info", { timeout: 30_000 })
           dv.redirects = "both to /routes/info"
+          // Review round 7, R7-2: the memory prompt's Details say what each file needs; without
+          // trips.txt the calendar files are optional (not "required for GTFS Viz").
+          const limited = await openLimitedApp(1000)
+          try {
+            await upload(limited.page, zip)
+            await promptHeading(limited.page).waitFor({ timeout: 300_000 })
+            const dialog = limited.page.locator('[aria-labelledby="import-prompt-heading"]')
+            await dialog.locator("details > summary").click()
+            dv.details = await dialog.locator("details li").allInnerTexts()
+            const needs = (name) =>
+              dv.details.find((line) => line.startsWith(`${name}: `))?.slice(name.length + 2)
+            const calendarNeeds =
+              trips === "none"
+                ? "optional, for the service pages (this feed has no trips.txt)"
+                : "requires routes.txt, trips.txt"
+            assert.equal(needs("stops.txt"), "required for GTFS Viz")
+            assert.equal(needs("calendar.txt"), calendarNeeds, JSON.stringify(dv.details))
+            assert.equal(needs("calendar_dates.txt"), calendarNeeds)
+            assert.equal(
+              needs("trips.txt"),
+              trips === "none" ? "not in this feed" : "requires stops.txt, routes.txt",
+            )
+            await s.shot(limited.page, `82-${trips}-prompt-details`)
+          } finally {
+            await limited.context.close()
+          }
         } finally {
           await context.close()
         }
