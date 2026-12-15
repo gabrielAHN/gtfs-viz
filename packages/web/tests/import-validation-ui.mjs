@@ -120,6 +120,8 @@
 //     empty, the same element named Load URL (type=submit; Enter and click submit) once it holds a
 //     link, one width in both states, Clear URL, an empty Enter does nothing; 1280 and 390, light and
 //     dark
+//   70 the GitHub, Docs and theme buttons on /: one row centred under the import bar (within 24 px,
+//     after the storage note), not in the top-right corner; Tab order, hover, the theme still switches
 // Writes <out>/result.json, the screenshots and the downloaded report files.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
@@ -7008,6 +7010,168 @@ try {
             assert.equal(t.imported.label, "bart-ok.zip")
             assert.equal(t.imported.skipped, true)
           }
+        } finally {
+          await context.close()
+        }
+      }
+    },
+  )
+  await scenario(
+    "70 the GitHub, Docs and theme buttons on /: one row centred on the import bar, under it within 24 px (after the storage note), none in the top-right corner; Tab reaches them after Examples and the storage note; 24 px targets; hover keeps colours; the theme button still switches the theme; 1280 and 390, light and dark",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const ICONS = ["GitHub", "Docs", "Theme"]
+      // The bar (its storage note included), and the three buttons' boxes, colours and edges.
+      const readIcons = (page) =>
+        page.evaluate(() => {
+          const box = (el) => {
+            const r = el.getBoundingClientRect()
+            const round = (n) => Math.round(n * 10) / 10
+            return {
+              left: round(r.left),
+              right: round(r.right),
+              top: round(r.top),
+              bottom: round(r.bottom),
+              width: round(r.width),
+              height: round(r.height),
+            }
+          }
+          const icon = {
+            GitHub: document.querySelector('[aria-label="GitHub"]'),
+            Docs: document.querySelector('[aria-label="Docs"]'),
+            Theme: document.querySelector('[title^="Switch to"]'),
+          }
+          return {
+            viewport: { width: window.innerWidth, height: window.innerHeight },
+            bar: box(document.querySelector('[data-testid="import-bar"]')),
+            note: document.querySelector('[data-testid="storage-note"]') ? true : false,
+            icons: Object.entries(icon).map(([name, el]) => (el ? { name, ...box(el) } : { name })),
+          }
+        })
+      // Centred on the bar, under it within 24 px, one row, not in the top-right corner, 24 px targets.
+      const checkPlace = (at, label) => {
+        for (const icon of at.icons)
+          assert.ok(icon.width !== undefined, `${label}: ${icon.name} shown`)
+        const left = Math.min(...at.icons.map((i) => i.left))
+        const right = Math.max(...at.icons.map((i) => i.right))
+        const top = Math.min(...at.icons.map((i) => i.top))
+        at.centreDelta =
+          Math.round(((left + right) / 2 - (at.bar.left + at.bar.right) / 2) * 10) / 10
+        at.gap = Math.round((top - at.bar.bottom) * 10) / 10
+        assert.ok(
+          Math.abs(at.centreDelta) <= 2,
+          `${label}: centred on the bar (${at.centreDelta}px)`,
+        )
+        assert.ok(at.gap >= 0 && at.gap <= 24, `${label}: ${at.gap}px under the bar`)
+        for (const icon of at.icons) {
+          assert.ok(Math.abs(icon.top - top) <= 1, `${label}: ${icon.name} in the row`)
+          assert.ok(
+            !(icon.top < 100 && icon.right > at.viewport.width - 100),
+            `${label}: ${icon.name} not in the top-right corner`,
+          )
+          assert.ok(icon.width >= 24 && icon.height >= 24, `${label}: ${icon.name} target`)
+        }
+      }
+      const iconLocator = (page, name) =>
+        name === "Theme"
+          ? page.getByTitle(/^Switch to (dark|light) mode$/)
+          : page.getByLabel(name, { exact: true })
+
+      // Without the storage note (light, 1280): under the bar too.
+      {
+        const { context, page } = await openBarApp({ theme: "light" })
+        try {
+          d.noNote = await readIcons(page)
+          assert.equal(d.noNote.note, false)
+          checkPlace(d.noNote, "light 1280 without the note")
+          await s.shot(page, "70-light-1280-no-note")
+        } finally {
+          await context.close()
+        }
+      }
+      for (const theme of ["light", "dark"]) {
+        const t = (d[theme] = {})
+        const { context, page } = await openBarApp({ theme, noOpfs: true })
+        try {
+          await page.getByTestId("storage-note").waitFor({ timeout: 60_000 })
+          for (const [width, height] of [
+            [1280, 900],
+            [390, 844],
+          ]) {
+            await page.setViewportSize({ width, height })
+            await page.waitForTimeout(300)
+            const at = (t[`at${width}`] = await readIcons(page))
+            assert.equal(at.note, true)
+            checkPlace(at, `${theme} ${width}`)
+            await s.shot(page, `70-${theme}-${width}`)
+          }
+          await page.setViewportSize({ width: 1280, height: 900 })
+
+          // Tab order: Examples, the storage note's Retry storage, then GitHub, Docs and the theme.
+          await examplesButton(page).focus()
+          t.tabs = []
+          for (let i = 0; i < 4; i++) {
+            await page.keyboard.press("Tab")
+            t.tabs.push(
+              await page.evaluate(() => {
+                const el = document.activeElement
+                const title = el?.getAttribute("title") ?? ""
+                return /^Switch to/.test(title)
+                  ? "Theme"
+                  : (el?.getAttribute("aria-label") ?? el?.textContent?.trim())
+              }),
+            )
+          }
+          assert.deepEqual(t.tabs, ["Retry storage", ...ICONS])
+
+          // Hover: text and background colours stay; an edge, ring or underline is the cue.
+          await page.evaluate(() => document.activeElement?.blur())
+          t.hover = []
+          for (const name of ICONS) {
+            const locator = iconLocator(page, name)
+            const read = () =>
+              locator.evaluate((el) => {
+                const style = getComputedStyle(el)
+                return {
+                  color: style.color,
+                  background: style.backgroundColor,
+                  cue: `${style.borderTopColor}|${style.textDecorationLine}|${style.boxShadow}|${style.outlineStyle}`,
+                }
+              })
+            await page.mouse.move(5, 5)
+            await page.waitForTimeout(250)
+            const idle = await read()
+            await locator.hover()
+            await page.waitForTimeout(250)
+            const hovered = await read()
+            t.hover.push({ name, idle, hovered })
+            assert.equal(hovered.color, idle.color, `${theme}: ${name} text colour on hover`)
+            assert.equal(
+              hovered.background,
+              idle.background,
+              `${theme}: ${name} background on hover`,
+            )
+            assert.notEqual(hovered.cue, idle.cue, `${theme}: ${name} shows a hover cue`)
+          }
+          await page.mouse.move(5, 5)
+
+          // The theme button still switches the theme (and back).
+          const isDark = () =>
+            page.evaluate(() => document.documentElement.classList.contains("dark"))
+          t.themeBefore = await isDark()
+          assert.equal(t.themeBefore, theme === "dark")
+          await iconLocator(page, "Theme").click()
+          await page.waitForFunction(
+            (dark) => document.documentElement.classList.contains("dark") === dark,
+            !t.themeBefore,
+          )
+          t.themeAfter = await isDark()
+          await iconLocator(page, "Theme").click()
+          await page.waitForFunction(
+            (dark) => document.documentElement.classList.contains("dark") === dark,
+            t.themeBefore,
+          )
+          assert.equal(t.themeAfter, !t.themeBefore)
         } finally {
           await context.close()
         }
