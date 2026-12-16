@@ -686,7 +686,7 @@ export const agentPage: DocPage = {
       blocks: [
         {
           type: "text",
-          text: "`SKILL.md` loads when a task mentions GTFS data. It groups the CLI into five categories.",
+          text: "`SKILL.md` loads when a task mentions GTFS data. It groups the CLI into six categories.",
         },
       ],
       sub: [
@@ -707,6 +707,29 @@ export const agentPage: DocPage = {
                 ["Check the loaded feed", "`gtfs-tools status`"],
                 ["Update the CLI", "`gtfs-tools update`"],
                 ["Help for one command", "`gtfs-tools h <command>`"],
+              ],
+            },
+          ],
+        },
+        {
+          id: "check",
+          title: "Validate",
+          blocks: [
+            {
+              type: "text",
+              text: "Check a feed against the MobilityData GTFS rules, then show the data each notice is about: the agent imports the feed and opens the view the notice's fields point to.",
+            },
+            {
+              type: "table",
+              head: ["Task", "Command"],
+              rows: [
+                ["Validate a feed", "`gtfs-tools validate /abs/path/feed.zip`"],
+                ["Every notice as JSON", "`gtfs-tools validate feed.zip --format json`"],
+                ["A calendar notice", "`gtfs-tools calendar <serviceId> --data`"],
+                ["A stop-time notice", "`gtfs-tools trip <tripId> --data`"],
+                ["A shape notice", "`gtfs-tools trip <tripId> --view map --url-only`"],
+                ["A route notice", "`gtfs-tools routes --id <routeId> --data`"],
+                ["Two duplicate trips", "`gtfs-tools trip <tripId1> --compare <tripId2> --data`"],
               ],
             },
           ],

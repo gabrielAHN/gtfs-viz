@@ -24,6 +24,7 @@ Notable changes to GTFS Viz: the web app, the docs site, `@gtfs-viz/duckdb-clien
 - Whether the browser can validate a feed now comes from an estimate measured on real feeds (from the sizes of its files, with `stop_times.txt` and `shapes.txt` together counting most), in place of the 500 MB limit on `stop_times.txt`. A device that reports less memory lowers the estimate's budget. A feed over it is not validated in the browser, and the report names `gtfs-tools validate`. The estimate was measured with a development build of GTFS DuckDB and is to be measured again with the release.
 - On the Validation page the **Open** link is the first column of each notice table, and the columns use the names GTFS Viz's tables use, such as Stop ID 1, Trip ID A, Departure 1 and Speed (km/h); the validator's field name shows on hover. The downloaded JSON and CSV keep the validator's names.
 - The gtfs-tools dashboard has no import prompt and no browser memory limit.
+- The docs' AI agents page has a **Validate** category: validating a feed with gtfs-tools, then the command that shows the data a notice is about.
 
 ### Fixed
 
