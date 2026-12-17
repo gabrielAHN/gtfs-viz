@@ -5,19 +5,36 @@
 
 export type ZipUrlCheck =
   | { ok: true; url: string }
-  | { ok: false; reason: "empty" | "invalid" | "scheme"; message: string }
+  | {
+      ok: false
+      reason: "empty" | "invalid" | "scheme" | "credentials" | "insecure"
+      message: string
+    }
 
-export type UrlImportFailureKind = "cors" | "insecure" | "http" | "network" | "not-zip"
+export type UrlImportFailureKind =
+  | "cors"
+  | "insecure"
+  | "http"
+  | "network"
+  | "not-zip"
+  | "too-large"
+
+// The largest zip the browser downloads from a link: past it the feed is for gtfs-tools.
+export const MAX_URL_DOWNLOAD_BYTES = 1024 * 1024 * 1024
 
 export const URL_MESSAGES = {
   empty: "Paste a URL first.",
   invalid: "That is not a full link. Paste one that starts with https://.",
   scheme: "Use an http:// or https:// link.",
+  credentials:
+    "Remove the user name and password from the link: the browser does not send them. Use a link that works without signing in, or download the zip and use Choose file.",
   cors: "This server does not allow downloads from other sites (CORS). Download the zip, then use Choose file.",
   insecure:
     "This page is on https, so the browser blocks http:// downloads. Use an https:// link, or download the zip and use Choose file.",
   network: "Could not reach the server. Check the link and your connection.",
   notZip: "The link did not return a zip file. Use a direct link to the GTFS zip.",
+  tooLarge:
+    "This zip is over 1 GB, too large to download in the browser. Use gtfs-tools to import it.",
 } as const
 
 export const httpMessage = (status: number, statusText: string) =>
@@ -38,8 +55,14 @@ export class UrlImportError extends Error {
 export const describeUrlImportFailure = (error: unknown): string =>
   error instanceof UrlImportError ? error.message : URL_MESSAGES.network
 
-// Only http(s) links are downloaded; the text is trimmed and normalised by the URL parser.
-export function checkZipUrl(input: string): ZipUrlCheck {
+// The URL field holds one line: newlines and tabs (typed or pasted) are taken out.
+export const cleanUrlFieldText = (text: string): string => text.replace(/[\r\n\t]/g, "")
+
+// Only http(s) links are downloaded; the text is trimmed and normalised by the URL parser. Refused
+// before any request: a link with a user name or password (fetch refuses them, and they would show
+// in the name), and an http link when the page is on https (`pageProtocol`, location.protocol: the
+// browser blocks it).
+export function checkZipUrl(input: string, pageProtocol?: string): ZipUrlCheck {
   const text = input.trim()
   if (!text) return { ok: false, reason: "empty", message: URL_MESSAGES.empty }
   let url: URL
@@ -51,11 +74,23 @@ export function checkZipUrl(input: string): ZipUrlCheck {
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     return { ok: false, reason: "scheme", message: URL_MESSAGES.scheme }
   }
+  if (url.username || url.password) {
+    return { ok: false, reason: "credentials", message: URL_MESSAGES.credentials }
+  }
+  if (pageProtocol === "https:" && url.protocol === "http:") {
+    return { ok: false, reason: "insecure", message: URL_MESSAGES.insecure }
+  }
   return { ok: true, url: url.href }
 }
 
-// The name the import shows (and stores as the report's label): the link's last path segment, with
-// .zip added when it has none; the host when the path is empty.
+// Controls (C0, C1), bidi controls and marks, zero-width and other invisible format characters: a
+// shown name never carries them (an RLO would show "feed\u202Epiz.exe" as "feedexe.zip").
+const INVISIBLE = /[\p{Cc}\p{Cf}\u2028\u2029]/gu
+
+// The name the import shows (and stores as the report's label, and logs): the link's last path
+// segment, with .zip added when it has none; the host when the path is empty. Built from the parsed
+// path alone, so it never carries the query (a signed link's signature), the fragment or a user name
+// and password, and without invisible characters.
 export function zipFileName(link: string): string {
   const url = new URL(link)
   const segments = url.pathname.split("/").filter(Boolean)
@@ -63,6 +98,7 @@ export function zipFileName(link: string): string {
   try {
     name = decodeURIComponent(name)
   } catch {}
+  name = name.replace(INVISIBLE, "").trim()
   if (!name) name = url.hostname
   return /\.zip$/i.test(name) ? name : `${name}.zip`
 }
@@ -88,6 +124,8 @@ export type DownloadZipOptions = {
   fetchImpl?: FetchLike
   // The page's own protocol (location.protocol): an https page cannot fetch an http link.
   pageProtocol?: string
+  // The download's size cap (MAX_URL_DOWNLOAD_BYTES; smaller in tests).
+  maxBytes?: number
 }
 
 // Why a request failed before any HTTP answer. The browser reports a CORS refusal and an
@@ -115,7 +153,13 @@ async function failureWithoutAnswer(
 // aborts, and a UrlImportError for every other failure.
 export async function downloadZipFromUrl(
   url: string,
-  { signal, onBytes, fetchImpl, pageProtocol }: DownloadZipOptions = {},
+  {
+    signal,
+    onBytes,
+    fetchImpl,
+    pageProtocol,
+    maxBytes = MAX_URL_DOWNLOAD_BYTES,
+  }: DownloadZipOptions = {},
 ): Promise<File> {
   const doFetch: FetchLike = fetchImpl ?? ((input, init) => globalThis.fetch(input, init))
   let response: Response
@@ -138,6 +182,11 @@ export async function downloadZipFromUrl(
 
   const lengthHeader = Number(response.headers.get("content-length"))
   const total = Number.isFinite(lengthHeader) && lengthHeader > 0 ? lengthHeader : null
+  // Too large by its own count: nothing is read.
+  if (total !== null && total > maxBytes) {
+    await response.body?.cancel().catch(() => {})
+    throw new UrlImportError("too-large", URL_MESSAGES.tooLarge)
+  }
   const chunks: Uint8Array[] = []
   let loaded = 0
   let head = new Uint8Array()
@@ -149,8 +198,13 @@ export async function downloadZipFromUrl(
         const { done, value } = await reader.read()
         if (done) break
         if (!value) continue
-        chunks.push(value)
         loaded += value.byteLength
+        // Past the cap (no header, or a header that undercounts): stop reading.
+        if (loaded > maxBytes) {
+          await reader.cancel().catch(() => {})
+          throw new UrlImportError("too-large", URL_MESSAGES.tooLarge)
+        }
+        chunks.push(value)
         // The first four bytes decide: a page that is not a zip is not downloaded to its end.
         if (head.length < 4) {
           const joined = new Uint8Array(head.length + value.byteLength)

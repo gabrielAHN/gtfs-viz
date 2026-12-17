@@ -727,7 +727,7 @@ export default function FileImporter() {
   // the same check, prompt, validation and import as a chosen file, with the mode chosen. A link that
   // is refused or does not download is explained under the field (urlImport.ts); nothing is imported.
   const handleUrlSubmit = async () => {
-    const check = checkZipUrl(zipUrl)
+    const check = checkZipUrl(zipUrl, window.location.protocol)
     if (!check.ok) {
       setUrlError(check.message)
       urlFieldRef.current?.focus()
