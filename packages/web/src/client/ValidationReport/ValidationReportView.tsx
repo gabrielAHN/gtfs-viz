@@ -136,13 +136,16 @@ interface ValidationReportViewProps {
   validation: StoredValidation
   // The dialog puts the downloads in its footer instead.
   showDownloads?: boolean
-  // Whether each troubled row has an Open link to the view in GTFS Viz that shows it. Only the
-  // Validation page has a dataset to link to; the importer's dialog (a failed import) has none.
-  links?: boolean
+  // Whether each troubled row opens a panel with the feed's rows at fault (NoticePanel.tsx). Only
+  // the Validation page has the imported dataset; the importer's dialog (a failed import) has none.
+  inFeed?: boolean
   // `kind:id` (the Validation page's subject parameter): only the notices about this entity.
   subject?: string | null
   // A notice code whose rows start expanded and are scrolled into view.
   code?: string | null
+  // A notice key (the page's notice parameter): that notice of `code` opens selected, its panel
+  // in view and focused.
+  notice?: string | null
 }
 
 type SummaryRowView = { severity: Severity; code: string; totalNotices: number }
@@ -150,9 +153,10 @@ type SummaryRowView = { severity: Severity; code: string; totalNotices: number }
 export default function ValidationReportView({
   validation,
   showDownloads = true,
-  links = false,
+  inFeed = false,
   subject = null,
   code = null,
+  notice = null,
 }: ValidationReportViewProps) {
   const { outcome } = validation
   const leftOutText = leftOutNote(notValidatedFiles(validation))
@@ -362,7 +366,9 @@ export default function ValidationReportView({
                             id={panelId}
                             code={row.code}
                             rows={byCode.get(row.code) ?? []}
-                            links={links}
+                            inFeed={inFeed}
+                            leftOut={validation.leftOut ?? []}
+                            selected={row.code === codeShown ? notice : null}
                           />
                         </TableCell>
                       </TableRow>

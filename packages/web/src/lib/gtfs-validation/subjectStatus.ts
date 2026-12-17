@@ -136,10 +136,12 @@ export const otherSubjectText = (notice: NoticeRow, ref: EntityRef): string | nu
 
 export const MAX_LISTED_NOTICES = 10
 
-// A notice's link target on the Validation page.
-export const validationPageSearch = (ref: EntityRef, code?: string) => ({
+// A notice's link target on the Validation page: the code, the subject and, for one notice, its key
+// (noticeKey.ts), which opens that notice's row with its panel.
+export const validationPageSearch = (ref: EntityRef, code?: string, notice?: string) => ({
   ...(code ? { code } : {}),
   subject: entityKey(ref),
+  ...(code && notice ? { notice } : {}),
 })
 
 export const useSubjectNotices = (refs: readonly EntityRef[]): SubjectNotices => {

@@ -1,5 +1,6 @@
 // The Validation page: the validation report of the dataset imported in this tab, with each notice
-// code opening into its troubled rows and a link from each row to the view that shows it. Imports
+// code opening into its troubled rows and each row opening in place into its notice: the warning,
+// the feed rows at fault and a map when it has a place. Nothing links out to another page. Imports
 // are validated when they are imported (browser app) and saves recheck the edited parts, so this
 // page only shows what is stored.
 import { Link } from "@tanstack/react-router"
@@ -30,6 +31,7 @@ type ValidationProps = {
   // The page's search parameters, already checked (links.ts validationSearch).
   code?: string
   subject?: string
+  notice?: string
 }
 
 const countText = (count: number) =>
@@ -37,7 +39,7 @@ const countText = (count: number) =>
     ? "1 notice was found by rechecking edits."
     : `${count.toLocaleString()} notices were found by rechecking edits.`
 
-function Validation({ code, subject }: ValidationProps) {
+function Validation({ code, subject, notice }: ValidationProps) {
   const duckDB = useDuckDB()
   const validation = useValidationStatus()
   const { running } = useRecheckState()
@@ -133,7 +135,13 @@ function Validation({ code, subject }: ValidationProps) {
               </Button>
             </div>
           )}
-          <ValidationReportView validation={validation} links subject={subject} code={code} />
+          <ValidationReportView
+            validation={validation}
+            inFeed
+            subject={subject}
+            code={code}
+            notice={notice}
+          />
         </>
       )}
     </section>
