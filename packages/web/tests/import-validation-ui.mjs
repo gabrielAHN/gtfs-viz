@@ -154,6 +154,10 @@
 //     panel (title, note, calendar strip with its marks, status open on the notice) instead of a redirect
 //   hover on a marked row keeps its colours (74, light and dark); a big_gap_in_service marks the removed
 //     dates inside the gap and unfolds them (73, NYC Saturday service ASP26GEN-1039-Saturday-00_C63)
+//   83 the import field (agent/import-url): 48 px with 16 px text, grows to show a whole link, Clear
+//     shrinks it; refused links (credentials, other schemes) explained with no request; a signed
+//     link's query only in the field and its download; the six Example Datasets links downloaded
+//     through the field (real network; GTFS_URL_NETWORK=0 skips that part)
 // Writes <out>/result.json, the screenshots and the downloaded report files.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
@@ -6687,7 +6691,7 @@ try {
                 tagline: box(tagline),
                 block: box(block),
                 bar: box(bar),
-                field: box(document.querySelector('input[type="url"]')),
+                field: box(document.querySelector('[aria-label="Paste a GTFS zip URL"]')),
                 file: box(document.querySelector('[data-testid="upload-file"]')),
                 mode: box(document.querySelector('[role="radiogroup"]')),
                 examples: box(document.querySelector('[data-testid="example-datasets"]')),
@@ -6757,7 +6761,8 @@ try {
             const text = []
             for (const el of block.querySelectorAll("*")) {
               const own = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())
-              const placeholder = el.tagName === "INPUT" && el.placeholder
+              const placeholder =
+                (el.tagName === "INPUT" || el.tagName === "TEXTAREA") && el.placeholder
               if (!own && !placeholder) continue
               const style = getComputedStyle(el, placeholder ? "::placeholder" : undefined)
               const fg = parse(style.color)
@@ -6790,7 +6795,13 @@ try {
             page.evaluate(() => {
               const el = document.activeElement
               const group = el.closest('[data-testid="url-group"]')
-              const style = getComputedStyle(el.tagName === "INPUT" && group ? group : el)
+              const style = getComputedStyle(
+                group &&
+                  el.closest("[data-testid=url-group]") === group &&
+                  el.matches("input, textarea")
+                  ? group
+                  : el,
+              )
               return {
                 name: el.getAttribute("aria-label") ?? el.textContent.trim(),
                 ring: style.boxShadow !== "none" || style.outlineStyle !== "none",
@@ -6853,6 +6864,8 @@ try {
     async (s) => {
       const d = (s.entry.data = {})
       const PLACEHOLDER = "Paste a GTFS zip URL or choose a file"
+      // At 16 px (agent/import-url) the long one does not fit at 390 px: the short one is shown there.
+      const PLACEHOLDER_SHORT = "Paste a GTFS zip URL"
       // Row 1 (the form): the field, its placeholder and whether it fits, and every visible button
       // with its name, type and box; the URL group's box.
       const readRow = (page) =>
@@ -6869,7 +6882,8 @@ try {
               height: round(r.height),
             }
           }
-          const field = form.querySelector('input[type="url"]')
+          // The field by its name (an input before agent/import-url, a textarea since).
+          const field = form.querySelector('[aria-label="Paste a GTFS zip URL"]')
           const group = form.querySelector('[data-testid="url-group"]')
           const style = getComputedStyle(field, "::placeholder")
           const ctx = document.createElement("canvas").getContext("2d")
@@ -6917,7 +6931,7 @@ try {
             // Empty: one button in the row, Choose file, type=button, joined to the field's right edge.
             w.empty = await readRow(page)
             assert.equal(w.empty.fieldName, URL_FIELD)
-            assert.equal(w.empty.placeholder, PLACEHOLDER)
+            assert.equal(w.empty.placeholder, width === 390 ? PLACEHOLDER_SHORT : PLACEHOLDER)
             assert.deepEqual(
               w.empty.buttons.map((b) => [b.name, b.type]),
               [["Choose file", "button"]],
@@ -6969,8 +6983,10 @@ try {
           await urlField(page).fill("")
           await fileButton(page).focus()
           await page.evaluate((value) => {
-            const input = document.querySelector('[data-testid="import-bar"] input[type="url"]')
-            const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set
+            const input = document.querySelector(
+              '[data-testid="import-bar"] [aria-label="Paste a GTFS zip URL"]',
+            )
+            const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value").set
             set.call(input, value)
             input.dispatchEvent(new Event("input", { bubbles: true }))
           }, fixtureUrl("/cors/missing.zip"))
@@ -8994,6 +9010,326 @@ try {
     },
   )
   // --- end agent/serviceless ---
+
+  // --- agent/import-url ---
+  // The landing's import field: 48 px tall with 16 px text, growing taller (wrapping anywhere) to
+  // show the whole link while it holds one; safe links (no credentials, no other scheme, no request
+  // before a refused link, a signed link's query nowhere but in the field and its download); and real
+  // downloads of the six Example Datasets links through the field (network: GTFS_URL_NETWORK=0 skips
+  // that part).
+  const IMPORT_URL_MESSAGES = {
+    credentials:
+      "Remove the user name and password from the link: the browser does not send them. Use a link that works without signing in, or download the zip and use Choose file.",
+    scheme: "Use an http:// or https:// link.",
+    invalid: "That is not a full link. Paste one that starts with https://.",
+  }
+  // The menu's own list (the module the Examples menu reads), not a copy.
+  const EXAMPLE_LINKS = [
+    ...(
+      await readFile(join(webRoot, "src/lib/gtfs-ingestion/exampleDatasets.ts"), "utf8")
+    ).matchAll(/label: "([^"]+)",\s*url: "([^"]+)"/g),
+  ].map(([, label, url]) => ({ label, url }))
+  // The field's row: the group (the field's edge), the field, the joined button, the row under it.
+  const readField = (page) =>
+    page.locator('[data-testid="import-bar"]').evaluate((bar) => {
+      const box = (el) => {
+        const r = el.getBoundingClientRect()
+        const round = (n) => Math.round(n * 10) / 10
+        return {
+          left: round(r.left),
+          right: round(r.right),
+          top: round(r.top),
+          height: round(r.height),
+        }
+      }
+      const group = bar.querySelector('[data-testid="url-group"]')
+      const field = group.querySelector('[aria-label="Paste a GTFS zip URL"]')
+      const button = bar.querySelector('[data-testid="upload-file"]')
+      const below = bar.querySelector('[data-testid="example-datasets"]')
+      const style = getComputedStyle(field)
+      const placeholderStyle = getComputedStyle(field, "::placeholder")
+      const ctx = document.createElement("canvas").getContext("2d")
+      ctx.font = `${placeholderStyle.fontWeight} ${placeholderStyle.fontSize} ${placeholderStyle.fontFamily}`
+      const room =
+        field.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+      return {
+        tag: field.tagName,
+        value: field.value,
+        group: box(group),
+        field: box(field),
+        button: box(button),
+        below: box(below),
+        fontSize: style.fontSize,
+        buttonFontSize: getComputedStyle(button).fontSize,
+        placeholder: field.placeholder,
+        placeholderFits: ctx.measureText(field.placeholder).width <= room + 0.5,
+        // Every character visible: nothing scrolled off to the side, nothing below the field's box.
+        clippedX: field.scrollWidth > field.clientWidth + 1,
+        clippedY: field.scrollHeight > field.clientHeight + 1,
+        attrs: ["inputmode", "autocapitalize", "spellcheck", "autocomplete"].map((name) =>
+          field.getAttribute(name),
+        ),
+      }
+    })
+  await scenario(
+    "83 import field: 48 px with 16 px text, grows to show the whole link, Clear shrinks it; refused links explained with no request; a signed link's query only in the field and its download; the six example links downloaded through the field; 1280 and 390, light and dark",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const paris = EXAMPLE_LINKS.find((item) => item.label === "Paris Metro")?.url
+      assert.equal(EXAMPLE_LINKS.length, 6, "the six example links")
+      assert.ok(paris)
+      for (const theme of ["light", "dark"]) {
+        const t = (d[theme] = {})
+        const { context, page } = await openBarApp({ theme })
+        try {
+          for (const [width, height] of [
+            [1280, 900],
+            [390, 844],
+          ]) {
+            await page.setViewportSize({ width, height })
+            await page.waitForTimeout(300)
+            const w = (t[`at${width}`] = {})
+            await urlField(page).fill("")
+            await page.mouse.move(5, 5)
+            w.empty = await readField(page)
+            assert.ok(
+              Math.abs(w.empty.group.height - 48) <= 0.5,
+              `${theme} ${width}: 48 px (${w.empty.group.height})`,
+            )
+            assert.ok(
+              Math.abs(w.empty.button.height - 48) <= 0.5,
+              `${theme} ${width}: the button 48 px`,
+            )
+            assert.equal(w.empty.fontSize, "16px")
+            assert.equal(w.empty.buttonFontSize, "16px")
+            assert.ok(w.empty.placeholderFits, `${theme} ${width}: "${w.empty.placeholder}" fits`)
+            assert.deepEqual(w.empty.attrs, ["url", "off", "false", "off"])
+            await s.shot(page, `83-${theme}-${width}-empty`)
+
+            // A short link (one that fits the field's width at 390 px): one line, still 48 px.
+            await urlField(page).fill("https://a.org/f.zip")
+            await page.mouse.move(5, 5)
+            w.short = await readField(page)
+            assert.ok(
+              Math.abs(w.short.group.height - 48) <= 0.5,
+              `${theme} ${width}: a short link on one line`,
+            )
+            assert.equal(w.short.clippedX || w.short.clippedY, false)
+            await s.shot(page, `83-${theme}-${width}-short`)
+
+            // The Paris link: taller, every character visible, the button still joined and as tall,
+            // the row under it moved by the growth alone.
+            await urlField(page).fill(paris)
+            await page.mouse.move(5, 5)
+            w.long = await readField(page)
+            assert.equal(w.long.value, paris)
+            assert.equal(w.long.clippedX, false, `${theme} ${width}: no horizontal clipping`)
+            assert.equal(w.long.clippedY, false, `${theme} ${width}: every line visible`)
+            if (width === 390)
+              assert.ok(
+                w.long.group.height > 48,
+                `${theme} ${width}: grows (${w.long.group.height})`,
+              )
+            assert.ok(Math.abs(w.long.button.left - w.long.group.right) <= 1, "joined to the field")
+            assert.ok(Math.abs(w.long.button.top - w.long.group.top) <= 1, "level with the field")
+            assert.ok(
+              Math.abs(w.long.button.height - w.long.group.height) <= 1,
+              "as tall as the field",
+            )
+            // It grows downward: its top (and all above it) stays, the row under it moves by the
+            // growth alone.
+            const grew = w.long.group.height - w.empty.group.height
+            assert.ok(
+              Math.abs(w.long.group.top - w.empty.group.top) <= 1,
+              `the field's top stays: ${w.empty.group.top} -> ${w.long.group.top}`,
+            )
+            assert.ok(
+              Math.abs(w.long.below.top - w.empty.below.top - grew) <= 1,
+              `the row under it moves by the growth (${grew}): ${w.empty.below.top} -> ${w.long.below.top}`,
+            )
+            await s.shot(page, `83-${theme}-${width}-long`)
+
+            // Clear: back to one 48 px line, focus in the field.
+            await page.getByRole("button", { name: "Clear URL", exact: true }).click()
+            w.cleared = await readField(page)
+            assert.equal(w.cleared.value, "")
+            assert.ok(Math.abs(w.cleared.group.height - 48) <= 0.5, "Clear shrinks it back")
+            assert.equal(
+              await page.evaluate(() => document.activeElement?.getAttribute("aria-label")),
+              URL_FIELD,
+            )
+          }
+        } finally {
+          await context.close()
+        }
+      }
+
+      // One line only: a pasted newline or tab is taken out; Shift+Enter adds no line; Enter submits.
+      const { context, page } = await openBarApp()
+      const seen = []
+      page.on("request", (request) => seen.push(request.url()))
+      const consoleLines = []
+      page.on("console", (message) => consoleLines.push(message.text()))
+      try {
+        await urlField(page).fill("https://example.org/\r\nfeed\t.zip")
+        d.pasted = await urlField(page).inputValue()
+        assert.equal(d.pasted, "https://example.org/feed.zip")
+        await urlField(page).press("Shift+Enter")
+        assert.equal(await urlField(page).inputValue(), "https://example.org/feed.zip")
+        const before = fixtureRequests.length
+        await urlField(page).fill(fixtureUrl("/cors/missing.zip"))
+        await urlField(page).press("Enter")
+        await urlError(page).waitFor({ timeout: 60_000 })
+        assert.equal(await urlError(page).textContent(), URL_MESSAGES.notFound)
+        assert.ok(fixtureRequests.length > before, "Enter submitted the link")
+
+        // Refused links: the message under the field, not one request.
+        d.refused = []
+        for (const [link, message] of [
+          ["https://user:pass@host.example/f.zip", IMPORT_URL_MESSAGES.credentials],
+          ["https://user@host.example/f.zip", IMPORT_URL_MESSAGES.credentials],
+          ["javascript:alert(1)", IMPORT_URL_MESSAGES.scheme],
+          ["data:application/zip;base64,UEsDBA==", IMPORT_URL_MESSAGES.scheme],
+          ["file:///etc/passwd", IMPORT_URL_MESSAGES.scheme],
+          ["blob:https://x/y", IMPORT_URL_MESSAGES.scheme],
+          ["not a url", IMPORT_URL_MESSAGES.invalid],
+        ]) {
+          const requestsBefore = seen.length
+          const fixtureBefore = fixtureRequests.length
+          await urlField(page).fill(link)
+          await urlField(page).press("Enter")
+          await urlError(page).waitFor({ timeout: 10_000 })
+          await page.waitForTimeout(500)
+          const outside = seen
+            .slice(requestsBefore)
+            .filter((url) => !url.startsWith(app) && !url.startsWith("data:"))
+          const entry = {
+            link,
+            text: await urlError(page).textContent(),
+            requests: outside.length + fixtureRequests.length - fixtureBefore,
+            path: new URL(page.url()).pathname,
+          }
+          d.refused.push(entry)
+          assert.equal(entry.text, message, link)
+          assert.equal(entry.requests, 0, `${link}: no request (${outside.join(", ")})`)
+          assert.equal(entry.path, "/", link)
+        }
+        await s.shot(page, "83-refused-credentials")
+
+        // A signed link (a bidi character in its name): imported, its query only in the field (until
+        // the import leaves the page) and in its own download.
+        const SIGNED_HOST = "https://signed.example.test"
+        const signed = `${SIGNED_HOST}/feeds/feed%E2%80%AE.zip?X-Amz-Signature=SECRET123&X-Amz-Credential=KEY456#part`
+        await page.route(`${SIGNED_HOST}/**`, (route) =>
+          route.fulfill({
+            status: 200,
+            headers: { "Access-Control-Allow-Origin": "*", "Content-Type": "application/zip" },
+            body: bartBytes,
+          }),
+        )
+        const texts = []
+        const watch = setInterval(() => {
+          page
+            .evaluate(() => document.body.innerText)
+            .then((text) => texts.push(text))
+            .catch(() => {})
+        }, 100)
+        try {
+          await urlField(page).fill(signed)
+          await loadButton(page).click()
+          await waitForApp(page)
+        } finally {
+          clearInterval(watch)
+        }
+        const secrets = /SECRET123|KEY456|X-Amz|#part|\u202e/
+        d.signed = {
+          requests: seen.filter((url) => secrets.test(url)),
+          console: consoleLines.filter((line) => secrets.test(line)),
+          storage: await page.evaluate(() =>
+            Object.entries(sessionStorage).filter(([, value]) =>
+              /SECRET123|KEY456|X-Amz|#part|\u202e/.test(value),
+            ),
+          ),
+          texts: texts.filter((text) => secrets.test(text)).map((text) => text.slice(0, 200)),
+          named: texts.some((text) => text.includes("feed.zip")),
+        }
+        assert.ok(d.signed.requests.length >= 1, "the download carries its query")
+        for (const url of d.signed.requests)
+          assert.ok(url.startsWith(`${SIGNED_HOST}/feeds/`), `only the download: ${url}`)
+        assert.deepEqual(d.signed.console, [], "no console line")
+        assert.deepEqual(d.signed.storage, [], "no sessionStorage value")
+        assert.deepEqual(d.signed.texts, [], "no page text (the field is not page text)")
+        assert.ok(d.signed.named, "shown as feed.zip")
+      } finally {
+        await context.close()
+      }
+
+      // The six example links, downloaded through the field (real network). Each must pass the zip
+      // check (bytes counted after the first four); San Diego, the smallest, is imported in full,
+      // the others cancelled once bytes arrive.
+      if (process.env.GTFS_URL_NETWORK === "0") {
+        d.examples = "skipped (GTFS_URL_NETWORK=0)"
+        return
+      }
+      d.examples = []
+      const order = [...EXAMPLE_LINKS].sort(
+        (a, b) => (a.label === "San Diego Metro") - (b.label === "San Diego Metro"),
+      )
+      for (const { label, url } of order) {
+        const { context, page } = await openBarApp()
+        const entry = { label, host: new URL(url).host }
+        d.examples.push(entry)
+        page.on("response", (response) => {
+          if (response.url() === url && response.request().method() === "GET") {
+            entry.status = response.status()
+            entry.contentLength = Number(response.headers()["content-length"] ?? NaN) || null
+          }
+        })
+        try {
+          await urlField(page).fill(url)
+          await loadButton(page).click()
+          const progress = page.getByText(/^Downloading .+\.zip\.\.\. [\d.]+ (of [\d.]+ )?MB$/)
+          const started = Date.now()
+          for (;;) {
+            if (await urlError(page).count()) {
+              entry.error = await urlError(page).textContent()
+              break
+            }
+            const text = await progress
+              .first()
+              .textContent({ timeout: 250 })
+              .catch(() => null)
+            const mb = text ? Number(/\.\.\. ([\d.]+)/.exec(text)[1]) : 0
+            if (mb >= 0.5 || (label === "San Diego Metro" && mb > 0)) {
+              entry.progress = text
+              entry.name = /^Downloading (.+\.zip)\.\.\./.exec(text)[1]
+              entry.mbRead = mb
+              break
+            }
+            if (Date.now() - started > 180_000) throw new Error(`${label}: no bytes in 180 s`)
+            await page.waitForTimeout(250)
+          }
+          entry.firstBytesMs = Date.now() - started
+          assert.equal(entry.error, undefined, `${label}: ${entry.error}`)
+          assert.ok(!entry.name.includes("?") && !entry.name.includes("alt="), entry.name)
+          if (label === "San Diego Metro") {
+            await waitForApp(page)
+            entry.imported = new URL(page.url()).pathname
+            entry.stored = await stored(page)
+          } else {
+            await page.getByRole("button", { name: "Cancel", exact: true }).click()
+            await dropZone(page).waitFor({ timeout: 60_000 })
+            entry.cancelled = true
+          }
+          assert.equal(entry.status, 200, `${label}: HTTP ${entry.status}`)
+          if (label === "Paris Metro") await s.shot(page, "83-paris-cancelled")
+        } finally {
+          await context.close()
+        }
+      }
+    },
+  )
+  // --- end agent/import-url ---
 } catch (error) {
   result.failure = String(error?.stack || error)
 } finally {

@@ -220,7 +220,7 @@ export default function FileImporter() {
   // The import bar's URL field and why its last link was refused or did not download.
   const [zipUrl, setZipUrl] = useState("")
   const [urlError, setUrlError] = useState<string | null>(null)
-  const urlFieldRef = useRef<HTMLInputElement | null>(null)
+  const urlFieldRef = useRef<HTMLTextAreaElement | null>(null)
   const focusUrlFieldRef = useRef(false)
   const viewReportButtonRef = useRef<HTMLButtonElement | null>(null)
   // The memory prompt (the report dialog gives focus back to it when it opened over it).
@@ -727,7 +727,7 @@ export default function FileImporter() {
   // the same check, prompt, validation and import as a chosen file, with the mode chosen. A link that
   // is refused or does not download is explained under the field (urlImport.ts); nothing is imported.
   const handleUrlSubmit = async () => {
-    const check = checkZipUrl(zipUrl)
+    const check = checkZipUrl(zipUrl, window.location.protocol)
     if (!check.ok) {
       setUrlError(check.message)
       urlFieldRef.current?.focus()
