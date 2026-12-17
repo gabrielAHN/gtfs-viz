@@ -6691,7 +6691,7 @@ try {
                 tagline: box(tagline),
                 block: box(block),
                 bar: box(bar),
-                field: box(document.querySelector('input[type="url"]')),
+                field: box(document.querySelector('[aria-label="Paste a GTFS zip URL"]')),
                 file: box(document.querySelector('[data-testid="upload-file"]')),
                 mode: box(document.querySelector('[role="radiogroup"]')),
                 examples: box(document.querySelector('[data-testid="example-datasets"]')),
@@ -6761,7 +6761,8 @@ try {
             const text = []
             for (const el of block.querySelectorAll("*")) {
               const own = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())
-              const placeholder = el.tagName === "INPUT" && el.placeholder
+              const placeholder =
+                (el.tagName === "INPUT" || el.tagName === "TEXTAREA") && el.placeholder
               if (!own && !placeholder) continue
               const style = getComputedStyle(el, placeholder ? "::placeholder" : undefined)
               const fg = parse(style.color)
@@ -6794,7 +6795,13 @@ try {
             page.evaluate(() => {
               const el = document.activeElement
               const group = el.closest('[data-testid="url-group"]')
-              const style = getComputedStyle(el.tagName === "INPUT" && group ? group : el)
+              const style = getComputedStyle(
+                group &&
+                  el.closest("[data-testid=url-group]") === group &&
+                  el.matches("input, textarea")
+                  ? group
+                  : el,
+              )
               return {
                 name: el.getAttribute("aria-label") ?? el.textContent.trim(),
                 ring: style.boxShadow !== "none" || style.outlineStyle !== "none",
@@ -6857,6 +6864,8 @@ try {
     async (s) => {
       const d = (s.entry.data = {})
       const PLACEHOLDER = "Paste a GTFS zip URL or choose a file"
+      // At 16 px (agent/import-url) the long one does not fit at 390 px: the short one is shown there.
+      const PLACEHOLDER_SHORT = "Paste a GTFS zip URL"
       // Row 1 (the form): the field, its placeholder and whether it fits, and every visible button
       // with its name, type and box; the URL group's box.
       const readRow = (page) =>
@@ -6873,7 +6882,8 @@ try {
               height: round(r.height),
             }
           }
-          const field = form.querySelector('input[type="url"]')
+          // The field by its name (an input before agent/import-url, a textarea since).
+          const field = form.querySelector('[aria-label="Paste a GTFS zip URL"]')
           const group = form.querySelector('[data-testid="url-group"]')
           const style = getComputedStyle(field, "::placeholder")
           const ctx = document.createElement("canvas").getContext("2d")
@@ -6921,7 +6931,7 @@ try {
             // Empty: one button in the row, Choose file, type=button, joined to the field's right edge.
             w.empty = await readRow(page)
             assert.equal(w.empty.fieldName, URL_FIELD)
-            assert.equal(w.empty.placeholder, PLACEHOLDER)
+            assert.equal(w.empty.placeholder, width === 390 ? PLACEHOLDER_SHORT : PLACEHOLDER)
             assert.deepEqual(
               w.empty.buttons.map((b) => [b.name, b.type]),
               [["Choose file", "button"]],
@@ -6973,8 +6983,10 @@ try {
           await urlField(page).fill("")
           await fileButton(page).focus()
           await page.evaluate((value) => {
-            const input = document.querySelector('[data-testid="import-bar"] input[type="url"]')
-            const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set
+            const input = document.querySelector(
+              '[data-testid="import-bar"] [aria-label="Paste a GTFS zip URL"]',
+            )
+            const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value").set
             set.call(input, value)
             input.dispatchEvent(new Event("input", { bubbles: true }))
           }, fixtureUrl("/cors/missing.zip"))
