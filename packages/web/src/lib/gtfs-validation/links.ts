@@ -7,6 +7,7 @@
 // lib/duckdb/DataFetching/fetchValidationLinks.ts reads from the app's current data, edits included.
 import { entityKey, parseEntityKey, subjectLabel, type EntityRef } from "./entities"
 import { noticeFocusSearch } from "./noticeFocus"
+import { NOTICE_KEY_PATTERN } from "./noticeKey"
 import { MAP_VIEW_CODES, STOP_ROW_CODES } from "./tripNoticeMarks"
 
 // A TanStack Router target: `to` is the route's path pattern (with `$param`s in `params`).
@@ -397,9 +398,10 @@ export const focusedNoticeLink = (
   return { ...link, target: { ...link.target, search: { ...link.target.search, ...focus } } }
 }
 
-// The Validation page's search parameters: `code` (a notice code) and `subject` (`kind:id`).
-// Anything else, or a malformed value, is dropped.
-export type ValidationSearch = { code?: string; subject?: string }
+// The Validation page's search parameters: `code` (a notice code), `subject` (`kind:id`) and
+// `notice` (noticeKey.ts: the notice whose row opens selected, its panel open). Anything else, or a
+// malformed value, is dropped; a well-formed key no notice has selects nothing.
+export type ValidationSearch = { code?: string; subject?: string; notice?: string }
 
 export const validationSearch = (search: Record<string, unknown>): ValidationSearch => {
   const result: ValidationSearch = {}
@@ -409,6 +411,9 @@ export const validationSearch = (search: Record<string, unknown>): ValidationSea
   if (typeof search.subject === "string") {
     const ref = parseEntityKey(search.subject)
     if (ref) result.subject = entityKey(ref)
+  }
+  if (typeof search.notice === "string" && NOTICE_KEY_PATTERN.test(search.notice)) {
+    result.notice = search.notice
   }
   return result
 }
