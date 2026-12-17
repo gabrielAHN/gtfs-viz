@@ -274,6 +274,19 @@ export const markedExceptionDates = (
   })
 }
 
+// Dates only, no listed date a GTFS date: First/Last date are listed values as written; each is marked
+// when a notice names that value (a valid First/Last date is not marked for another date's notice).
+export const datesOnlyMarked = (
+  calendar: ServiceCalendar,
+  marks: CalendarMarks | null,
+): { start_date: boolean; end_date: boolean } => {
+  const none = { start_date: false, end_date: false }
+  if (!marks || !calendar.datesAsWritten) return none
+  const named = new Set(markedExceptionDates(calendar, marks).map(exceptionDateKey))
+  const is = (value: string | null) => value !== null && named.has(exceptionDateKey(value))
+  return { start_date: is(calendar.start), end_date: is(calendar.end) }
+}
+
 export type CalendarAsWritten = {
   // calendar.txt's dates to show as written: the marked ones the strip cannot show as a date.
   dates: Partial<Record<"start_date" | "end_date", string>>
