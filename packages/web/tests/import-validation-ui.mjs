@@ -6794,13 +6794,10 @@ try {
           const ringOf = () =>
             page.evaluate(() => {
               const el = document.activeElement
-              const group = el.closest('[data-testid="url-group"]')
+              // The URL field's ring is drawn once around the whole control (field and button).
+              const control = el.closest('[data-testid="url-control"]')
               const style = getComputedStyle(
-                group &&
-                  el.closest("[data-testid=url-group]") === group &&
-                  el.matches("input, textarea")
-                  ? group
-                  : el,
+                control && el.matches("input, textarea") ? control : el,
               )
               return {
                 name: el.getAttribute("aria-label") ?? el.textContent.trim(),
@@ -6938,7 +6935,12 @@ try {
               `${theme} ${width}: one button in row 1`,
             )
             const choose = w.empty.buttons[0].box
-            assert.ok(Math.abs(choose.left - w.empty.group.right) <= 1, "joined to the field")
+            // The button sits in the field's top-right corner (the field's box runs under it).
+            assert.ok(
+              Math.abs(choose.right - w.empty.group.right) <= 1 &&
+                Math.abs(choose.top - w.empty.group.top) <= 1,
+              `in the field's top-right corner: ${JSON.stringify([choose, w.empty.group])}`,
+            )
             assert.ok(Math.abs(mid(choose) - mid(w.empty.group)) <= 1, "one line")
             assert.ok(Math.abs(choose.height - w.empty.group.height) <= 1, "as tall as the field")
             assert.ok(w.empty.placeholderFits, `${theme} ${width}: the placeholder fits the field`)
@@ -6970,9 +6972,11 @@ try {
               `width ${choose.width} -> ${load.width}`,
             )
             assert.ok(Math.abs(load.left - choose.left) <= 0.5, "the button does not move")
-            assert.ok(Math.abs(mid(load) - mid(w.link.group)) <= 1, "one line")
+            // 48 px at the field's top, however many lines the link takes (two at 390 px).
+            assert.ok(Math.abs(load.top - w.link.group.top) <= 1, "level with the field's top")
+            assert.ok(Math.abs(load.height - 48) <= 0.5, `the button 48 px (${load.height})`)
             assert.ok(
-              clear.width >= 24 && clear.height >= 24,
+              clear.width >= 32 && clear.height >= 32,
               `Clear URL ${clear.width}x${clear.height}`,
             )
             await s.shot(page, `69-${theme}-${width}-link`)
@@ -9046,7 +9050,10 @@ try {
       const field = group.querySelector('[aria-label="Paste a GTFS zip URL"]')
       const button = bar.querySelector('[data-testid="upload-file"]')
       const below = bar.querySelector('[data-testid="example-datasets"]')
+      const control = bar.querySelector('[data-testid="url-control"]')
+      const clear = bar.querySelector('[aria-label="Clear URL"]')
       const style = getComputedStyle(field)
+      const shadow = (el) => (el ? getComputedStyle(el).boxShadow : null)
       const placeholderStyle = getComputedStyle(field, "::placeholder")
       const ctx = document.createElement("canvas").getContext("2d")
       ctx.font = `${placeholderStyle.fontWeight} ${placeholderStyle.fontSize} ${placeholderStyle.fontFamily}`
@@ -9069,8 +9076,59 @@ try {
         attrs: ["inputmode", "autocapitalize", "spellcheck", "autocomplete"].map((name) =>
           field.getAttribute(name),
         ),
+        lines: Math.round((field.clientHeight - 22) / 24),
+        control: control && box(control),
+        clear: clear && box(clear),
+        clearGlyph: clear && box(clear.querySelector("svg")),
+        paddingRight: parseFloat(style.paddingRight),
+        corners: {
+          groupBottomRight: getComputedStyle(group).borderBottomRightRadius,
+          buttonTopRight: getComputedStyle(button).borderTopRightRadius,
+          buttonBottomRight: getComputedStyle(button).borderBottomRightRadius,
+        },
+        // Rings: the control's (around field and button), the group's and the field's own.
+        rings: {
+          control: shadow(control),
+          group: shadow(group),
+          fieldOutline: style.outlineStyle,
+          button: shadow(button),
+        },
+        focus:
+          document.activeElement?.getAttribute("aria-label") ??
+          document.activeElement?.textContent?.trim(),
       }
     })
+  // The button 48 px in the field's top-right corner, whatever the field's height; the field's box
+  // runs under it, so its own bottom-right corner rounds; the button's bottom-right corner rounds
+  // only when it is the field's corner too (one line).
+  const assertSeam = (r, at) => {
+    assert.ok(Math.abs(r.button.height - 48) <= 0.5, `${at}: the button 48 px (${r.button.height})`)
+    assert.ok(Math.abs(r.button.top - r.group.top) <= 1, `${at}: the button at the field's top`)
+    assert.ok(Math.abs(r.button.right - r.group.right) <= 1, `${at}: in the field's right corner`)
+    assert.equal(r.corners.groupBottomRight, "8px", `${at}: the field's bottom-right corner rounds`)
+    assert.equal(r.corners.buttonTopRight, "8px", at)
+    assert.equal(
+      r.corners.buttonBottomRight,
+      r.lines > 1 ? "0px" : "8px",
+      `${at}: the button's bottom-right corner (${r.lines} lines)`,
+    )
+  }
+  // Clear: a 32 px target on the first line, the glyph about 16 px, and the text kept off it.
+  const assertClear = (r, at) => {
+    assert.ok(r.clear, `${at}: Clear URL shown`)
+    assert.ok(
+      r.clear.height >= 32 && r.clear.width >= 32,
+      `${at}: Clear ${r.clear.width}x${r.clear.height}`,
+    )
+    assert.ok(r.clearGlyph.width <= 20, `${at}: the glyph ${r.clearGlyph.width} px`)
+    assert.ok(
+      Math.abs(r.clear.top + r.clear.height / 2 - (r.group.top + 24)) <= 2,
+      `${at}: Clear on the first line`,
+    )
+    assert.ok(r.clear.left >= r.field.right - 0.5, `${at}: the text box ends before Clear`)
+    assert.ok(r.paddingRight >= 8, `${at}: ${r.paddingRight} px between the text and Clear`)
+    assert.ok(r.clear.right <= r.button.left + 0.5, `${at}: Clear clear of the button`)
+  }
   await scenario(
     "83 import field: 48 px with 16 px text, grows to show the whole link, Clear shrinks it; refused links explained with no request; a signed link's query only in the field and its download; the six example links downloaded through the field; 1280 and 390, light and dark",
     async (s) => {
@@ -9104,6 +9162,7 @@ try {
             assert.equal(w.empty.buttonFontSize, "16px")
             assert.ok(w.empty.placeholderFits, `${theme} ${width}: "${w.empty.placeholder}" fits`)
             assert.deepEqual(w.empty.attrs, ["url", "off", "false", "off"])
+            assertSeam(w.empty, `${theme} ${width} empty`)
             await s.shot(page, `83-${theme}-${width}-empty`)
 
             // A short link (one that fits the field's width at 390 px): one line, still 48 px.
@@ -9115,6 +9174,8 @@ try {
               `${theme} ${width}: a short link on one line`,
             )
             assert.equal(w.short.clippedX || w.short.clippedY, false)
+            assertSeam(w.short, `${theme} ${width} short`)
+            assertClear(w.short, `${theme} ${width} short`)
             await s.shot(page, `83-${theme}-${width}-short`)
 
             // The Paris link: taller, every character visible, the button still joined and as tall,
@@ -9130,12 +9191,9 @@ try {
                 w.long.group.height > 48,
                 `${theme} ${width}: grows (${w.long.group.height})`,
               )
-            assert.ok(Math.abs(w.long.button.left - w.long.group.right) <= 1, "joined to the field")
-            assert.ok(Math.abs(w.long.button.top - w.long.group.top) <= 1, "level with the field")
-            assert.ok(
-              Math.abs(w.long.button.height - w.long.group.height) <= 1,
-              "as tall as the field",
-            )
+            assert.equal(w.long.lines, width === 390 ? 5 : 4, `${theme} ${width}: Paris lines`)
+            assertSeam(w.long, `${theme} ${width} long`)
+            assertClear(w.long, `${theme} ${width} long`)
             // It grows downward: its top (and all above it) stays, the row under it moves by the
             // growth alone.
             const grew = w.long.group.height - w.empty.group.height
@@ -9148,6 +9206,64 @@ try {
               `the row under it moves by the growth (${grew}): ${w.empty.below.top} -> ${w.long.below.top}`,
             )
             await s.shot(page, `83-${theme}-${width}-long`)
+
+            // Six lines (the cap; a longer link scrolls inside): the same seam.
+            await urlField(page).fill(`https://example.org/${"feeds/".repeat(60)}gtfs.zip`)
+            await page.mouse.move(5, 5)
+            w.six = await readField(page)
+            assert.equal(w.six.lines, 6, `${theme} ${width}: six lines`)
+            assert.ok(Math.abs(w.six.group.height - 168) <= 0.5, `six lines: ${w.six.group.height}`)
+            assertSeam(w.six, `${theme} ${width} six`)
+            assertClear(w.six, `${theme} ${width} six`)
+            await s.shot(page, `83-${theme}-${width}-six`)
+
+            // Focus: one ring around the whole control (field and button), none on the field or its
+            // group alone; the control's box is the field's (the button inside its corner).
+            await urlField(page).fill(paris)
+            await urlField(page).focus()
+            w.focusField = await readField(page)
+            assert.equal(w.focusField.focus, URL_FIELD)
+            assert.notEqual(w.focusField.rings.control, null, "a url-control wrapper")
+            assert.notEqual(
+              w.focusField.rings.control,
+              "none",
+              `${theme} ${width}: the control's ring`,
+            )
+            assert.equal(w.focusField.rings.group, "none", "no second ring on the group")
+            assert.equal(w.focusField.rings.fieldOutline, "none", "no outline on the field")
+            for (const side of ["left", "right", "top", "height"])
+              assert.ok(
+                Math.abs(w.focusField.control[side] - w.focusField.group[side]) <= 1,
+                `the ring's box is the field's (${side})`,
+              )
+            await s.shot(page, `83-${theme}-${width}-focus-field`)
+            // Tab: Clear, then the button: the control's ring stays and the button shows its own.
+            await page.keyboard.press("Tab")
+            assert.equal(
+              await page.evaluate(() => document.activeElement?.getAttribute("aria-label")),
+              "Clear URL",
+            )
+            await page.keyboard.press("Tab")
+            w.focusButton = await readField(page)
+            assert.equal(w.focusButton.focus, "Load URL")
+            assert.notEqual(
+              w.focusButton.rings.control,
+              "none",
+              "the control's ring on the button's focus",
+            )
+            assert.match(
+              w.focusButton.rings.button,
+              /inset/,
+              `the button's own focus mark: ${w.focusButton.rings.button}`,
+            )
+            await s.shot(page, `83-${theme}-${width}-focus-button`)
+            // Nothing focused: no ring.
+            await page.evaluate(() => document.activeElement?.blur())
+            await urlField(page).fill("")
+            await page.mouse.move(5, 5)
+            w.idle = await readField(page)
+            assert.equal(w.idle.rings.control, "none", "no ring without focus")
+            await urlField(page).fill(paris)
 
             // Clear: back to one 48 px line, focus in the field.
             await page.getByRole("button", { name: "Clear URL", exact: true }).click()
