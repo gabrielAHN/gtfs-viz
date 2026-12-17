@@ -276,6 +276,7 @@ test("describeUrlImportFailure: anything else thrown reads as a network error", 
 // ---- safe URLs (import-url) ----------------------------------------------------------------------
 
 // Characters a shown name must never carry: C0/C1 controls, bidi controls and marks, zero-width ones.
+// oxlint-disable-next-line no-control-regex -- matching control characters is the point
 const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/u
 
 test("the six Example Datasets links pass on an https page, keep their query string, and get a clean name", () => {
