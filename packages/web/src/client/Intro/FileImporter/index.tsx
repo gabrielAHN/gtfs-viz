@@ -220,7 +220,7 @@ export default function FileImporter() {
   // The import bar's URL field and why its last link was refused or did not download.
   const [zipUrl, setZipUrl] = useState("")
   const [urlError, setUrlError] = useState<string | null>(null)
-  const urlFieldRef = useRef<HTMLInputElement | null>(null)
+  const urlFieldRef = useRef<HTMLTextAreaElement | null>(null)
   const focusUrlFieldRef = useRef(false)
   const viewReportButtonRef = useRef<HTMLButtonElement | null>(null)
   // The memory prompt (the report dialog gives focus back to it when it opened over it).

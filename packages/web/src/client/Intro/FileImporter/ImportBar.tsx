@@ -1,5 +1,8 @@
 // The landing page's import bar: one row with a URL field and ONE button joined to its right edge,
-// both 48 px tall with 16 px text (16 px also keeps iOS Safari from zooming on focus).
+// both 48 px tall with 16 px text (16 px also keeps iOS Safari from zooming on focus). The field is
+// one line while empty; holding a link, it grows taller and wraps anywhere so the whole link shows
+// (up to URL_FIELD_MAX_LINES lines, then it scrolls inside), and the button grows with it, so the two
+// still read as one control.
 // "Choose file" while the field is empty (opens the file picker) and "Load URL" once it holds text
 // (submits the link, as Enter does); under it the mode and the Examples menu; then the storage note
 // when there is one. A zip dropped anywhere on the page is imported too: an overlay covers the page
@@ -8,6 +11,7 @@ import React from "react"
 import { BiErrorCircle, BiLink, BiUpload, BiX } from "react-icons/bi"
 import useMediaQuery from "react-use-media-query-ts"
 import { cn } from "@/lib/utils"
+import { cleanUrlFieldText } from "@/lib/gtfs-ingestion/urlImport"
 import { IMPORT_MODE_LABELS, type ImportMode } from "@/lib/gtfs-validation/importFlow"
 import ExampleDatasets from "./ExampleDatasets"
 import ImportModeControl from "./ImportModeControl"
@@ -16,6 +20,16 @@ export const URL_FIELD_LABEL = "Paste a GTFS zip URL"
 export const URL_FIELD_PLACEHOLDER = "Paste a GTFS zip URL or choose a file"
 // Under 640 px the long placeholder does not fit beside the button at 16 px: the short one does.
 export const URL_FIELD_PLACEHOLDER_SHORT = "Paste a GTFS zip URL"
+// The field's lines before it scrolls inside: the example links need up to five at 390 px. One line
+// is 24 px (leading-6) plus 11 px padding above and below: 46 px, 48 px with the group's edge.
+export const URL_FIELD_MAX_LINES = 6
+const LINE_PX = 24
+const FIELD_PADDING_PX = 22
+
+// The landing column is centred, so a taller field would move everything above it (and its own top,
+// under the caret) up by half its growth. The bar reports its growth here; the landing keeps the
+// column's top where it was (Intro), so the field grows downward and only what is under it moves.
+export const ImportFieldGrowth = React.createContext<(px: number) => void>(() => {})
 export const LOAD_URL_LABEL = "Load URL"
 export const CHOOSE_FILE_LABEL = "Choose file"
 export const CLEAR_URL_LABEL = "Clear URL"
@@ -28,7 +42,7 @@ interface ImportBarProps {
   urlError: string | null
   onUrlSubmit: () => void
   // The field; Clear URL puts focus back in it.
-  urlFieldRef: React.MutableRefObject<HTMLInputElement | null>
+  urlFieldRef: React.MutableRefObject<HTMLTextAreaElement | null>
   handleFileUpload: React.ChangeEventHandler<HTMLInputElement>
   // A file dropped on the page (the first one); undefined when the drop held no file.
   handleFileDrop: (file: File | undefined) => void
@@ -137,9 +151,11 @@ function usePageFileDrop(onDrop: (file: File | undefined) => void) {
   return dragging
 }
 
-// The row's button and its invisible sizers share this box (one grid cell, so one width).
+// The row's button and its invisible sizers share this box (one grid cell, so one width). At least
+// 48 px and as tall as the field when it grows (the row stretches the cell), so the two stay one
+// control; its label centred.
 const IMPORT_BUTTON_BOX =
-  "col-start-1 row-start-1 inline-flex h-12 items-center justify-center gap-1.5 whitespace-nowrap rounded-r-lg border px-4 text-base font-semibold"
+  "col-start-1 row-start-1 inline-flex min-h-12 items-center justify-center gap-1.5 whitespace-nowrap rounded-r-lg border px-4 text-base font-semibold"
 
 // Under 640 px the label goes without its icon, so the field keeps room for its placeholder at 390 px
 // (redesign2/U3/runs/before-1: 126 px of room at 390 px beside a 116 px button).
@@ -174,6 +190,35 @@ export default function ImportBar({
   // What the row's button does: load the link once the field holds one, else choose a file.
   const hasLink = url.trim() !== ""
   const wide = useMediaQuery("(min-width: 640px)")
+  const reportGrowth = React.useContext(ImportFieldGrowth)
+  // The field's height: one line while empty, else every line of the link up to the cap; measured
+  // again when the text changes and when the field's width does.
+  const fit = React.useCallback(() => {
+    const field = urlFieldRef.current
+    if (!field) return
+    const max = URL_FIELD_MAX_LINES * LINE_PX + FIELD_PADDING_PX
+    field.style.height = "auto"
+    const needed = field.value === "" ? LINE_PX + FIELD_PADDING_PX : field.scrollHeight
+    const height = Math.min(needed, max)
+    field.style.height = `${height}px`
+    field.style.overflowY = needed > max ? "auto" : "hidden"
+    reportGrowth(height - (LINE_PX + FIELD_PADDING_PX))
+  }, [urlFieldRef, reportGrowth])
+  // Gone (an import started): no growth.
+  React.useEffect(() => () => reportGrowth(0), [reportGrowth])
+  React.useLayoutEffect(fit, [fit, url, wide])
+  React.useEffect(() => {
+    const field = urlFieldRef.current
+    if (!field || typeof ResizeObserver === "undefined") return
+    let width = field.clientWidth
+    const observer = new ResizeObserver(() => {
+      if (field.clientWidth === width) return
+      width = field.clientWidth
+      fit()
+    })
+    observer.observe(field)
+    return () => observer.disconnect()
+  }, [fit, urlFieldRef])
 
   return (
     <div className="flex w-full flex-col gap-2" data-testid="import-bar">
@@ -190,24 +235,34 @@ export default function ImportBar({
         <div
           data-testid="url-group"
           className={cn(
-            "flex h-12 min-w-0 flex-1 items-center rounded-l-lg border border-r-0 bg-background ring-offset-background transition-[border-color,box-shadow] focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2",
+            "flex min-h-12 min-w-0 flex-1 items-start rounded-l-lg border border-r-0 bg-background ring-offset-background transition-[border-color,box-shadow] focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2",
             urlError ? "border-red-700 dark:border-red-300" : "border-muted-foreground/70",
           )}
         >
-          <input
+          {/* A textarea, so a long link wraps and shows whole. It holds one line: Enter submits (an
+              empty field does nothing) and adds no line, and no newline or tab gets in, typed or
+              pasted. */}
+          <textarea
             ref={urlFieldRef}
+            rows={1}
             aria-label={URL_FIELD_LABEL}
-            type="url"
             inputMode="url"
+            enterKeyHint="go"
             autoComplete="off"
             autoCapitalize="off"
             spellCheck={false}
             placeholder={wide ? URL_FIELD_PLACEHOLDER : URL_FIELD_PLACEHOLDER_SHORT}
             value={url}
-            onChange={(event) => onUrlChange(event.target.value)}
+            onChange={(event) => onUrlChange(cleanUrlFieldText(event.target.value))}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" || event.nativeEvent.isComposing) return
+              event.preventDefault()
+              if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return
+              event.currentTarget.form?.requestSubmit()
+            }}
             aria-invalid={urlError ? true : undefined}
             aria-describedby={urlError ? errorId : undefined}
-            className="h-full min-w-0 flex-1 rounded-l-lg bg-transparent pl-3 pr-1 text-base text-ellipsis text-foreground outline-none placeholder:text-muted-foreground"
+            className="block h-[46px] min-w-0 flex-1 resize-none overflow-y-hidden break-all rounded-l-lg bg-transparent py-[11px] pl-3 pr-1 text-base leading-6 text-foreground outline-none placeholder:text-muted-foreground"
           />
           {url !== "" && (
             <button
@@ -218,7 +273,7 @@ export default function ImportBar({
                 onUrlChange("")
                 urlFieldRef.current?.focus()
               }}
-              className="mr-1.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-transparent text-muted-foreground transition-colors hover:border-muted-foreground/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="mr-1.5 mt-[11px] flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-transparent text-muted-foreground transition-colors hover:border-muted-foreground/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <BiX aria-hidden="true" className="h-4 w-4" />
             </button>

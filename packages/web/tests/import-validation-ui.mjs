@@ -9106,8 +9106,8 @@ try {
             assert.deepEqual(w.empty.attrs, ["url", "off", "false", "off"])
             await s.shot(page, `83-${theme}-${width}-empty`)
 
-            // A short link: one line, still 48 px.
-            await urlField(page).fill(fixtureUrl("/cors/bart-ok.zip"))
+            // A short link (one that fits the field's width at 390 px): one line, still 48 px.
+            await urlField(page).fill("https://a.org/f.zip")
             await page.mouse.move(5, 5)
             w.short = await readField(page)
             assert.ok(
@@ -9136,7 +9136,13 @@ try {
               Math.abs(w.long.button.height - w.long.group.height) <= 1,
               "as tall as the field",
             )
+            // It grows downward: its top (and all above it) stays, the row under it moves by the
+            // growth alone.
             const grew = w.long.group.height - w.empty.group.height
+            assert.ok(
+              Math.abs(w.long.group.top - w.empty.group.top) <= 1,
+              `the field's top stays: ${w.empty.group.top} -> ${w.long.group.top}`,
+            )
             assert.ok(
               Math.abs(w.long.below.top - w.empty.below.top - grew) <= 1,
               `the row under it moves by the growth (${grew}): ${w.empty.below.top} -> ${w.long.below.top}`,
