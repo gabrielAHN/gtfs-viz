@@ -2,7 +2,8 @@ import { Link, useRouter, useRouterState } from "@tanstack/react-router"
 import { useDuckDB } from "@/context/duckdb.client"
 import { useCallback, useMemo, useRef, useState, type KeyboardEvent } from "react"
 import { logger } from "@/lib/logger"
-import { BiDownload, BiImport, BiMap, BiTable, BiMenu } from "react-icons/bi"
+import { BiChevronDown, BiDownload, BiFile, BiImport, BiMap, BiTable } from "react-icons/bi"
+import { RxHamburgerMenu } from "react-icons/rx"
 import { Button } from "@/components/ui/button"
 import ThemeSwitcher from "@/components/ui/ThemeSwitcher"
 import { DocsButton, GithubButton } from "@/components/contact"
@@ -21,7 +22,8 @@ import { useRecheckState } from "@/lib/gtfs-validation/recheckState"
 import { stopRechecks } from "@/lib/gtfs-validation/recheck"
 import { downloadFeedZip } from "@/lib/duckdb/DataExporting/feedZip"
 import { useHasEdits } from "@/client/Export/hooks/useHasEdits"
-import { menuName } from "./menuState"
+import { getCliNativeLaunchProfile } from "@/lib/cli/nativeDuckDb"
+import { feedName, fileButtonName } from "./fileMenu"
 
 // The Validation count's colours. The theme's badge foregrounds are too light on its amber and red
 // (about 2:1 and 3.4:1), so the count uses the page's text colour: at least 4.5:1 in both themes
@@ -51,7 +53,7 @@ function StatusCount({ badge, className }: { badge: StatusBadge; className?: str
   )
 }
 
-// The Edited badge of the Menu buttons. Amber with the page's dark amber text (about 9:1) and the
+// The Edited badge of the file button. Amber with the page's dark amber text (about 9:1) and the
 // reverse in the dark theme: at least 4.5:1 in both. The button's own name says "edited".
 function EditedBadge({ className }: { className?: string }) {
   return (
@@ -90,6 +92,7 @@ type HeaderMenuProps = {
   badge: StatusBadge
   rechecking: boolean
   hasEdits: boolean
+  name: string | null
   isCliLaunch: boolean
   isResetting: boolean
   isExportActive: boolean
@@ -98,16 +101,18 @@ type HeaderMenuProps = {
   onExport: () => void
 }
 
-// The Menu button of the header (768 px and up): Import, Export and Validation in a popover menu.
-// The button says only whether the feed was edited (the Edited badge); the Validation count and
-// "Checking…" are on the Validation item. Export downloads the loaded feed as gtfs.zip, or opens the
-// Edits & Export page when there are edits. Opening focuses the first item; the arrow keys, Home and
-// End move between items, Escape closes the menu and returns focus to the button, and choosing an
-// item closes it.
+// The file button of the header, at every width: the feed's name, with Import, Export and Validation
+// in a popover menu. The button says the feed's name and whether it was edited (the Edited badge);
+// the Validation count and "Checking…" are on the Validation item. A long name is cut with an
+// ellipsis inside a bounded width (the full name is in its accessible name and tooltip). Export
+// downloads the loaded feed as gtfs.zip, or opens the Edits & Export page when there are edits.
+// Opening focuses the first item; the arrow keys, Home and End move between items, Escape closes
+// the menu and returns focus to the button, and choosing an item closes it.
 function HeaderMenu({
   badge,
   rechecking,
   hasEdits,
+  name,
   isCliLaunch,
   isResetting,
   isExportActive,
@@ -143,20 +148,25 @@ function HeaderMenu({
       <PopoverTrigger asChild>
         <Button
           variant="outline"
-          className="hidden h-8 gap-1.5 rounded-md px-3 text-sm md:inline-flex"
+          // Hover keeps the colours (the menu's own state is the cue).
+          className="h-8 min-w-0 max-w-[9rem] shrink gap-1.5 rounded-md px-2 text-sm hover:bg-background hover:text-foreground min-[480px]:max-w-[12rem] md:max-w-[11rem] md:px-3 lg:max-w-[12rem] xl:max-w-[18rem]"
           aria-haspopup="menu"
           aria-expanded={open}
-          aria-label={menuName(hasEdits)}
+          aria-label={fileButtonName(name, hasEdits)}
+          title={name ?? undefined}
         >
-          <BiMenu className="h-4 w-4" aria-hidden="true" />
-          <span>Menu</span>
-          {hasEdits && <EditedBadge />}
+          <BiFile className="h-4 w-4" aria-hidden="true" />
+          <span data-testid="file-name" className="min-w-0 truncate">
+            {name ?? "File"}
+          </span>
+          {hasEdits && <EditedBadge className="shrink-0" />}
+          <BiChevronDown className="h-4 w-4 opacity-70" aria-hidden="true" />
         </Button>
       </PopoverTrigger>
       <PopoverContent
         ref={menuRef}
         role="menu"
-        aria-label="Menu"
+        aria-label="File"
         align="end"
         sideOffset={6}
         className="w-56 p-1"
@@ -166,6 +176,15 @@ function HeaderMenu({
           items()[0]?.focus()
         }}
       >
+        {name && (
+          <div
+            role="presentation"
+            data-testid="file-menu-name"
+            className="break-all px-2 pb-1.5 pt-1 text-xs text-muted-foreground"
+          >
+            {name}
+          </div>
+        )}
         {!isCliLaunch && (
           <button
             type="button"
@@ -258,6 +277,8 @@ function Header() {
   const badge = statusBadge(validation)
   const rechecking = useRecheckState().running > 0
   const hasEdits = useHasEdits()
+  const [cliSource] = useState(() => getCliNativeLaunchProfile()?.source ?? null)
+  const name = feedName(validation?.label, cliSource)
 
   const handleImport = useCallback(async () => {
     if (isResetting || !duckDB) return
@@ -406,25 +427,6 @@ function Header() {
           </SheetHeader>
 
           <div className="mt-6 flex flex-col gap-6">
-            {!isCliLaunch && (
-              <>
-                <Button
-                  variant="outline"
-                  className="w-full justify-start"
-                  onClick={() => {
-                    handleImport()
-                    handleNavigate()
-                  }}
-                  disabled={isResetting}
-                >
-                  <BiImport className="mr-2 h-4 w-4" />
-                  {isResetting ? "Resetting..." : "Import"}
-                </Button>
-
-                <Separator />
-              </>
-            )}
-
             <div>
               <h3 className="mb-2 px-2 text-xs font-medium text-muted-foreground">Navigation</h3>
               <div className="flex flex-col gap-2">
@@ -518,50 +520,6 @@ function Header() {
                       <span>Export edited feed</span>
                     </button>
                   </>
-                )}
-
-                {hasEdits ? (
-                  <Link
-                    to="/export"
-                    onClick={handleNavigate}
-                    className="flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors hover:bg-muted"
-                  >
-                    <span aria-hidden="true">📁</span>
-                    <span>Export</span>
-                  </Link>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={isResetting}
-                    onClick={() => {
-                      handleNavigate()
-                      void handleExportFeed()
-                    }}
-                    className="flex items-center gap-2 rounded-md px-3 py-2 text-left text-sm font-medium transition-colors hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
-                  >
-                    <span aria-hidden="true">📁</span>
-                    <span>Export</span>
-                  </button>
-                )}
-
-                {!isCliLaunch && (
-                  <Link
-                    to="/validation"
-                    onClick={handleNavigate}
-                    aria-label={badge.label}
-                    className={cn(
-                      "flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors",
-                      isValidationActive ? "bg-primary text-primary-foreground" : "hover:bg-muted",
-                    )}
-                  >
-                    <span>📋</span>
-                    <span>Validation</span>
-                    {rechecking ? (
-                      <span className="ml-auto text-xs">Checking…</span>
-                    ) : (
-                      <StatusCount badge={badge} className="ml-auto" />
-                    )}
-                  </Link>
                 )}
               </div>
             </div>
@@ -725,18 +683,19 @@ function Header() {
             </nav>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
-            <div className={cn(COMPACT_ICONS, "hidden md:flex")}>
+          <div className="flex min-w-0 items-center gap-2">
+            <div className={cn(COMPACT_ICONS, "hidden shrink-0 md:flex")}>
               <GithubButton />
               <DocsButton />
             </div>
-            <div className={COMPACT_ICONS}>
+            <div className={cn(COMPACT_ICONS, "shrink-0")}>
               <ThemeSwitcher className="h-8 w-8" />
             </div>
             <HeaderMenu
               badge={badge}
               rechecking={rechecking}
               hasEdits={hasEdits}
+              name={name}
               isCliLaunch={isCliLaunch}
               isResetting={isResetting}
               isExportActive={isExportActive}
@@ -746,12 +705,11 @@ function Header() {
             />
             <Button
               variant="ghost"
-              className={cn("h-8 border-0 md:hidden", hasEdits ? "gap-1 px-2" : "w-8 px-0")}
-              aria-label={menuName(hasEdits)}
+              className="h-8 w-8 shrink-0 border-0 px-0 md:hidden"
+              aria-label="Navigation"
               onClick={() => setMobileMenuOpen(true)}
             >
-              <BiMenu className="h-5 w-5" aria-hidden="true" />
-              {hasEdits && <EditedBadge />}
+              <RxHamburgerMenu className="h-5 w-5" aria-hidden="true" />
             </Button>
           </div>
         </div>

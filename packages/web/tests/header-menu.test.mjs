@@ -590,7 +590,7 @@ test("the header has a file button named from fileButtonName and no Menu button"
   )
   assert.ok(trigger.length > 0, "found the file button")
   assert.doesNotMatch(trigger, /StatusCount|Checking|rechecking|badge/)
-  assert.doesNotMatch(trigger, /\bhidden\b|md:inline-flex/)
+  assert.doesNotMatch(trigger, /className="[^"]*(?<![-\w:])hidden(?![-\w])|md:inline-flex/)
 })
 
 test("the phone sheet no longer lists Import, Export or Validation", async () => {
