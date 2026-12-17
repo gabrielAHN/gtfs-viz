@@ -21,6 +21,23 @@ const result = await build({
 const code = Buffer.from(result.outputFiles[0].contents).toString("utf8")
 const m = await import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`)
 
+// The Example Datasets menu's six links, from the list the menu itself uses (a module of their own,
+// so this test reads the real list, not a copy); null when it is missing (its test fails, not the file).
+const examples = await build({
+  entryPoints: [`${src}/lib/gtfs-ingestion/exampleDatasets.ts`],
+  bundle: true,
+  format: "esm",
+  platform: "browser",
+  write: false,
+  alias: { "@": src },
+  logLevel: "silent",
+})
+  .then(async (built) => {
+    const text = Buffer.from(built.outputFiles[0].contents).toString("utf8")
+    return import(`data:text/javascript;base64,${Buffer.from(text).toString("base64")}`)
+  })
+  .catch(() => null)
+
 const ZIP = Uint8Array.from([0x50, 0x4b, 0x03, 0x04, 1, 2, 3, 4, 5, 6])
 const EMPTY_ZIP = Uint8Array.from([0x50, 0x4b, 0x05, 0x06, ...Array.from({ length: 18 }, () => 0)])
 const HTML = new TextEncoder().encode("<!doctype html><title>Not found</title>")
@@ -254,4 +271,188 @@ test("describeUrlImportFailure: anything else thrown reads as a network error", 
   assert.equal(m.describeUrlImportFailure(new m.UrlImportError("http", "x", 404)), "x")
   assert.equal(m.describeUrlImportFailure(new Error("boom")), m.URL_MESSAGES.network)
   assert.equal(m.describeUrlImportFailure("boom"), m.URL_MESSAGES.network)
+})
+
+// ---- safe URLs (import-url) ----------------------------------------------------------------------
+
+// Characters a shown name must never carry: C0/C1 controls, bidi controls and marks, zero-width ones.
+const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/u
+
+test("the six Example Datasets links pass on an https page, keep their query string, and get a clean name", () => {
+  assert.ok(examples, "lib/gtfs-ingestion/exampleDatasets.ts exports the menu's list")
+  const list = examples.EXAMPLE_DATASETS
+  assert.equal(list.length, 6)
+  assert.deepEqual(
+    list.map((item) => item.label),
+    [
+      "NYC Subway",
+      "Chicago CTA",
+      "Boston MBTA",
+      "San Diego Metro",
+      "Budapest Metro",
+      "Paris Metro",
+    ],
+  )
+  for (const { label, url } of list) {
+    const check = m.checkZipUrl(url, "https:")
+    assert.deepEqual(check, { ok: true, url }, label)
+    // The link fetched is the link pasted: ?alt=media stays.
+    assert.equal(new URL(check.url).search, new URL(url).search, label)
+    const name = m.zipFileName(check.url)
+    assert.match(name, /^[\w.-]+\.zip$/, `${label}: ${name}`)
+    assert.ok(!name.includes("?") && !name.includes("alt=media"), `${label}: ${name}`)
+    assert.equal(name, decodeURIComponent(new URL(url).pathname.split("/").at(-1)), label)
+  }
+})
+
+test("checkZipUrl: a link with a user name or password is refused", () => {
+  for (const input of [
+    "https://user:pass@host.example/f.zip",
+    "https://user@host.example/f.zip",
+    "https://:pass@host.example/f.zip",
+    "http://user:pass@host.example/f.zip",
+  ]) {
+    assert.deepEqual(
+      m.checkZipUrl(input, "https:"),
+      { ok: false, reason: "credentials", message: m.URL_MESSAGES.credentials },
+      input,
+    )
+    assert.equal(m.checkZipUrl(input, "http:").reason, "credentials", input)
+  }
+  assert.equal(
+    m.URL_MESSAGES.credentials,
+    "Remove the user name and password from the link: the browser does not send them. Use a link that works without signing in, or download the zip and use Choose file.",
+  )
+})
+
+test("checkZipUrl: an http link is refused up front on an https page, allowed on an http page", () => {
+  assert.deepEqual(m.checkZipUrl("http://host.example/f.zip", "https:"), {
+    ok: false,
+    reason: "insecure",
+    message: m.URL_MESSAGES.insecure,
+  })
+  assert.deepEqual(m.checkZipUrl("http://host.example/f.zip", "http:"), {
+    ok: true,
+    url: "http://host.example/f.zip",
+  })
+  // No page protocol (a caller outside a page): as before.
+  assert.equal(m.checkZipUrl("http://host.example/f.zip").ok, true)
+  assert.equal(m.checkZipUrl("https://host.example/f.zip", "https:").ok, true)
+})
+
+test("checkZipUrl: other schemes and text that is not a URL stay refused on an https page", () => {
+  for (const [input, reason] of [
+    ["javascript:alert(1)", "scheme"],
+    ["data:application/zip;base64,UEsDBA==", "scheme"],
+    ["file:///etc/passwd", "scheme"],
+    ["blob:https://x/y", "scheme"],
+    ["not a url", "invalid"],
+  ]) {
+    assert.equal(m.checkZipUrl(input, "https:").reason, reason, input)
+  }
+})
+
+test("zipFileName: a signed link's query never reaches the name", () => {
+  const link =
+    "https://bucket.s3.amazonaws.com/feeds/f.zip?X-Amz-Signature=SECRET&X-Amz-Credential=KEY#frag"
+  const check = m.checkZipUrl(link, "https:")
+  assert.equal(check.ok, true)
+  // Fetched with its query (the signature is what lets it download).
+  assert.ok(check.url.includes("X-Amz-Signature=SECRET"))
+  const name = m.zipFileName(check.url)
+  assert.equal(name, "f.zip")
+  for (const secret of ["SECRET", "KEY", "frag", "?", "#"])
+    assert.ok(!name.includes(secret), secret)
+})
+
+test("zipFileName: control, bidi and zero-width characters are taken out of the name", () => {
+  for (const [link, name] of [
+    ["https://h.org/feed%E2%80%AEpiz.exe.zip", "feedpiz.exe.zip"],
+    ["https://h.org/feed%00.zip", "feed.zip"],
+    ["https://h.org/feed%0A.zip", "feed.zip"],
+    ["https://h.org/fe%E2%80%8Bed.zip", "feed.zip"],
+    ["https://h.org/%E2%80%AE%E2%80%8B%00", "h.org.zip"],
+    ["https://h.org/a%09b%0D.zip", "ab.zip"],
+  ]) {
+    const shown = m.zipFileName(link)
+    assert.equal(shown, name, link)
+    assert.ok(!UNSAFE.test(shown), link)
+  }
+})
+
+test("cleanUrlFieldText: no newline or tab gets into the field, pasted or typed", () => {
+  assert.equal(m.cleanUrlFieldText("https://h.org/\r\nfeed.zip\t"), "https://h.org/feed.zip")
+  assert.equal(m.cleanUrlFieldText("https://h.org/a b.zip"), "https://h.org/a b.zip")
+  assert.equal(m.cleanUrlFieldText(""), "")
+})
+
+const ONE_GIB = 1024 * 1024 * 1024
+
+test("downloadZipFromUrl: refused up front when Content-Length is over 1 GiB", async () => {
+  assert.equal(m.MAX_URL_DOWNLOAD_BYTES, ONE_GIB)
+  let pulled = 0
+  let cancelled = false
+  const body = new ReadableStream({
+    // Ends after 64 chunks, so a download that ignores the header still finishes (and fails the test).
+    pull(controller) {
+      pulled++
+      if (pulled > 64) controller.close()
+      else controller.enqueue(ZIP)
+    },
+    cancel() {
+      cancelled = true
+    },
+  })
+  const { fetchImpl } = fakeFetch(
+    () => new Response(body, { status: 200, headers: { "content-length": String(ONE_GIB + 1) } }),
+  )
+  const error = await failureOf(
+    m.downloadZipFromUrl("https://h.org/big.zip", { fetchImpl, pageProtocol: "https:" }),
+  )
+  assert.ok(error instanceof m.UrlImportError)
+  assert.equal(error.kind, "too-large")
+  assert.equal(error.message, m.URL_MESSAGES.tooLarge)
+  assert.equal(cancelled, true, "the body is cancelled")
+  assert.ok(pulled <= 1, `nothing read beyond the stream's start (${pulled} pulls)`)
+  assert.equal(
+    m.URL_MESSAGES.tooLarge,
+    "This zip is over 1 GB, too large to download in the browser. Use gtfs-tools to import it.",
+  )
+})
+
+test("downloadZipFromUrl: without Content-Length, reading stops once the bytes pass the cap", async () => {
+  const chunk = new Uint8Array(1024)
+  chunk.set(ZIP)
+  let reads = 0
+  let cancelled = false
+  const body = new ReadableStream({
+    // 64 KiB in all, far past the 4 KiB cap; it ends, so a download without the cap finishes.
+    pull(controller) {
+      reads++
+      if (reads > 64) controller.close()
+      else controller.enqueue(reads === 1 ? chunk : new Uint8Array(1024))
+    },
+    cancel() {
+      cancelled = true
+    },
+  })
+  const { fetchImpl } = fakeFetch(() => new Response(body, { status: 200 }))
+  const error = await failureOf(
+    m.downloadZipFromUrl("https://h.org/endless.zip", {
+      fetchImpl,
+      pageProtocol: "https:",
+      maxBytes: 4096,
+    }),
+  )
+  assert.equal(error.kind, "too-large")
+  assert.equal(cancelled, true, "the reader is cancelled")
+  assert.ok(reads <= 6, `stopped soon after the cap (${reads} reads)`)
+  // At the cap exactly: downloaded.
+  const exact = fakeFetch(() => new Response(chunk, { status: 200 }))
+  const file = await m.downloadZipFromUrl("https://h.org/ok.zip", {
+    fetchImpl: exact.fetchImpl,
+    pageProtocol: "https:",
+    maxBytes: 1024,
+  })
+  assert.equal(file.size, 1024)
 })
