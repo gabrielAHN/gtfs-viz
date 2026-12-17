@@ -456,3 +456,14 @@ test("downloadZipFromUrl: without Content-Length, reading stops once the bytes p
   })
   assert.equal(file.size, 1024)
 })
+
+test("httpMessage: the server's status text is shown without invisible characters, at most 60 characters", () => {
+  assert.equal(
+    m.httpMessage(502, "Bad\u202e Gate\u0000way\u200b"),
+    "The server answered HTTP 502 (Bad Gateway). Check the link.",
+  )
+  const long = m.httpMessage(500, "x".repeat(200))
+  assert.equal(long, `The server answered HTTP 500 (${"x".repeat(59)}…). Check the link.`)
+  assert.equal(m.httpMessage(404, "\u202e\u0000"), "The server answered HTTP 404. Check the link.")
+  assert.equal(m.httpMessage(404, ""), "The server answered HTTP 404. Check the link.")
+})
