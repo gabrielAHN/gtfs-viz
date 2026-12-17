@@ -1,10 +1,12 @@
 // The landing page's import bar: one row with a URL field and ONE button joined to its right edge,
+// both 48 px tall with 16 px text (16 px also keeps iOS Safari from zooming on focus).
 // "Choose file" while the field is empty (opens the file picker) and "Load URL" once it holds text
 // (submits the link, as Enter does); under it the mode and the Examples menu; then the storage note
 // when there is one. A zip dropped anywhere on the page is imported too: an overlay covers the page
 // while one is dragged over it. Nothing is fetched until the user submits a link.
 import React from "react"
 import { BiErrorCircle, BiLink, BiUpload, BiX } from "react-icons/bi"
+import useMediaQuery from "react-use-media-query-ts"
 import { cn } from "@/lib/utils"
 import { IMPORT_MODE_LABELS, type ImportMode } from "@/lib/gtfs-validation/importFlow"
 import ExampleDatasets from "./ExampleDatasets"
@@ -12,6 +14,8 @@ import ImportModeControl from "./ImportModeControl"
 
 export const URL_FIELD_LABEL = "Paste a GTFS zip URL"
 export const URL_FIELD_PLACEHOLDER = "Paste a GTFS zip URL or choose a file"
+// Under 640 px the long placeholder does not fit beside the button at 16 px: the short one does.
+export const URL_FIELD_PLACEHOLDER_SHORT = "Paste a GTFS zip URL"
 export const LOAD_URL_LABEL = "Load URL"
 export const CHOOSE_FILE_LABEL = "Choose file"
 export const CLEAR_URL_LABEL = "Clear URL"
@@ -135,7 +139,7 @@ function usePageFileDrop(onDrop: (file: File | undefined) => void) {
 
 // The row's button and its invisible sizers share this box (one grid cell, so one width).
 const IMPORT_BUTTON_BOX =
-  "col-start-1 row-start-1 inline-flex h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-r-lg border px-3 text-sm font-semibold"
+  "col-start-1 row-start-1 inline-flex h-12 items-center justify-center gap-1.5 whitespace-nowrap rounded-r-lg border px-4 text-base font-semibold"
 
 // Under 640 px the label goes without its icon, so the field keeps room for its placeholder at 390 px
 // (redesign2/U3/runs/before-1: 126 px of room at 390 px beside a 116 px button).
@@ -169,6 +173,7 @@ export default function ImportBar({
   const dragging = usePageFileDrop(handleFileDrop)
   // What the row's button does: load the link once the field holds one, else choose a file.
   const hasLink = url.trim() !== ""
+  const wide = useMediaQuery("(min-width: 640px)")
 
   return (
     <div className="flex w-full flex-col gap-2" data-testid="import-bar">
@@ -185,7 +190,7 @@ export default function ImportBar({
         <div
           data-testid="url-group"
           className={cn(
-            "flex h-9 min-w-0 flex-1 items-center rounded-l-lg border border-r-0 bg-background ring-offset-background transition-[border-color,box-shadow] focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2",
+            "flex h-12 min-w-0 flex-1 items-center rounded-l-lg border border-r-0 bg-background ring-offset-background transition-[border-color,box-shadow] focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2",
             urlError ? "border-red-700 dark:border-red-300" : "border-muted-foreground/70",
           )}
         >
@@ -197,12 +202,12 @@ export default function ImportBar({
             autoComplete="off"
             autoCapitalize="off"
             spellCheck={false}
-            placeholder={URL_FIELD_PLACEHOLDER}
+            placeholder={wide ? URL_FIELD_PLACEHOLDER : URL_FIELD_PLACEHOLDER_SHORT}
             value={url}
             onChange={(event) => onUrlChange(event.target.value)}
             aria-invalid={urlError ? true : undefined}
             aria-describedby={urlError ? errorId : undefined}
-            className="h-full min-w-0 flex-1 rounded-l-lg bg-transparent pl-3 pr-1 text-sm text-ellipsis text-foreground outline-none placeholder:text-muted-foreground"
+            className="h-full min-w-0 flex-1 rounded-l-lg bg-transparent pl-3 pr-1 text-base text-ellipsis text-foreground outline-none placeholder:text-muted-foreground"
           />
           {url !== "" && (
             <button
