@@ -9043,6 +9043,7 @@ try {
           left: round(r.left),
           right: round(r.right),
           top: round(r.top),
+          width: round(r.width),
           height: round(r.height),
         }
       }
@@ -9090,7 +9091,12 @@ try {
         rings: {
           control: shadow(control),
           group: shadow(group),
-          fieldOutline: style.outlineStyle,
+          // Visible outline only (Tailwind's outline-none is a transparent 2 px solid outline).
+          fieldOutline:
+            style.outlineStyle === "none" ||
+            /^rgba\(.*,\s*0\)$|^transparent$/.test(style.outlineColor)
+              ? "none"
+              : `${style.outlineStyle} ${style.outlineColor}`,
           button: shadow(button),
         },
         focus:
@@ -9244,6 +9250,7 @@ try {
               "Clear URL",
             )
             await page.keyboard.press("Tab")
+            await page.waitForTimeout(400) // the button's shadow transition
             w.focusButton = await readField(page)
             assert.equal(w.focusButton.focus, "Load URL")
             assert.notEqual(
@@ -9251,16 +9258,19 @@ try {
               "none",
               "the control's ring on the button's focus",
             )
+            // An opaque inset layer with a width: the mark is drawn, not a transparent placeholder.
             assert.match(
               w.focusButton.rings.button,
-              /inset/,
+              /rgb\(\d+, \d+, \d+\) 0px 0px 0px [1-9][\d.]*px inset/,
               `the button's own focus mark: ${w.focusButton.rings.button}`,
             )
             await s.shot(page, `83-${theme}-${width}-focus-button`)
             // Nothing focused: no ring.
-            await page.evaluate(() => document.activeElement?.blur())
+            // (fill focuses the field: blur after it.)
             await urlField(page).fill("")
+            await page.evaluate(() => document.activeElement?.blur())
             await page.mouse.move(5, 5)
+            await page.waitForTimeout(400)
             w.idle = await readField(page)
             assert.equal(w.idle.rings.control, "none", "no ring without focus")
             await urlField(page).fill(paris)
