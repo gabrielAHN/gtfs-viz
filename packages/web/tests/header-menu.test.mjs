@@ -1,10 +1,10 @@
-// The header's Edits tab, Menu and whole-feed export (TASK-H, row H10):
+// The header's Edits tab, file menu and whole-feed export (TASK-H, row H10):
 //  - the "has edits" state reads the same seven Edit tables the Export page counts, one query at a
 //    time, a missing table counting as empty; every Edit-table writer announces its change;
 //  - the feed zip holds one <table>.txt at the zip's root for each table present, written from the
 //    export's own queries (exportSources), by COPY on DuckDB-WASM and from executeQuery's rows on the
 //    CLI dashboard's native connection (never conn.send);
-//  - the Menu's accessible name never carries validation text.
+//  - the file button's accessible name is the feed's name, never validation text.
 import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
 import test from "node:test"
@@ -33,7 +33,7 @@ const load = async (entry) => {
 
 const EDIT_STATE = "src/lib/duckdb/DataEditing/editsState.ts"
 const FEED_ZIP = "src/lib/duckdb/DataExporting/feedZip.ts"
-const MENU_STATE = "src/client/Header/menuState.ts"
+const MENU_STATE = "src/client/Header/fileMenu.ts"
 
 // ---------------------------------------------------------------------------------------------
 // Has edits
@@ -551,26 +551,53 @@ test("a failed COPY drops its file (the COPY is inside the try) and rejects", as
 })
 
 // ---------------------------------------------------------------------------------------------
-// The Menu's name
+// The file button's name
 
-test("the Menu's accessible name is Menu, or Menu, edited: never validation text", async () => {
-  const { menuName } = await load(MENU_STATE)
-  assert.equal(menuName(false), "Menu")
-  assert.equal(menuName(true), "Menu, edited")
-  for (const name of [menuName(false), menuName(true)]) {
+test("the feed's name: the stored label, else the gtfs-tools source's file name, else none", async () => {
+  const { feedName } = await load(MENU_STATE)
+  assert.equal(feedName("bart-ok.zip", null), "bart-ok.zip")
+  assert.equal(feedName("  bart-ok.zip ", "/tmp/other.zip"), "bart-ok.zip")
+  assert.equal(feedName(null, "/home/me/feeds/city.zip"), "city.zip")
+  assert.equal(feedName(undefined, "C:\\feeds\\city.zip"), "city.zip")
+  assert.equal(feedName("", null), null)
+  assert.equal(feedName(null, null), null)
+  assert.equal(feedName(null, "/"), null)
+})
+
+test("the file button's accessible name is File: <name>, with ', edited' after edits: never validation text", async () => {
+  const { fileButtonName } = await load(MENU_STATE)
+  assert.equal(fileButtonName("bart-ok.zip", false), "File: bart-ok.zip")
+  assert.equal(fileButtonName("bart-ok.zip", true), "File: bart-ok.zip, edited")
+  assert.equal(fileButtonName(null, false), "File")
+  assert.equal(fileButtonName(null, true), "File, edited")
+  for (const name of [fileButtonName(null, false), fileButtonName(null, true)]) {
     assert.doesNotMatch(name, /\d|validation|warning|error|checking/i)
   }
 })
 
-test("the header's Menu and side-menu buttons are named from menuName(hasEdits), not from the validation badge", async () => {
+test("the header has a file button named from fileButtonName and no Menu button", async () => {
   const header = await read("src/client/Header/index.tsx")
-  assert.match(header, /menuName\(hasEdits\)/)
-  assert.doesNotMatch(header, /menuName\(badge\)/)
-  // The Menu trigger (up to the popover's content) carries no validation count, no "Checking…".
+  assert.match(header, /fileButtonName\(/)
+  assert.doesNotMatch(header, /menuName/)
+  assert.doesNotMatch(header, /BiMenu/)
+  assert.doesNotMatch(header, /aria-label="Menu"/)
+  assert.doesNotMatch(header, /<span>Menu<\/span>/)
+  // The file button (up to the popover's content) carries no validation count, no "Checking…",
+  // and is not hidden on phones.
   const trigger = header.slice(
     header.indexOf("<PopoverTrigger"),
     header.indexOf("</PopoverTrigger>"),
   )
-  assert.ok(trigger.length > 0, "found the Menu trigger")
+  assert.ok(trigger.length > 0, "found the file button")
   assert.doesNotMatch(trigger, /StatusCount|Checking|rechecking|badge/)
+  assert.doesNotMatch(trigger, /\bhidden\b|md:inline-flex/)
+})
+
+test("the phone sheet no longer lists Import, Export or Validation", async () => {
+  const header = await read("src/client/Header/index.tsx")
+  const sheet = header.slice(header.indexOf("<SheetContent"), header.indexOf("</SheetContent>"))
+  assert.ok(sheet.length > 0)
+  assert.doesNotMatch(sheet, /Import|Validation|BiImport/)
+  assert.doesNotMatch(sheet, /<span>Export<\/span>/)
+  assert.match(sheet, /Navigation/)
 })

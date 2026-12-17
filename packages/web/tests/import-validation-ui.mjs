@@ -1,6 +1,6 @@
 // Clicks through the validation flow of the real web app (Vite dev server, headless Chromium) and
 // saves screenshots for visual review: every browser import validates first behind one progress bar
-// (with Skip validation and Cancel), the slim header with its Menu (Import, Export, Validation), the
+// (with Skip validation and Cancel), the slim header with its file menu (Import, Export, Validation), the
 // Validation page with the troubled rows and their Open links, each selection's validation status,
 // the recheck on save, and the report a failed import opens. Not part of `yarn test`: it needs a
 // staged gtfs extension repository with validation and the broken-feed zips.
@@ -15,8 +15,8 @@
 // The page clock is fixed at 2026-12-01 12:00 local time, so the date rules (expired_calendar) give
 // BART 191 notices: Errors 0, Warnings 146, Infos 45, in 7 codes. Scenarios:
 //   1 bart-ok.zip upload: "Validating bart-ok.zip: ..." under one progress bar that never goes
-//     backwards, then the import, then the app; the Menu button is named "Menu" (no validation
-//     count on it) and the Validation item shows the badge; the header is at most 48 px tall and
+//     backwards, then the import, then the app; the file button is named "File: bart-ok.zip" (no
+//     validation count on it) and the Validation item shows the badge; the header is at most 48 px tall and
 //     nothing is clipped at 1280x800 and 1024x768; the Validation page (counts, 7 codes, rows with Open
 //     links, Show 25 more), both downloads against the stored report, a reload on /validation
 //   2 Open links: a platform (stops_too_close), a trip (trip_headsign_matches_intermediate_stop), a
@@ -41,25 +41,25 @@
 //   12 mobile 390x844: the sheet lists the items, the Validation page has no horizontal overflow; the
 //     dark theme: the Validation page with a row preview open
 //   13 a report marked out of date: Validate again runs to its end once (its time), then again with
-//     Menu > Import while it runs: its validation database (a DuckDB-WASM worker) closes in under
+//     File > Import while it runs: its validation database (a DuckDB-WASM worker) closes in under
 //     60% of the time a whole run still had left, nothing is stored, and bart-ok.zip imported next
 //     validates as usual
-//   14-21 the header's Edits tab, Menu and whole-feed export, on one bart-ok.zip session (the stop
+//   14-21 the header's Edits tab, file menu and whole-feed export, on one bart-ok.zip session (the stop
 //     edit of 16 is reverted by 20; each one sets up what it needs when run alone):
 //   14 the header at 20 widths (320-1920, height 800), light, no edits, and dark at 390, 820, 1280:
 //     at most 48 px, no two controls overlapping, every control in the viewport, no sideways scroll
 //   15 tabs: labels from 1024, icons only at 768-1023 (names kept, tooltips on hover and focus), no
-//     tab row below 768; the Menu button named "Menu" without digits or "Checking" (both buttons);
-//     the Validation item keeps 146 and says "Checking…" during Validate again; Menu > Export
+//     tab row below 768; the file button named "File: bart-ok.zip" without digits or "Checking" (at 1280 and 390);
+//     the Validation item keeps 146 and says "Checking…" during Validate again; File > Export
 //     downloads gtfs.zip (BART's 7 files, each with its table's row count), the URL unchanged
-//   16 a stop edit through the UI: within 2 s Edits after Stops, the Edited badge ("Menu, edited"),
-//     the Menu button never shows a digit or "Checking" while the recheck runs, badge contrast
-//     >= 4.5 in both themes, Menu > Export goes to /export with no download
+//   16 a stop edit through the UI: within 2 s Edits after Stops, the Edited badge ("File: bart-ok.zip, edited"),
+//     the file button never shows a digit or "Checking" while the recheck runs, badge contrast
+//     >= 4.5 in both themes, File > Export goes to /export with no download
 //   17 the same 20 widths with edits
 //   18 Export edited feed downloads gtfs-edited.zip (the same files, the edited stop, the overlay)
-//   19 390x844 with edits: Edited on the side-menu button; the sheet lists Edits and Export edited
-//     feed; its Export goes to /export
-//   20 reverting the edit on /export: the Edits tab and the badge go within 2 s; Menu > Export
+//   19 390x844 with edits: Edited on the file button; the sheet (Navigation, Edits, Export edited feed) has no
+//     Import, Export or Validation; File > Export goes to /export
+//   20 reverting the edit on /export: the Edits tab and the badge go within 2 s; File > Export
 //     downloads gtfs.zip again
 //   21 a failed export: "Export failed: ..." alert below the header, the overlay cleared
 //   22-28 a limited import (the page lowers the browser import limit to 12 MB, a test-only hook, so
@@ -259,9 +259,13 @@ const menuReady = (page) =>
     timeout: 10_000,
   })
 
-const menuButton = (page) => page.getByRole("button", { name: /^Menu/ })
+// The header's file button (the feed's name; its dropdown holds Import, Export and Validation).
+const menuButton = (page) => page.getByRole("button", { name: /^File/ })
+// The phone's hamburger, which opens the navigation sheet.
+const navButton = (page) => page.getByRole("button", { name: "Navigation", exact: true })
+const BART_FILE_BUTTON = "File: bart-ok.zip"
 
-// The import is done when the app has left the importer and its header has the Menu.
+// The import is done when the app has left the importer and its header has the file button.
 const waitForApp = async (page) => {
   await page.waitForURL((url) => url.pathname !== "/", { timeout: 300_000 })
   await menuButton(page).waitFor({ timeout: 60_000 })
@@ -505,7 +509,7 @@ const headerLayout = (page) =>
       if (rect.height > 40) wrapped.push(name)
     }
     const menu = [...header.querySelectorAll("button")].find((button) =>
-      button.getAttribute("aria-label")?.startsWith("Menu"),
+      button.getAttribute("aria-label")?.startsWith("File"),
     )
     const badge = menu?.querySelector('[data-testid="status-badge"]')?.getBoundingClientRect()
     const menuBox = menu?.getBoundingClientRect()
@@ -534,11 +538,11 @@ const assertHeaderFits = (layout, where) => {
   assert.deepEqual(layout.overlapping, [], `${where}: overlapping controls`)
   assert.deepEqual(layout.cutOff, [], `${where}: text cut off`)
   assert.deepEqual(layout.wrapped, [], `${where}: text wrapped onto a second line`)
-  assert.ok(layout.badgeInsideMenu, `${where}: the badge is inside the Menu button`)
+  assert.ok(layout.badgeInsideMenu, `${where}: the badge is inside the file button`)
   assert.ok(!layout.pageOverflow, `${where}: horizontal overflow`)
 }
 
-// An item of the Menu (a popover) or of the mobile sheet: its text on one line, nothing cut off,
+// An item of the file menu (a popover) or of the mobile sheet: its text on one line, nothing cut off,
 // the badge inside it, the item inside the viewport (or the sheet) and not over the item before it.
 const itemLayout = (item) =>
   item.evaluate((el) => {
@@ -578,16 +582,16 @@ const assertItemFits = (layout, where) => {
 
 const VALIDATION_ITEM = { role: "menuitem", name: /^Validation: / }
 
-// Opens the header's Menu (desktop), checks its items and closes it. Returns the Validation item's
+// Opens the header's file menu (desktop), checks its items and closes it. Returns the Validation item's
 // layout; `shot` saves the open menu.
 const checkMenu = async (page, { label, badge, shot, file }) => {
   await menuButton(page).click()
-  const menu = page.getByRole("menu", { name: "Menu" })
+  const menu = page.getByRole("menu", { name: "File" })
   await menu.waitFor()
   const items = await menu
     .getByRole("menuitem")
     .evaluateAll((els) => els.map((el) => el.getAttribute("aria-label") ?? el.textContent.trim()))
-  assert.equal(items.length, 3, `the Menu's items: ${items}`)
+  assert.equal(items.length, 3, `the file menu's items: ${items}`)
   assert.equal(items[0], "Import")
   assert.match(items[1], /Export$/)
   assert.equal(items[2], label)
@@ -600,8 +604,14 @@ const checkMenu = async (page, { label, badge, shot, file }) => {
   return { items, layout }
 }
 
-// The desktop header at 1280x800 and 1024x768: its layout, the open Menu's item, a screenshot of each.
-const desktopHeaders = async (page, shot, prefix, theme, { label, badge, edited = false }) => {
+// The desktop header at 1280x800 and 1024x768: its layout, the open file menu's item, a screenshot of each.
+const desktopHeaders = async (
+  page,
+  shot,
+  prefix,
+  theme,
+  { label, badge, edited = false, file = "bart-ok.zip" },
+) => {
   const layouts = {}
   for (const [width, height] of [
     [1280, 800],
@@ -614,8 +624,8 @@ const desktopHeaders = async (page, shot, prefix, theme, { label, badge, edited 
     assertHeaderFits(header, where)
     assert.equal(
       header.menu.name,
-      edited ? "Menu, edited" : "Menu",
-      `${where}: the Menu button's name`,
+      edited ? `File: ${file}, edited` : `File: ${file}`,
+      `${where}: the file button's name`,
     )
     await shot(page, `${prefix}-header-${width}-${theme}`, { x: 0, y: 0, width, height: 80 })
     const menu = await checkMenu(page, {
@@ -624,7 +634,7 @@ const desktopHeaders = async (page, shot, prefix, theme, { label, badge, edited 
       shot,
       file: `${prefix}-menu-${width}-${theme}`,
     })
-    assertItemFits(menu.layout, `${where} Menu item`)
+    assertItemFits(menu.layout, `${where} file menu item`)
     layouts[`${width}x${height}`] = { header, menuItem: menu.layout }
   }
   return layouts
@@ -748,7 +758,7 @@ try {
 
   // ---- 1 -------------------------------------------------------------------------------------
   await scenario(
-    "1 bart-ok.zip upload: one progress bar, Menu, header fit, Validation page, downloads, reload",
+    "1 bart-ok.zip upload: one progress bar, file button, header fit, Validation page, downloads, reload",
     async (s) => {
       shared = await openApp()
       const { page } = shared
@@ -824,14 +834,14 @@ try {
       assert.ok(s.entry.data.skipVisibleWhileValidating, "Skip validation was visible")
       assert.notEqual(new URL(page.url()).pathname, "/", "the app opened")
 
-      // The Menu button and the Validation item.
+      // The file button and the Validation item.
       const counts = await stored(page)
       s.entry.data.stored = counts
       assert.deepEqual(counts.counts, { errors: 0, warnings: 146, infos: 45 })
       assert.equal(counts.status, "complete")
       await menuButton(page).waitFor()
-      assert.equal(await menuButton(page).getAttribute("aria-label"), "Menu")
-      await page.getByRole("button", { name: "Menu", exact: true }).waitFor()
+      assert.equal(await menuButton(page).getAttribute("aria-label"), BART_FILE_BUTTON)
+      await page.getByRole("button", { name: BART_FILE_BUTTON, exact: true }).waitFor()
       await s.shot(page, "1-app", { x: 0, y: 0, width: 1280, height: 200 })
       s.entry.data.layout = await desktopHeaders(page, s.shot, "1", "light", {
         label: BART_WARNINGS_LABEL,
@@ -1264,8 +1274,8 @@ try {
       assert.equal(added.length, 1)
       assert.ok([added[0].fields.stopId1, added[0].fields.stopId2].includes("A10-2"))
       assert.equal(added[0].row, null, "a rechecked notice has no row number")
-      // The Menu button no longer says anything about validation; the edit makes it "edited".
-      assert.equal(await menuButton(page).getAttribute("aria-label"), "Menu, edited")
+      // The file button no longer says anything about validation; the edit makes it "edited".
+      assert.equal(await menuButton(page).getAttribute("aria-label"), `${BART_FILE_BUTTON}, edited`)
 
       // The Validation page marks the notice Edited.
       await validationPage(page, "?code=stops_too_close")
@@ -1319,8 +1329,8 @@ try {
         "the stops_too_close notice the edit made is gone",
       )
       assert.equal(left.length, 0, `Edited notices after moving back: ${JSON.stringify(left)}`)
-      // Moved back, the stop still has its Edit row: the Menu stays "edited".
-      assert.equal(await menuButton(page).getAttribute("aria-label"), "Menu, edited")
+      // Moved back, the stop still has its Edit row: the file button stays "edited".
+      assert.equal(await menuButton(page).getAttribute("aria-label"), `${BART_FILE_BUTTON}, edited`)
       await validationPage(page)
       await page.getByRole("list", { name: "Notices by severity" }).waitFor()
       s.entry.data.pageBack = await severityCounts(page)
@@ -1346,7 +1356,7 @@ try {
         menu: await menuButton(page).getAttribute("aria-label"),
       }
       assert.equal(s.entry.data.stored.skipped, true)
-      assert.equal(s.entry.data.menu, "Menu")
+      assert.equal(s.entry.data.menu, BART_FILE_BUTTON)
       const menu = await checkMenu(page, {
         label: "Validation: validation skipped",
         shot: s.shot,
@@ -1450,8 +1460,12 @@ try {
       }
       assert.equal(s.entry.data.dialogs, 0)
       s.entry.data.menu = await menuButton(page).getAttribute("aria-label")
-      assert.equal(s.entry.data.menu, "Menu", "the Menu button carries no validation count")
-      // The Validation item's name, from the stored counts (the Menu's items are checked below).
+      assert.equal(
+        s.entry.data.menu,
+        "File: bart-stops-header-only.zip",
+        "the file button carries no validation count",
+      )
+      // The Validation item's name, from the stored counts (the file menu's items are checked below).
       const { errors, warnings } = s.entry.data.stored.counts
       const item = `Validation: ${errors.toLocaleString("en-US")} errors, ${warnings.toLocaleString("en-US")} warning${warnings === 1 ? "" : "s"}`
       assert.match(item, /^Validation: 81,020 errors, [\d,]+ warnings?$/)
@@ -1556,7 +1570,8 @@ try {
         s.entry.data.alert = await alert.textContent()
         s.entry.data.menu = await menuButton(page).getAttribute("aria-label")
         assert.match(s.entry.data.alert, /gtfs-tools validate /)
-        assert.equal(s.entry.data.menu, "Menu")
+        assert.match(s.entry.data.menu, /^File: /)
+        assert.doesNotMatch(s.entry.data.menu, /Validation|\d+ (errors|warnings)/)
         await s.shot(page, "11-validation-too-large")
       }
       s.entry.data.storedAtEnd = await stored(page)
@@ -1660,7 +1675,7 @@ try {
 
   // ---- 13 ------------------------------------------------------------------------------------
   await scenario(
-    "13 Validate again, then Menu > Import: its validation database closes, the next import validates",
+    "13 Validate again, then File > Import: its validation database closes, the next import validates",
     async (s) => {
       const { context, page } = await openApp()
       await upload(page, feed("bart-ok.zip"))
@@ -1703,7 +1718,7 @@ try {
       assert.ok(whole.closedAt !== null, "a whole Validate again closes its database")
       const wholeMs = whole.closedAt - whole.openedAt
 
-      // Again, and Menu > Import while it runs.
+      // Again, and File > Import while it runs.
       await markOutdated()
       await banner.waitFor()
       const run = await validateAgain()
@@ -1713,7 +1728,7 @@ try {
       await s.shot(page, "13-validating")
       await menuButton(page).click()
       const item = page
-        .getByRole("menu", { name: "Menu" })
+        .getByRole("menu", { name: "File" })
         .getByRole("menuitem", { name: "Import" })
       await item.waitFor()
       const clicked = Date.now()
@@ -1754,12 +1769,12 @@ try {
       }
       assert.deepEqual(s.entry.data.next.counts, { errors: 0, warnings: 146, infos: 45 })
       assert.equal(s.entry.data.next.outdated, null)
-      assert.equal(s.entry.data.next.menu, "Menu")
+      assert.equal(s.entry.data.next.menu, BART_FILE_BUTTON)
       await context.close()
     },
   )
   // ---- 14 - 21 -------------------------------------------------------------------------------
-  // The header's Edits tab, Menu and whole-feed export (TASK-H). One session shared by 14-21:
+  // The header's Edits tab, file menu and whole-feed export (TASK-H). One session shared by 14-21:
   // bart-ok.zip imported, then (16) a real stop edit, kept until the revert of 20.
   const WIDTHS = [
     320, 360, 390, 414, 600, 640, 700, 767, 768, 800, 820, 900, 1000, 1023, 1024, 1100, 1180, 1280,
@@ -1857,7 +1872,7 @@ try {
     // The same page in every state (a page of its own can be wider than a narrow screen).
     await page.setViewportSize({ width: 1280, height: 800 })
     await nav(page, "/stations/map")
-    await page.getByRole("button", { name: /^Menu/ }).first().waitFor()
+    await page.getByRole("button", { name: /^File/ }).first().waitFor()
     for (const width of widths) {
       await page.setViewportSize({ width, height: 800 })
       await page.waitForTimeout(250)
@@ -1939,13 +1954,12 @@ try {
   const exportEdited = (page) =>
     page.getByRole("button", { name: "Export edited feed", exact: true })
 
-  // The visible Menu button (the popover's trigger at 768 and up, the side-menu button below): its
-  // name, its text and its Edited badge.
+  // The visible file button (at every width): its name, its text and its Edited badge.
   const menuTrigger = (page) =>
     page.evaluate(() => {
       const button = [...document.querySelectorAll("button")].find(
         (el) =>
-          el.getAttribute("aria-label")?.startsWith("Menu") && el.getBoundingClientRect().width > 0,
+          el.getAttribute("aria-label")?.startsWith("File") && el.getBoundingClientRect().width > 0,
       )
       if (!button) return null
       const badge = button.querySelector('[data-testid="edited-badge"]')
@@ -2141,7 +2155,7 @@ try {
 
   // ---- 15 ------------------------------------------------------------------------------------
   await scenario(
-    "15 tabs by width, Menu name, Validation count, Export downloads gtfs.zip (H2 H3 H4 H5)",
+    "15 tabs by width, file button name, Validation count, Export downloads gtfs.zip (H2 H3 H4 H5)",
     async (s) => {
       const { page } = await menuSession(false)
       s.entry.data = {}
@@ -2183,10 +2197,13 @@ try {
           }
         } else {
           assert.ok(!report.navShown, `${width}: no tab row`)
-          assert.ok(trigger, `${width}: the side-menu button is visible`)
-          assert.equal(trigger.popover, false, `${width}: the Menu popover button is hidden`)
+          assert.ok(trigger, `${width}: the file button is visible`)
+          assert.ok(
+            await navButton(page).isVisible(),
+            `${width}: the navigation (hamburger) button is visible`,
+          )
         }
-        if (width >= 768) assert.equal(trigger?.popover, true, `${width}: the Menu popover button`)
+        assert.equal(trigger?.popover, true, `${width}: the file menu button`)
       }
       // Hover and focus show a tab's name in a tooltip at 900 px.
       await page.setViewportSize({ width: 900, height: 800 })
@@ -2259,16 +2276,17 @@ try {
       await page.setViewportSize({ width: 1280, height: 900 })
       await page.waitForTimeout(300)
 
-      // H3: the Menu button: name Menu, no digit, no "Checking", no Edited badge; both buttons.
+      // H3: the file button: name File: bart-ok.zip, no digit from validation, no "Checking", no
+      // Edited badge; at both widths.
       s.entry.data.trigger = {}
       for (const width of [1280, 390]) {
         await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
         await page.waitForTimeout(300)
         const trigger = await menuTrigger(page)
         s.entry.data.trigger[width] = trigger
-        assert.ok(trigger, `${width}: a Menu button`)
-        assert.equal(trigger.name, "Menu", `${width}: the Menu button's name`)
-        assert.doesNotMatch(trigger.text, /\d|Checking/, `${width}: the Menu button's text`)
+        assert.ok(trigger, `${width}: a file button`)
+        assert.equal(trigger.name, BART_FILE_BUTTON, `${width}: the file button's name`)
+        assert.doesNotMatch(trigger.text, /\d|Checking/, `${width}: the file button's text`)
         assert.equal(trigger.badge, null, `${width}: no Edited badge without edits`)
       }
       await page.setViewportSize({ width: 1280, height: 900 })
@@ -2283,11 +2301,11 @@ try {
       })
       s.entry.data.menuItems = menu.items
 
-      // H5: Menu > Export with no edits downloads gtfs.zip and stays on the page.
+      // H5: File > Export with no edits downloads gtfs.zip and stays on the page.
       const before = page.url()
       await menuButton(page).click()
       const exportItem = page
-        .getByRole("menu", { name: "Menu" })
+        .getByRole("menu", { name: "File" })
         .getByRole("menuitem", { name: /Export$/ })
       const download = await waitDownload(page, () => exportItem.click())
       const zip = await zipOf(download, "15-gtfs.zip")
@@ -2320,7 +2338,7 @@ try {
       }
 
       // H4: "Checking…" on the Validation item during a recheck (Validate again on an out-of-date
-      // report), and none on the Menu button.
+      // report), and none on the file button.
       await page.evaluate(async () => {
         const status = await import("/lib/gtfs-validation/status.ts")
         status.setValidationStatus({
@@ -2334,11 +2352,11 @@ try {
       await banner.getByRole("button", { name: "Validate again" }).click()
       await banner.getByRole("button", { name: "Checking…" }).waitFor()
       const during = await menuTrigger(page)
-      assert.equal(during.name, "Menu")
+      assert.equal(during.name, BART_FILE_BUTTON)
       assert.doesNotMatch(during.text, /\d|Checking/)
       await menuButton(page).click()
       const item = page
-        .getByRole("menu", { name: "Menu" })
+        .getByRole("menu", { name: "File" })
         .getByRole("menuitem", { name: /^Validation/ })
       await item.waitFor()
       s.entry.data.checking = (await item.innerText()).replace(/\s+/g, " ").trim()
@@ -2349,23 +2367,31 @@ try {
       await page.getByRole("list", { name: "Notices by severity" }).waitFor()
       assert.deepEqual(await severityCounts(page), { Errors: "0", Warnings: "146", Infos: "45" })
 
-      // The mobile sheet with no edits: Export downloads gtfs.zip and the page stays where it was
-      // (the user's "Menu > Export downloads the existing dataset").
+      // On a phone with no edits: File > Export downloads gtfs.zip and the page stays where it was
+      // (the user's "File > Export downloads the existing dataset"); the sheet no longer has Export.
       assert.equal(await sessionHasEdits(page), false, "this session has no edits")
       await page.setViewportSize({ width: 390, height: 844 })
       await page.waitForTimeout(400)
       const pathBefore = new URL(page.url()).pathname
-      await menuButton(page).click()
+      await navButton(page).click()
       const sheet = page.getByRole("dialog")
       await sheet.waitFor()
       await page.waitForTimeout(500)
-      const mobileExport = sheet.getByRole("button", { name: "Export", exact: true })
-      assert.equal(await mobileExport.count(), 1, "Export is a button in the no-edits sheet")
-      assert.equal(await sheet.getByRole("link", { name: /Export/ }).count(), 0, "not a link")
+      assert.equal(
+        await sheet.getByRole("button", { name: "Export", exact: true }).count(),
+        0,
+        "no Export button in the sheet",
+      )
+      assert.equal(await sheet.getByRole("link", { name: /Export/ }).count(), 0, "no Export link")
+      await page.keyboard.press("Escape")
+      await sheet.waitFor({ state: "detached", timeout: 10_000 })
+      await menuButton(page).click()
+      const mobileExport = page
+        .getByRole("menu", { name: "File" })
+        .getByRole("menuitem", { name: /Export$/ })
       const mobileDownload = await waitDownload(page, () => mobileExport.click())
       s.entry.data.mobileDownload = mobileDownload.suggestedFilename()
       assert.equal(s.entry.data.mobileDownload, "gtfs.zip")
-      await sheet.waitFor({ state: "detached", timeout: 10_000 })
       await page.waitForTimeout(500)
       assert.equal(new URL(page.url()).pathname, pathBefore, "the page stays where it was")
       assert.equal(await page.getByText("Exporting data...").count(), 0, "the overlay is cleared")
@@ -2375,7 +2401,7 @@ try {
 
   // ---- 16 ------------------------------------------------------------------------------------
   await scenario(
-    "16 after a stop edit: Edits tab, Edited badge, Menu > Export goes to /export (H3 H6)",
+    "16 after a stop edit: Edits tab, Edited badge, File > Export goes to /export (H3 H6)",
     async (s) => {
       const hs = await menuSession(false)
       const { page } = hs
@@ -2385,7 +2411,7 @@ try {
         window.__menuTimer = setInterval(() => {
           for (const button of document.querySelectorAll("button")) {
             const name = button.getAttribute("aria-label")
-            if (!name?.startsWith("Menu") || button.getBoundingClientRect().width === 0) continue
+            if (!name?.startsWith("File") || button.getBoundingClientRect().width === 0) continue
             const key = `${name}|${button.textContent.trim()}`
             window.__menuSeen.set(key, (window.__menuSeen.get(key) ?? 0) + 1)
           }
@@ -2402,7 +2428,7 @@ try {
       // H6: within 2 s of the save: Edits right after Stops, the Edited badge.
       await edits(page).waitFor({ timeout: 2000 })
       await page
-        .getByRole("button", { name: "Menu, edited", exact: true })
+        .getByRole("button", { name: `${BART_FILE_BUTTON}, edited`, exact: true })
         .waitFor({ timeout: 2000 })
       s.entry.data.editsAfterMs = Date.now() - saved
       const order = await page.evaluate(() => {
@@ -2445,13 +2471,13 @@ try {
       assert.ok(s.entry.data.exportIcon.button >= 28, "the export button is at least 28 px wide")
       const trigger = await menuTrigger(page)
       s.entry.data.trigger = trigger
-      assert.equal(trigger.name, "Menu, edited")
+      assert.equal(trigger.name, `${BART_FILE_BUTTON}, edited`)
       assert.equal(trigger.badge?.text, "Edited")
       assert.ok(trigger.badge.visible)
       assert.doesNotMatch(trigger.text.replace("Edited", ""), /\d|Checking/)
       await s.shot(page, "16-header-edited", { x: 0, y: 0, width: 1280, height: 80 })
 
-      // H3: while the recheck ran, the Menu button never carried a digit or "Checking".
+      // H3: while the recheck ran, the file button never carried a digit or "Checking".
       await storedWarnings(page, 147)
       const seen = await page.evaluate(() => {
         clearInterval(window.__menuTimer)
@@ -2462,10 +2488,10 @@ try {
       for (const key of seen) {
         const [name, text] = key.split("|")
         assert.ok(
-          ["Menu", "Menu, edited"].includes(name),
-          `the Menu button's name while saving: ${key}`,
+          [BART_FILE_BUTTON, `${BART_FILE_BUTTON}, edited`].includes(name),
+          `the file button's name while saving: ${key}`,
         )
-        assert.doesNotMatch(text, /\d|Checking/, `the Menu button's text while saving: ${key}`)
+        assert.doesNotMatch(text, /\d|Checking/, `the file button's text while saving: ${key}`)
       }
 
       // Badge contrast, both themes, both buttons.
@@ -2485,11 +2511,11 @@ try {
       await page.setViewportSize({ width: 1280, height: 900 })
       await page.waitForTimeout(300)
 
-      // Menu > Export with edits: /export, no download.
+      // File > Export with edits: /export, no download.
       const before = downloads.length
       await menuButton(page).click()
       await page
-        .getByRole("menu", { name: "Menu" })
+        .getByRole("menu", { name: "File" })
         .getByRole("menuitem", { name: /Export$/ })
         .click()
       await page.waitForURL((url) => url.pathname === "/export", { timeout: 10_000 })
@@ -2586,7 +2612,7 @@ try {
 
   // ---- 19 ------------------------------------------------------------------------------------
   await scenario(
-    "19 mobile 390x844 with edits: Edited on the button, Edits and Export edited feed in the sheet (H9)",
+    "19 mobile 390x844 with edits: Edited on the file button, Edits and Export edited feed in the sheet, File > Export to /export (H9)",
     async (s) => {
       const { page } = await menuSession(true)
       s.entry.data = {}
@@ -2594,12 +2620,12 @@ try {
       await page.waitForTimeout(400)
       const trigger = await menuTrigger(page)
       s.entry.data.trigger = trigger
-      assert.equal(trigger.name, "Menu, edited")
-      assert.equal(trigger.popover, false)
+      assert.equal(trigger.name, `${BART_FILE_BUTTON}, edited`)
+      assert.equal(trigger.popover, true, "the file button is a menu button on phones too")
       assert.equal(trigger.badge?.text, "Edited")
       assert.ok(trigger.badge.visible, "the Edited badge shows without opening the sheet")
       await s.shot(page, "19-mobile-header", { x: 0, y: 0, width: 390, height: 80 })
-      await menuButton(page).click()
+      await navButton(page).click()
       const sheet = page.getByRole("dialog")
       await sheet.waitFor()
       await page.waitForTimeout(500)
@@ -2645,17 +2671,27 @@ try {
       s.entry.data.download = download.suggestedFilename()
       assert.equal(s.entry.data.download, "gtfs-edited.zip")
       await sheet.waitFor({ state: "detached", timeout: 10_000 })
-      // Export (the sheet's own item) goes to /export without a download.
+      // The sheet keeps no Export, Import or Validation (they are in the file menu).
       await nav(page, "/stops/map")
-      await menuButton(page).click()
+      await navButton(page).click()
       await sheet.waitFor()
       await page.waitForTimeout(500)
+      for (const name of ["Export", "Import", /^Validation/]) {
+        assert.equal(await sheet.getByRole("link", { name }).count(), 0, `no ${name} link`)
+        assert.equal(await sheet.getByRole("button", { name }).count(), 0, `no ${name} button`)
+      }
+      await page.keyboard.press("Escape")
+      await sheet.waitFor({ state: "detached", timeout: 10_000 })
+      // File > Export (with edits) goes to /export without a download.
+      await menuButton(page).click()
       const before = downloads.length
-      await sheet.getByRole("link", { name: "Export", exact: true }).click()
+      await page
+        .getByRole("menu", { name: "File" })
+        .getByRole("menuitem", { name: /Export$/ })
+        .click()
       await page.waitForURL((url) => url.pathname === "/export", { timeout: 10_000 })
       await page.waitForTimeout(1000)
       assert.equal(downloads.length, before, "no download")
-      await sheet.waitFor({ state: "detached", timeout: 10_000 })
       await page.setViewportSize({ width: 1280, height: 900 })
     },
   )
@@ -2676,18 +2712,20 @@ try {
       hs.edited = false
       const settled = Date.now()
       await edits(page).waitFor({ state: "detached", timeout: 2000 })
-      await page.getByRole("button", { name: "Menu", exact: true }).waitFor({ timeout: 2000 })
+      await page
+        .getByRole("button", { name: BART_FILE_BUTTON, exact: true })
+        .waitFor({ timeout: 2000 })
       s.entry.data.goneAfterMs = Date.now() - settled
       const trigger = await menuTrigger(page)
       s.entry.data.trigger = trigger
-      assert.equal(trigger.name, "Menu")
+      assert.equal(trigger.name, BART_FILE_BUTTON)
       assert.equal(trigger.badge, null)
       assert.equal(await exportEdited(page).count(), 0)
       await s.shot(page, "20-header-reverted", { x: 0, y: 0, width: 1280, height: 80 })
       await menuButton(page).click()
       const download = await waitDownload(page, () =>
         page
-          .getByRole("menu", { name: "Menu" })
+          .getByRole("menu", { name: "File" })
           .getByRole("menuitem", { name: /Export$/ })
           .click(),
       )
@@ -2736,7 +2774,7 @@ try {
       const before = downloads.length
       await menuButton(page).click()
       await page
-        .getByRole("menu", { name: "Menu" })
+        .getByRole("menu", { name: "File" })
         .getByRole("menuitem", { name: /Export$/ })
         .click()
       const alert = page.getByRole("alert").filter({ hasText: "Export failed" })
@@ -2764,7 +2802,7 @@ try {
       await menuButton(page).click()
       const download = await waitDownload(page, () =>
         page
-          .getByRole("menu", { name: "Menu" })
+          .getByRole("menu", { name: "File" })
           .getByRole("menuitem", { name: /Export$/ })
           .click(),
       )
@@ -9330,6 +9368,384 @@ try {
     },
   )
   // --- end agent/import-url ---
+  // --- agent/file-menu scenarios ---
+  // The header's file button (the feed's name) and its dropdown (Import, Export, Validation) replace
+  // the Menu button; on phones it shows too and the sheet keeps navigation only.
+  const LONG_FEED =
+    "bart-ok-a-very-long-feed-file-name-that-cannot-fit-in-the-header-2026-12-16.zip"
+  const fileButtonState = (page) =>
+    page.evaluate(() => {
+      const button = [...document.querySelectorAll("header button")].find((el) =>
+        el.getAttribute("aria-label")?.startsWith("File"),
+      )
+      if (!button) return null
+      const name = [...button.querySelectorAll("span")].find(
+        (el) => el.dataset.testid === "file-name",
+      )
+      const rect = button.getBoundingClientRect()
+      const style = getComputedStyle(button)
+      return {
+        label: button.getAttribute("aria-label"),
+        title: button.getAttribute("title") ?? name?.getAttribute("title") ?? null,
+        text: name?.textContent ?? null,
+        truncated: name ? name.scrollWidth > name.clientWidth + 1 : null,
+        nameWidth: name?.getBoundingClientRect().width ?? 0,
+        icons: button.querySelectorAll("svg").length,
+        box: { left: rect.left, right: rect.right, width: rect.width, height: rect.height },
+        background: style.backgroundColor,
+        color: style.color,
+        border: style.borderTopColor,
+        viewport: document.documentElement.clientWidth,
+      }
+    })
+  const menuWords = (page) =>
+    page.evaluate(() =>
+      [...document.querySelectorAll("header *")]
+        .filter((el) => {
+          const label = el.getAttribute("aria-label") ?? ""
+          const title = el.getAttribute("title") ?? ""
+          const own = [...el.childNodes]
+            .filter((node) => node.nodeType === Node.TEXT_NODE)
+            .map((node) => node.textContent)
+            .join("")
+          return [label, title, own].some((text) => /\bMenu\b/i.test(text))
+        })
+        .map(
+          (el) => `${el.tagName}[${el.getAttribute("aria-label") ?? el.textContent.slice(0, 20)}]`,
+        ),
+    )
+  const fileMenuOf = (page) => page.getByRole("menu", { name: "File" })
+
+  await scenario(
+    "90 the file button shows the feed's name (bart-ok.zip) with a file icon and a chevron, named File: bart-ok.zip; a long name truncates with the full name in its accessible name and tooltip; no Menu in the header; 1280, light and dark",
+    async (s) => {
+      const { page } = await menuSession(false)
+      s.entry.data = {}
+      for (const theme of ["light", "dark"]) {
+        await setTheme(page, theme === "dark")
+        await page.setViewportSize({ width: 1280, height: 900 })
+        await page.waitForTimeout(300)
+        const state = await fileButtonState(page)
+        s.entry.data[theme] = state
+        assert.equal(state.label, "File: bart-ok.zip", `${theme}: the accessible name`)
+        assert.equal(state.text, "bart-ok.zip", `${theme}: the visible name`)
+        assert.equal(state.truncated, false, `${theme}: a short name is not truncated`)
+        assert.ok(state.icons >= 2, `${theme}: a file icon and a chevron (${state.icons} icons)`)
+        assert.ok(
+          state.box.height >= 32 && state.box.height <= 36,
+          `${theme}: height ${state.box.height}`,
+        )
+        assert.deepEqual(await menuWords(page), [], `${theme}: nothing in the header is named Menu`)
+        assert.equal(await page.getByRole("button", { name: /^Menu/ }).count(), 0, "no Menu button")
+        const layout = await fitReport(page)
+        assert.ok(layout.headerHeight <= 48, `${theme}: header ${layout.headerHeight}px`)
+        assert.deepEqual(layout.overlaps, [], `${theme}: overlapping controls`)
+        await s.shot(page, `90-file-button-1280-${theme}`, { x: 0, y: 0, width: 1280, height: 80 })
+      }
+      await setTheme(page, false)
+      await page.setViewportSize({ width: 1280, height: 900 })
+      assert.equal(await fileMenuOf(page).count(), 0)
+      await s.shot(page, "90-header-1280-light-once", { x: 0, y: 0, width: 1280, height: 80 })
+    },
+  )
+
+  await scenario(
+    "90b a long file name truncates inside a bounded button at every width 320-1920 (header one row, 48 px, nothing off screen), the full name in the accessible name and the tooltip",
+    async (s) => {
+      if (shared) {
+        await shared.context.close().catch(() => {})
+        shared = null
+      }
+      const longPath = join(outDir, LONG_FEED)
+      await writeFile(longPath, await readFile(feed("bart-ok.zip")))
+      const { context, page } = await openApp()
+      s.entry.data = {}
+      try {
+        await upload(page, longPath)
+        await waitForApp(page)
+        for (const width of WIDTHS) {
+          await page.setViewportSize({ width, height: 800 })
+          await page.waitForTimeout(250)
+          const state = await fileButtonState(page)
+          const layout = await fitReport(page)
+          s.entry.data[width] = { state, height: layout.headerHeight }
+          const at = `${width}px`
+          assert.equal(
+            state.label,
+            `File: ${LONG_FEED}`,
+            `${at}: the full name in the accessible name`,
+          )
+          assert.equal(state.title, LONG_FEED, `${at}: the full name in the tooltip`)
+          assert.ok(
+            state.box.left >= 0 && state.box.right <= state.viewport,
+            `${at}: inside the viewport`,
+          )
+          assert.ok(layout.headerHeight <= 48, `${at}: header ${layout.headerHeight}px`)
+          assert.deepEqual(layout.overlaps, [], `${at}: overlapping controls`)
+          assert.deepEqual(layout.outside, [], `${at}: controls outside`)
+          assert.ok(layout.overflow[0] <= layout.overflow[1], `${at}: sideways scrolling`)
+          assert.ok(state.box.width <= 320, `${at}: the button is ${state.box.width}px wide`)
+          if (width >= 360)
+            assert.ok(state.truncated, `${at}: the long name is cut with an ellipsis`)
+        }
+        await page.setViewportSize({ width: 1280, height: 900 })
+        await page.waitForTimeout(300)
+        await s.shot(page, "90b-long-name-1280", { x: 0, y: 0, width: 1280, height: 80 })
+        await page.setViewportSize({ width: 390, height: 844 })
+        await page.waitForTimeout(300)
+        await s.shot(page, "90b-long-name-390", { x: 0, y: 0, width: 390, height: 80 })
+        // The dropdown names the whole file on a quiet line.
+        await menuButton(page).click()
+        await fileMenuOf(page).waitFor()
+        assert.ok(
+          (await fileMenuOf(page).innerText()).includes(LONG_FEED),
+          "the full name in the dropdown",
+        )
+        await page.keyboard.press("Escape")
+      } finally {
+        await context.close()
+      }
+    },
+  )
+
+  await scenario(
+    "91 the file dropdown: role menu named File, focus moves to Import on open, items Import, Export and Validation (146), arrows, Home, End, Escape back to the button, a choice closes it; visible focus ring; hover keeps colours; light and dark",
+    async (s) => {
+      const { page } = await menuSession(false)
+      s.entry.data = {}
+      await nav(page, "/stations/map")
+      for (const theme of ["light", "dark"]) {
+        await setTheme(page, theme === "dark")
+        const button = menuButton(page)
+        // Hover keeps the button's colours.
+        const before = await fileButtonState(page)
+        await button.hover()
+        await page.waitForTimeout(250)
+        const hovered = await fileButtonState(page)
+        assert.equal(hovered.background, before.background, `${theme}: hover keeps the background`)
+        assert.equal(hovered.color, before.color, `${theme}: hover keeps the text colour`)
+        assert.equal(hovered.border, before.border, `${theme}: hover keeps the border colour`)
+        await page.mouse.move(600, 500)
+        // The keyboard opens it: a visible focus ring first.
+        await button.focus()
+        await page.keyboard.press("Tab")
+        await page.keyboard.press("Shift+Tab")
+        const ring = await button.evaluate((el) => {
+          const style = getComputedStyle(el)
+          return {
+            focus: el.matches(":focus-visible"),
+            shadow: style.boxShadow,
+            outline: style.outlineStyle,
+          }
+        })
+        assert.ok(
+          ring.focus && (ring.shadow !== "none" || ring.outline !== "none"),
+          `${theme}: a focus ring ${JSON.stringify(ring)}`,
+        )
+        assert.equal(await button.getAttribute("aria-haspopup"), "menu")
+        assert.equal(await button.getAttribute("aria-expanded"), "false")
+        await page.keyboard.press("Enter")
+        const menu = fileMenuOf(page)
+        await menu.waitFor()
+        await menuReady(page)
+        assert.equal(await button.getAttribute("aria-expanded"), "true")
+        const items = await menu
+          .getByRole("menuitem")
+          .evaluateAll((els) =>
+            els.map((el) => el.getAttribute("aria-label") ?? el.textContent.trim()),
+          )
+        s.entry.data[theme] = { items }
+        assert.equal(items.length, 3)
+        assert.equal(items[0], "Import")
+        assert.match(items[1], /Export$/)
+        assert.equal(items[2], BART_WARNINGS_LABEL)
+        const focusedItem = () =>
+          page.evaluate(() => document.activeElement?.textContent?.trim() ?? "")
+        assert.equal(await focusedItem(), "Import", "focus moves in on open")
+        await page.keyboard.press("ArrowDown")
+        assert.match(await focusedItem(), /Export$/)
+        await page.keyboard.press("ArrowDown")
+        assert.match(await focusedItem(), /^Validation/)
+        await page.keyboard.press("ArrowDown")
+        assert.equal(await focusedItem(), "Import", "ArrowDown wraps")
+        await page.keyboard.press("ArrowUp")
+        assert.match(await focusedItem(), /^Validation/, "ArrowUp wraps")
+        await page.keyboard.press("Home")
+        assert.equal(await focusedItem(), "Import")
+        await page.keyboard.press("End")
+        assert.match(await focusedItem(), /^Validation/)
+        // The focused item shows a highlight.
+        const bg = await page.evaluate(
+          () => getComputedStyle(document.activeElement).backgroundColor,
+        )
+        assert.notEqual(bg, "rgba(0, 0, 0, 0)", `${theme}: the focused item is highlighted`)
+        await s.shot(page, `91-file-menu-${theme}`, { x: 0, y: 0, width: 1280, height: 260 })
+        await page.keyboard.press("Escape")
+        await menu.waitFor({ state: "detached" })
+        assert.equal(
+          await page.evaluate(() => document.activeElement?.getAttribute("aria-label")),
+          BART_FILE_BUTTON,
+          `${theme}: Escape returns focus to the file button`,
+        )
+      }
+      await setTheme(page, false)
+    },
+  )
+
+  await scenario(
+    "92 File > Import opens the importer for a new file (Resetting… while it runs), and the next import names the new file in the button",
+    async (s) => {
+      if (shared) {
+        await shared.context.close().catch(() => {})
+        shared = null
+      }
+      const { context, page } = await openApp()
+      s.entry.data = {}
+      try {
+        await upload(page, feed("bart-ok.zip"))
+        await waitForApp(page)
+        assert.equal(await menuButton(page).getAttribute("aria-label"), BART_FILE_BUTTON)
+        await menuButton(page).click()
+        await fileMenuOf(page).getByRole("menuitem", { name: "Import" }).click()
+        await page
+          .getByRole("button", { name: "Choose file", exact: true })
+          .waitFor({ timeout: 60_000 })
+        assert.equal(await menuButton(page).count(), 0, "the landing has no file button")
+        s.entry.data.stored = await stored(page)
+        assert.equal(s.entry.data.stored, null, "nothing stored after Import")
+        await s.shot(page, "92-importer")
+        await upload(page, feed("bart-stops-header-only.zip"))
+        await waitForApp(page)
+        s.entry.data.label = await menuButton(page).getAttribute("aria-label")
+        assert.equal(s.entry.data.label, "File: bart-stops-header-only.zip")
+      } finally {
+        await context.close()
+      }
+    },
+  )
+
+  await scenario(
+    "93 File > Export (no edits: downloads gtfs.zip and stays; edits: goes to /export, no download) and File > Validation (link to /validation with its count); the file button says edited with edits",
+    async (s) => {
+      const { page } = await menuSession(false)
+      s.entry.data = {}
+      await nav(page, "/stations/map")
+      const before = page.url()
+      await menuButton(page).click()
+      const download = await waitDownload(page, () =>
+        fileMenuOf(page)
+          .getByRole("menuitem", { name: /Export$/ })
+          .click(),
+      )
+      assert.equal(download.suggestedFilename(), "gtfs.zip")
+      assert.equal(page.url(), before, "the page stays where it was")
+      await page.waitForTimeout(500)
+      // Validation: a link with its count.
+      await menuButton(page).click()
+      const validation = fileMenuOf(page).getByRole("menuitem", {
+        name: BART_WARNINGS_LABEL,
+        exact: true,
+      })
+      assert.equal(await validation.getAttribute("href"), "/validation")
+      assert.equal(await validation.locator('[data-testid="status-badge"]').textContent(), "146")
+      await validation.click()
+      await page.waitForURL((url) => url.pathname === "/validation", { timeout: 10_000 })
+      await fileMenuOf(page).waitFor({ state: "detached" })
+      // On the Validation page its item is the active one.
+      await menuButton(page).click()
+      const active = await fileMenuOf(page)
+        .getByRole("menuitem", { name: BART_WARNINGS_LABEL, exact: true })
+        .evaluate((el) => el.className.includes("bg-primary"))
+      assert.ok(active, "the Validation item is marked on the Validation page")
+      await page.keyboard.press("Escape")
+      // With edits: Export goes to /export; the button says edited.
+      await menuSession(true)
+      await nav(page, "/stations/map")
+      assert.equal(await menuButton(page).getAttribute("aria-label"), `${BART_FILE_BUTTON}, edited`)
+      const count = downloads.length
+      await menuButton(page).click()
+      await fileMenuOf(page)
+        .getByRole("menuitem", { name: /Export$/ })
+        .click()
+      await page.waitForURL((url) => url.pathname === "/export", { timeout: 10_000 })
+      await page.waitForTimeout(800)
+      assert.equal(downloads.length, count, "no download")
+      await s.shot(page, "93-export-from-file-menu", { x: 0, y: 0, width: 1280, height: 120 })
+      await menuSession(false)
+    },
+  )
+
+  await scenario(
+    "94 phones 320, 360 and 390: the file button shows beside the other controls, the header stays one row inside the screen, the sheet has Navigation only (no Import, Export, Validation), the dropdown fits the screen; light and dark",
+    async (s) => {
+      const { page } = await menuSession(false)
+      s.entry.data = {}
+      for (const theme of ["light", "dark"]) {
+        await setTheme(page, theme === "dark")
+        for (const width of [320, 360, 390]) {
+          await page.setViewportSize({ width, height: 800 })
+          await nav(page, "/stations/map")
+          await page.waitForTimeout(300)
+          const at = `${theme} ${width}px`
+          const state = await fileButtonState(page)
+          const layout = await fitReport(page)
+          s.entry.data[at] = { state, layout }
+          assert.ok(state, `${at}: the file button`)
+          assert.ok(state.box.width >= 40, `${at}: the button is ${state.box.width}px wide`)
+          assert.ok(state.box.left >= 0 && state.box.right <= width, `${at}: inside the screen`)
+          assert.ok(layout.headerHeight <= 48, `${at}: header ${layout.headerHeight}px`)
+          assert.deepEqual(layout.overlaps, [], `${at}: overlapping controls`)
+          assert.deepEqual(layout.outside, [], `${at}: controls outside`)
+          assert.ok(layout.overflow[0] <= layout.overflow[1], `${at}: sideways scrolling`)
+          assert.ok(await navButton(page).isVisible(), `${at}: the hamburger`)
+          assert.deepEqual(await menuWords(page), [], `${at}: nothing named Menu`)
+          await s.shot(page, `94-header-${width}-${theme}`, { x: 0, y: 0, width, height: 80 })
+          // The dropdown opens inside the screen.
+          await menuButton(page).click()
+          const menu = fileMenuOf(page)
+          await menu.waitFor()
+          await menuReady(page)
+          const box = await menu.boundingBox()
+          assert.ok(
+            box.x >= 0 && box.x + box.width <= width,
+            `${at}: the dropdown is inside the screen ${JSON.stringify(box)}`,
+          )
+          assert.equal(await menu.getByRole("menuitem").count(), 3, `${at}: three items`)
+          if (width === 320) await s.shot(page, `94-menu-320-${theme}`)
+          await page.keyboard.press("Escape")
+          await menu.waitFor({ state: "detached" })
+          // The sheet: navigation, GitHub, Docs and theme only.
+          await navButton(page).click()
+          const sheet = page.getByRole("dialog")
+          await sheet.waitFor()
+          await page.waitForTimeout(400)
+          const names = await sheet
+            .locator("a, button")
+            .evaluateAll((els) =>
+              els.map((el) => el.getAttribute("aria-label") ?? el.textContent.trim()),
+            )
+          s.entry.data[at].sheet = names
+          for (const name of ["Import", "Export", "Resetting..."]) {
+            assert.ok(!names.includes(name), `${at}: no ${name} in the sheet: ${names}`)
+          }
+          assert.ok(
+            !names.some((name) => /^Validation/.test(name)),
+            `${at}: no Validation in the sheet`,
+          )
+          assert.ok(
+            names.some((name) => /^Routes/.test(name)),
+            `${at}: Navigation is in the sheet`,
+          )
+          if (width === 390) await s.shot(page, `94-sheet-390-${theme}`)
+          await page.keyboard.press("Escape")
+          await sheet.waitFor({ state: "detached", timeout: 10_000 })
+        }
+      }
+      await setTheme(page, false)
+      await page.setViewportSize({ width: 1280, height: 900 })
+    },
+  )
+  // --- end agent/file-menu ---
 } catch (error) {
   result.failure = String(error?.stack || error)
 } finally {
