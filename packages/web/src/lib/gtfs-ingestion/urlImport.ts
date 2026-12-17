@@ -37,8 +37,13 @@ export const URL_MESSAGES = {
     "This zip is over 1 GB, too large to download in the browser. Use gtfs-tools to import it.",
 } as const
 
-export const httpMessage = (status: number, statusText: string) =>
-  `The server answered HTTP ${status}${statusText ? ` (${statusText})` : ""}. Check the link.`
+// The server's own status text (HTTP/1.1; HTTP/2 has none) is shown under the field and sent to the
+// CLI: without invisible characters, and at most 60 characters.
+export const httpMessage = (status: number, statusText: string) => {
+  let text = statusText.replace(INVISIBLE, "").trim()
+  if (text.length > 60) text = `${text.slice(0, 59)}…`
+  return `The server answered HTTP ${status}${text ? ` (${text})` : ""}. Check the link.`
+}
 
 export class UrlImportError extends Error {
   readonly kind: UrlImportFailureKind
