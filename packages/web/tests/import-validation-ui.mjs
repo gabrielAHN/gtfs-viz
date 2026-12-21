@@ -499,7 +499,15 @@ const headerLayout = (page) =>
         if (x > 1 && y > 1) overlapping.push([name, other.el.textContent.trim().slice(0, 30)])
       }
       for (const inner of [el, ...el.querySelectorAll("*")]) {
+        // The file button's name may end in an ellipsis by design (agent/file-menu): allowed when
+        // the full name is in the button's accessible name and tooltip.
+        const designed =
+          inner.matches("[data-testid=file-name]") &&
+          getComputedStyle(inner).textOverflow === "ellipsis" &&
+          el.getAttribute("title") === inner.textContent &&
+          (el.getAttribute("aria-label") ?? "").includes(inner.textContent)
         if (
+          !designed &&
           inner.scrollWidth > inner.clientWidth + 1 &&
           getComputedStyle(inner).display !== "inline"
         ) {
@@ -1471,30 +1479,33 @@ try {
       assert.match(item, /^Validation: 81,020 errors, [\d,]+ warnings?$/)
       await s.shot(page, "10-app", { x: 0, y: 0, width: 1280, height: 200 })
       s.entry.data.layout = {
-        light: await desktopHeaders(page, s.shot, "10", "light", { label: item, badge: "81,020" }),
+        light: await desktopHeaders(page, s.shot, "10", "light", {
+          label: item,
+          badge: "81,020",
+          file: "bart-stops-header-only.zip",
+        }),
       }
       await page.getByTitle("Switch to dark mode").first().click()
       await page.waitForFunction(() => document.documentElement.classList.contains("dark"))
       s.entry.data.layout.dark = await desktopHeaders(page, s.shot, "10", "dark", {
         label: item,
         badge: "81,020",
+        file: "bart-stops-header-only.zip",
       })
       await page.getByTitle("Switch to light mode").first().click()
       await page.waitForFunction(() => !document.documentElement.classList.contains("dark"))
 
       await page.setViewportSize({ width: 390, height: 844 })
       await page.waitForTimeout(500)
-      await menuButton(page).click()
-      const sheet = page.getByRole("dialog")
-      await sheet.waitFor()
-      await page.waitForTimeout(500)
-      const sheetItem = sheet.getByRole("link", { name: item, exact: true })
-      s.entry.data.layout.mobile = await itemLayout(sheetItem)
-      assertItemFits(s.entry.data.layout.mobile, "mobile sheet 81,020")
-      assert.equal(s.entry.data.layout.mobile.badge, "81,020")
-      await s.shot(page, "10-mobile-sheet")
-      await page.keyboard.press("Escape")
-      await sheet.waitFor({ state: "detached" })
+      // On a phone the Validation item is in the file menu (agent/file-menu), not the sheet.
+      const mobileMenu = await checkMenu(page, {
+        label: item,
+        badge: "81,020",
+        shot: s.shot,
+        file: "10-mobile-file-menu",
+      })
+      s.entry.data.layout.mobile = mobileMenu.layout
+      assertItemFits(s.entry.data.layout.mobile, "mobile file menu 81,020")
       await page.setViewportSize({ width: 1280, height: 900 })
       await page.waitForTimeout(300)
 
@@ -1604,11 +1615,13 @@ try {
       )
       await s.shot(page, "12-mobile-validation")
 
-      await menuButton(page).click()
+      // The sheet (the hamburger) keeps the navigation; Import, Export and Validation are in the
+      // file menu, which shows on phones too (agent/file-menu).
+      await navButton(page).click()
       const sheet = page.getByRole("dialog")
       await sheet.waitFor()
       await page.waitForTimeout(500)
-      // The sheet's Export is a download button with no edits and the /export link with edits:
+      // The file menu's Export is a download button with no edits and the /export link with edits:
       // decided from the session's real edit state, not from which scenarios ran before.
       const edited = await sessionHasEdits(page)
       s.entry.data.edited = edited
@@ -1619,40 +1632,61 @@ try {
           href: el.getAttribute("href"),
         })),
       )
-      s.entry.data.import = await sheet.getByRole("button", { name: "Import" }).count()
       for (const name of ["Routes", "Trips", "Stations"]) {
         assert.ok(
           s.entry.data.sheet.some((item) => item.tag === "a" && item.name.includes(name)),
           `${name} in the sheet`,
         )
       }
-      const exportItems = s.entry.data.sheet.filter(
-        (item) => item.name.replace(/\W+/gu, "") === "Export",
-      )
-      assert.equal(
-        exportItems.length,
-        1,
-        `one Export item in the sheet: ${JSON.stringify(exportItems)}`,
-      )
-      if (edited) {
-        assert.equal(exportItems[0].tag, "a", "with edits Export is a link")
-        assert.equal(exportItems[0].href, "/export")
-      } else {
-        assert.equal(exportItems[0].tag, "button", "with no edits Export is a download button")
+      for (const name of ["Export", "Import"]) {
+        assert.equal(
+          await sheet.getByRole("link", { name, exact: true }).count(),
+          0,
+          `no ${name} link in the sheet`,
+        )
+        assert.equal(
+          await sheet.getByRole("button", { name, exact: true }).count(),
+          0,
+          `no ${name} button in the sheet`,
+        )
       }
-      assert.ok(
-        s.entry.data.sheet.some((item) => item.name === BART_WARNINGS_LABEL),
-        "the Validation item in the sheet",
+      assert.equal(
+        await sheet.getByRole("link", { name: /^Validation/ }).count(),
+        0,
+        "no Validation item in the sheet",
       )
-      assert.equal(s.entry.data.import, 1, "Import in the sheet")
-      s.entry.data.layout = await itemLayout(
-        sheet.getByRole("link", { name: BART_WARNINGS_LABEL, exact: true }),
-      )
-      assert.equal(s.entry.data.layout.badge, "146")
-      assertItemFits(s.entry.data.layout, "mobile sheet 146")
       await s.shot(page, "12-mobile-sheet")
       await page.keyboard.press("Escape")
       await sheet.waitFor({ state: "detached" })
+
+      // The file menu at 390: Import, Export, Validation with its count, the badge inside the item.
+      const fileMenu = await checkMenu(page, {
+        label: BART_WARNINGS_LABEL,
+        badge: "146",
+        shot: s.shot,
+        file: "12-mobile-file-menu",
+      })
+      s.entry.data.fileMenu = fileMenu.items
+      s.entry.data.layout = fileMenu.layout
+      assertItemFits(s.entry.data.layout, "mobile file menu 146")
+      await menuButton(page).click()
+      await page.getByRole("menu", { name: "File" }).waitFor()
+      await page.waitForTimeout(300)
+      const exportItem = page
+        .getByRole("menu", { name: "File" })
+        .getByRole("menuitem", { name: /Export$/ })
+      s.entry.data.export = await exportItem.evaluate((el) => ({
+        tag: el.tagName.toLowerCase(),
+        href: el.getAttribute("href"),
+      }))
+      if (edited) {
+        assert.equal(s.entry.data.export.tag, "a", "with edits Export is a link")
+        assert.equal(s.entry.data.export.href, "/export")
+      } else {
+        assert.equal(s.entry.data.export.tag, "button", "with no edits Export is a download button")
+      }
+      await page.keyboard.press("Escape")
+      await page.getByRole("menu", { name: "File" }).waitFor({ state: "detached" })
 
       await page.setViewportSize({ width: 1280, height: 900 })
       await page.waitForTimeout(300)
@@ -2676,9 +2710,15 @@ try {
       await navButton(page).click()
       await sheet.waitFor()
       await page.waitForTimeout(500)
+      // Exact names: "Export edited feed" stays in the sheet (no other way to it on a phone).
       for (const name of ["Export", "Import", /^Validation/]) {
-        assert.equal(await sheet.getByRole("link", { name }).count(), 0, `no ${name} link`)
-        assert.equal(await sheet.getByRole("button", { name }).count(), 0, `no ${name} button`)
+        const exact = typeof name === "string"
+        assert.equal(await sheet.getByRole("link", { name, exact }).count(), 0, `no ${name} link`)
+        assert.equal(
+          await sheet.getByRole("button", { name, exact }).count(),
+          0,
+          `no ${name} button`,
+        )
       }
       await page.keyboard.press("Escape")
       await sheet.waitFor({ state: "detached", timeout: 10_000 })
@@ -9559,8 +9599,17 @@ try {
         assert.equal(items[0], "Import")
         assert.match(items[1], /Export$/)
         assert.equal(items[2], BART_WARNINGS_LABEL)
+        // The focused item's name: its aria-label, else its text without the aria-hidden icon.
         const focusedItem = () =>
-          page.evaluate(() => document.activeElement?.textContent?.trim() ?? "")
+          page.evaluate(() => {
+            const el = document.activeElement
+            if (!el) return ""
+            const label = el.getAttribute("aria-label")
+            if (label) return label
+            const copy = el.cloneNode(true)
+            for (const hidden of copy.querySelectorAll("[aria-hidden=true]")) hidden.remove()
+            return copy.textContent.trim()
+          })
         assert.equal(await focusedItem(), "Import", "focus moves in on open")
         await page.keyboard.press("ArrowDown")
         assert.match(await focusedItem(), /Export$/)
@@ -9574,7 +9623,8 @@ try {
         assert.equal(await focusedItem(), "Import")
         await page.keyboard.press("End")
         assert.match(await focusedItem(), /^Validation/)
-        // The focused item shows a highlight.
+        // The focused item shows a highlight (after its 150 ms colour transition).
+        await page.waitForTimeout(300)
         const bg = await page.evaluate(
           () => getComputedStyle(document.activeElement).backgroundColor,
         )
@@ -9629,6 +9679,11 @@ try {
     async (s) => {
       const { page } = await menuSession(false)
       s.entry.data = {}
+      // A menu left open by an earlier failed scenario would make the first click close it.
+      if (await fileMenuOf(page).count()) {
+        await page.keyboard.press("Escape")
+        await fileMenuOf(page).waitFor({ state: "detached" })
+      }
       await nav(page, "/stations/map")
       const before = page.url()
       await menuButton(page).click()
@@ -9712,8 +9767,9 @@ try {
           )
           assert.equal(await menu.getByRole("menuitem").count(), 3, `${at}: three items`)
           if (width === 320) await s.shot(page, `94-menu-320-${theme}`)
+          // Escape closes it (once: the menu closes it itself when Radix does not, see HeaderMenu).
           await page.keyboard.press("Escape")
-          await menu.waitFor({ state: "detached" })
+          await menu.waitFor({ state: "detached", timeout: 5_000 })
           // The sheet: navigation, GitHub, Docs and theme only.
           await navButton(page).click()
           const sheet = page.getByRole("dialog")
@@ -9733,7 +9789,8 @@ try {
             `${at}: no Validation in the sheet`,
           )
           assert.ok(
-            names.some((name) => /^Routes/.test(name)),
+            // The sheet's links start with their icon (🚌 Routes).
+            names.some((name) => /Routes$/.test(name)),
             `${at}: Navigation is in the sheet`,
           )
           if (width === 390) await s.shot(page, `94-sheet-390-${theme}`)
