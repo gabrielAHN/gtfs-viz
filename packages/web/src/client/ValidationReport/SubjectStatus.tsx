@@ -1,24 +1,30 @@
 // The validation status of a selection (a trip with its shape, a stop with the stops under it, a
 // station with its parts and pathways, a route, a service, a pathway): "Validation: no issues" or its
 // counts, with a disclosure listing the notices and links to the Validation page: each notice opens
-// there with its row selected and its panel open (notice=<key>). Shows nothing when the dataset was
-// not validated. A URL with noticeCode and noticeSubject (the Open links the Validation page no
-// longer has) still opens the status that lists that notice with it first.
-import { useMemo, useState } from "react"
+// there with its row selected and its preview open (notice=<key>). Shows nothing when the dataset
+// was not validated. Arriving from a notice's Open link on the Validation page (noticeCode,
+// noticeSubject, noticeKey in the URL), the status that lists the notice opens with it first and
+// shows its warning, with Check again: it validates the notice's subjects again (after an edit) and
+// says whether the notice is still found.
+import { useEffect, useMemo, useRef, useState } from "react"
 import { Link, useRouterState } from "@tanstack/react-router"
 import { useQuery } from "@tanstack/react-query"
 import { BiChevronDown, BiChevronUp } from "react-icons/bi"
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { useDuckDB } from "@/context/duckdb.client"
 import { isCliSession } from "@/lib/cli/isCliSession"
 import { cn } from "@/lib/utils"
 import {
   codeTitle,
+  entityKey,
+  noticeSubjects,
   subjectLabel,
   type EntityRef,
   type NoticeRow,
   type Severity,
 } from "@/lib/gtfs-validation"
+import { canRecheck, recheckSubjects } from "@/lib/gtfs-validation/recheck"
 import { useRecheckState } from "@/lib/gtfs-validation/recheckState"
 import { noticeKey } from "@/lib/gtfs-validation/noticeKey"
 import { focusedStopTimeRows } from "@/lib/gtfs-validation/tripNoticeMarks"
@@ -26,6 +32,7 @@ import { useValidationStatus } from "@/lib/gtfs-validation/status"
 import {
   MAX_LISTED_NOTICES,
   focusApplies,
+  focusedNotice,
   groupSubjectNotices,
   listedSections,
   otherSubjectText,
@@ -39,6 +46,7 @@ import {
   validationPageSearch,
   type NoticeFocus,
 } from "@/lib/gtfs-validation/subjectStatus"
+import NoticeWarning from "./NoticeWarning"
 
 const SEVERITY_LABELS: Record<Severity, string> = {
   ERROR: "Error",
@@ -113,9 +121,107 @@ const useNoticeFocus = (): NoticeFocus | null => {
   const subject = useRouterState({
     select: (state) => (state.location.search as any)?.noticeSubject,
   })
+  const key = useRouterState({ select: (state) => (state.location.search as any)?.noticeKey })
   return useMemo(
-    () => parseNoticeFocus({ noticeCode: code, noticeSubject: subject }),
-    [code, subject],
+    () => parseNoticeFocus({ noticeCode: code, noticeSubject: subject, noticeKey: key }),
+    [code, subject, key],
+  )
+}
+
+// The notice each focus stood for when a view first listed it. Kept here, not in the component: a
+// save reloads the view, and once its recheck no longer finds the notice the warning still shows
+// it, marked fixed. Keyed by the dataset's label too, so another feed's notice never stands for it.
+const arrivedNotices = new Map<string, NoticeRow>()
+
+type CheckState = "idle" | "checking" | "done"
+
+// The warning of the notice the view was opened for, above the status: the notice as it is now or,
+// once it is no longer found, as it was. Check again validates the notice's subjects again; a save
+// of them does too (recheck.ts), and either says when the notice is no longer found.
+function FocusedNoticeWarning({
+  notice,
+  found,
+  subject,
+}: {
+  notice: NoticeRow
+  // Whether the stored validation still has the notice.
+  found: boolean
+  subject: EntityRef
+}) {
+  const { conn } = useDuckDB() ?? {}
+  const stored = useValidationStatus()
+  const { running, lastError } = useRecheckState()
+  const [check, setCheck] = useState<CheckState>("idle")
+  const busy = check === "checking" || running > 0
+  const canCheck = !!conn && canRecheck(stored)
+  const result = busy
+    ? "checking"
+    : !found
+      ? "fixed"
+      : check === "done"
+        ? lastError
+          ? "error"
+          : "still"
+        : "idle"
+  // Into view when it first shows (it sits under the selection's fields, which can scroll).
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    box.current?.scrollIntoView({ block: "nearest" })
+  }, [])
+  const checkAgain = async () => {
+    setCheck("checking")
+    try {
+      await recheckSubjects(conn, noticeSubjects(notice))
+    } finally {
+      setCheck("done")
+    }
+  }
+  return (
+    <div ref={box} className="mb-2 scroll-my-2" data-notice-landing>
+      <NoticeWarning
+        notice={notice}
+        fields
+        className="rounded-md border border-l-4 border-l-primary/60 bg-muted/20 p-3"
+      >
+        <div
+          className="flex flex-wrap items-center gap-x-3 gap-y-2"
+          data-testid="notice-check"
+          data-result={result}
+        >
+          {canCheck && found && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-8"
+              disabled={busy}
+              onClick={checkAgain}
+            >
+              {busy ? "Checking…" : "Check again"}
+            </Button>
+          )}
+          <p className="text-xs" aria-live="polite" data-testid="notice-check-result">
+            {result === "fixed"
+              ? "Fixed: validation no longer finds this notice."
+              : result === "still"
+                ? "Still found: the edit has not fixed it yet."
+                : result === "error"
+                  ? `Could not check again: ${lastError}`
+                  : result === "idle" && canCheck
+                    ? "After an edit, check again to see whether it is fixed."
+                    : null}
+          </p>
+          <ValidationLink
+            subject={subject}
+            code={notice.code}
+            notice={found ? noticeKey(notice) : undefined}
+            className="text-xs font-medium"
+          >
+            See on the Validation page
+          </ValidationLink>
+        </div>
+      </NoticeWarning>
+    </div>
   )
 }
 
@@ -152,6 +258,18 @@ export default function SubjectStatus({
   const focused = focusApplies(allSections, focus)
   const open = toggled ?? focused
 
+  // The linked notice as it is now or, once it is no longer found, as the view first showed it.
+  const current = useMemo(() => focusedNotice(allSections, focus), [allSections, focus])
+  const focusId = focus
+    ? [stored?.label ?? "", focus.code, entityKey(focus.subject), focus.key ?? ""].join("\u0000")
+    : null
+  if (focusId && current && !arrivedNotices.has(focusId)) arrivedNotices.set(focusId, current)
+  const linked = focusId ? (current ?? arrivedNotices.get(focusId) ?? null) : null
+  const warning =
+    linked && focus ? (
+      <FocusedNoticeWarning notice={linked} found={current !== null} subject={focus.subject} />
+    ) : null
+
   const text = subjectStatusText(found)
   if (!text) return null
   const primary = refs[0]
@@ -165,10 +283,13 @@ export default function SubjectStatus({
 
   if (found.state !== "issues") {
     return (
-      <div className={base} data-validation-status data-state={found.state}>
-        <span className="text-muted-foreground">{text}</span>
-        {checking}
-      </div>
+      <>
+        {warning}
+        <div className={base} data-validation-status data-state={found.state}>
+          <span className="text-muted-foreground">{text}</span>
+          {checking}
+        </div>
+      </>
     )
   }
 
@@ -179,51 +300,54 @@ export default function SubjectStatus({
     subjects.find((s) => s.kind === ref.kind && s.id === ref.id)?.label ?? subjectLabel(ref)
 
   return (
-    <div
-      className={base}
-      data-validation-status
-      data-state="issues"
-      data-notice-focus={focused ? `${focus!.code}` : undefined}
-    >
-      <button
-        type="button"
-        className="flex w-full items-center justify-between gap-2 text-left font-medium"
-        aria-expanded={open}
-        onClick={() => setToggled(!open)}
+    <>
+      {warning}
+      <div
+        className={base}
+        data-validation-status
+        data-state="issues"
+        data-notice-focus={focused ? `${focus!.code}` : undefined}
       >
-        <span>
-          {text}
-          {checking}
-        </span>
-        {open ? (
-          <BiChevronUp className="h-4 w-4 shrink-0" />
-        ) : (
-          <BiChevronDown className="h-4 w-4 shrink-0" />
-        )}
-      </button>
-      {open && (
-        <div className="mt-2 space-y-2">
-          {sections.map((section) => (
-            <div key={`${section.ref.kind}:${section.ref.id}`} className="space-y-1">
-              {grouped && <div className="font-medium">{labelOf(section.ref)}</div>}
-              <ul className="space-y-1">
-                {section.shown.map((notice, index) => (
-                  <NoticeItem key={index} notice={notice} subject={section.ref} />
-                ))}
-              </ul>
-            </div>
-          ))}
-          {total > listed && (
-            <p className="text-muted-foreground">
-              and {(total - listed).toLocaleString("en-US")} more
-            </p>
+        <button
+          type="button"
+          className="flex w-full items-center justify-between gap-2 text-left font-medium"
+          aria-expanded={open}
+          onClick={() => setToggled(!open)}
+        >
+          <span>
+            {text}
+            {checking}
+          </span>
+          {open ? (
+            <BiChevronUp className="h-4 w-4 shrink-0" />
+          ) : (
+            <BiChevronDown className="h-4 w-4 shrink-0" />
           )}
-          <ValidationLink subject={primary} className="inline-block font-medium">
-            See on the Validation page
-          </ValidationLink>
-        </div>
-      )}
-    </div>
+        </button>
+        {open && (
+          <div className="mt-2 space-y-2">
+            {sections.map((section) => (
+              <div key={`${section.ref.kind}:${section.ref.id}`} className="space-y-1">
+                {grouped && <div className="font-medium">{labelOf(section.ref)}</div>}
+                <ul className="space-y-1">
+                  {section.shown.map((notice, index) => (
+                    <NoticeItem key={index} notice={notice} subject={section.ref} />
+                  ))}
+                </ul>
+              </div>
+            ))}
+            {total > listed && (
+              <p className="text-muted-foreground">
+                and {(total - listed).toLocaleString("en-US")} more
+              </p>
+            )}
+            <ValidationLink subject={primary} className="inline-block font-medium">
+              See on the Validation page
+            </ValidationLink>
+          </div>
+        )}
+      </div>
+    </>
   )
 }
 
