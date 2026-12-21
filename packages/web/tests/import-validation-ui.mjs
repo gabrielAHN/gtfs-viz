@@ -3588,9 +3588,8 @@ try {
       .innerText()
       .then((t) => t.replace(/\s+/g, " "))
 
-  // agent/validation-inline: the Validation page has no Open links any more, but a view still
-  // honours a URL carrying a notice (noticeCode, noticeSubject: SubjectStatus opens the status
-  // listing it first, the views mark its fields). Checks that `code` lists `subject` on the
+  // agent/validation-inline: a view honours a URL carrying a notice (noticeCode, noticeSubject:
+  // SubjectStatus keeps the status closed, listing it first; the views mark its fields). Checks that `code` lists `subject` on the
   // Validation page, then arrives at `path` with the notice in the URL, the landing the Open link
   // built at 9a61692 (as recorded by the runs of that build). Returns the URL arrived at.
   const arriveFrom = async (page, code, subject, path) => {
@@ -5932,7 +5931,10 @@ try {
       const landing = page.locator("[data-validation-status][data-notice-focus]:visible").first()
       if (!opened && (await landing.count())) {
         const toggle = landing.locator("button[aria-expanded]").first()
-        if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click()
+        // The landing may have rendered after this poll's shownStatuses: read it before the click.
+        const expanded = await toggle.getAttribute("aria-expanded")
+        arrived ??= expanded
+        if (expanded === "false") await toggle.click()
         opened = true
       }
       await page.waitForTimeout(500)
