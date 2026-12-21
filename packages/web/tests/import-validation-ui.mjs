@@ -164,6 +164,18 @@
 //     shrinks it; refused links (credentials, other schemes) explained with no request; a signed
 //     link's query only in the field and its download; the six Example Datasets links downloaded
 //     through the field (real network; GTFS_URL_NETWORK=0 skips that part)
+//   84 a service with no calendar.txt row (agent/dates-only; helpers/dates-only-feed.mjs): First and
+//     Last date come from its valid dates; a value that is no GTFS date (2026-13-01, 2026-12-25,
+//     2026010) is never one of them and is listed as written, marked; 1280 and 390
+//   85-89 a notice row on the Validation page opens in place (agent/validation-inline): the warning,
+//     the feed rows at fault (marked, the field at fault highlighted) and a map when it applies; no
+//     Open column, no navigation: 85 selection by mouse and keyboard, one open per table, maps of stop
+//     times, shapes and stops; 86 two trips side by side and a row notice; 87 calendar notices with
+//     the strip, route fields; 88 a notice about no row, and a platform's status link opening its
+//     notice expanded, in view and focused; 89 390 and 1280 px, light and dark
+//   90-94 the header's file button (agent/file-menu): the feed's name (cut with an ellipsis, the full
+//     name in its accessible name and tooltip), its dropdown (Import, Export, Validation with the
+//     count) by mouse and keyboard, Escape closing it at once, the phone sheet with navigation only
 // Writes <out>/result.json, the screenshots and the downloaded report files.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
