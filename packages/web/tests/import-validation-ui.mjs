@@ -1,8 +1,9 @@
 // Clicks through the validation flow of the real web app (Vite dev server, headless Chromium) and
 // saves screenshots for visual review: every browser import validates first behind one progress bar
 // (with Skip validation and Cancel), the slim header with its file menu (Import, Export, Validation), the
-// Validation page with the troubled rows (each opens a short preview: the warning and an Open link to the
-// page that shows it, which shows the warning with Check again), each selection's validation status,
+// Validation page with the troubled rows (each opens a preview: the warning, an Open link to the page
+// that shows it, and the feed rows, calendar or map, one view at a time), each selection's validation
+// status (closed, one line a notice),
 // the recheck on save, and the report a failed import opens. Not part of `yarn test`: it needs a
 // staged gtfs extension repository with validation and the broken-feed zips.
 //
@@ -157,10 +158,10 @@
 //   84 a service with no calendar.txt row (agent/dates-only; helpers/dates-only-feed.mjs): First and
 //     Last date come from its valid dates; a value that is no GTFS date (2026-13-01, 2026-12-25,
 //     2026010) is never one of them and is listed as written, marked; 1280 and 390
-//   85-89 a notice row on the Validation page opens a short preview (agent/notice-landing): the
-//     warning and an Open link, or why no page shows it; no feed rows, no map: 85 selection by mouse
-//     and keyboard, one preview per table, nothing navigates until Open; 86 Open lands on the platform
-//     with the notice's warning (its values, Check again: still found; an edit that fixes it: fixed);
+//   85-89 a notice row on the Validation page opens a preview (agent/notice-landing): the warning, an
+//     Open link (or why no page shows it) and the feed rows and map behind Table/Map tabs: 85 selection
+//     by mouse and keyboard, one preview per table, the tabs, nothing navigates until Open; 86 Open lands
+//     on the platform, its section closed, the notice its one line (an edit that fixes it: fixed);
 //     87 a notice no page shows says why; 88 a platform's status link opening its notice's preview, in
 //     view and focused; 89 the preview and the landing warning at 390 and 1280 px, light and dark
 //   90-94 the header's file button (agent/file-menu): the feed's name (cut with an ellipsis, the full
@@ -506,19 +507,23 @@ const assertPreview = (preview, code) => {
   assert.ok(preview.links <= 1, `${code}: at most the Open link (${preview.links})`)
 }
 
-// The warning the page an Open link lands on shows in the selection's status (SubjectStatus), with
-// Check again; null until it shows.
+// The notice the page an Open link lands on: listed first in the selection's validation section
+// (SubjectStatus, data-notice-focus), which stays closed on arrival and lists each notice as its error
+// line. Notes whether the section was closed, opens it and reads the notice's line.
+const landingSection = (page) =>
+  page.locator("[data-validation-status][data-notice-focus]:visible").first()
 const landingWarning = (page) =>
   page.locator("[data-notice-landing]:visible [data-testid=notice-warning]").first()
 const readLandingWarning = async (page, timeout = 60_000) => {
+  const section = landingSection(page)
+  await section.waitFor({ timeout })
+  const toggle = section.locator("button[aria-expanded]").first()
+  const closed = (await toggle.getAttribute("aria-expanded")) === "false"
+  if (closed) await toggle.click()
   const warning = landingWarning(page)
   await warning.waitFor({ timeout })
-  return warning.evaluate((el) => {
+  const read = await warning.evaluate((el) => {
     const text = (sel) => el.querySelector(sel)?.textContent.replace(/\s+/g, " ").trim() ?? null
-    const check = el.querySelector("[data-testid=notice-check]")
-    const button = [...el.querySelectorAll("button")].find((b) =>
-      /^(Check again|Checking…)$/.test(b.textContent.trim()),
-    )
     const back = [...el.querySelectorAll("a[href]")].find((a) =>
       a.textContent.includes("See on the Validation page"),
     )
@@ -527,27 +532,20 @@ const readLandingWarning = async (page, timeout = 60_000) => {
       severity: text("[data-testid=notice-severity]") ?? el.getAttribute("data-severity"),
       title: text("[data-testid=notice-title]"),
       description: text("[data-testid=notice-description]"),
-      fields: [...el.querySelectorAll("[data-testid=notice-fields] [data-field]")].map((d) =>
-        d.getAttribute("data-field"),
-      ),
-      values: Object.fromEntries(
-        [...el.querySelectorAll("[data-testid=notice-fields] [data-field]")].map((d) => [
-          d.getAttribute("data-field"),
-          d.querySelector("dd")?.textContent ?? null,
-        ]),
-      ),
-      panel: el.querySelector("[data-testid=notice-panel]")?.getAttribute("data-state") ?? null,
-      tables: el.querySelectorAll("[data-testid=notice-in-feed] table").length,
-      map: !!el.querySelector("[data-testid=notice-map]"),
-      result: check?.getAttribute("data-result") ?? null,
-      resultText: text("[data-testid=notice-check-result]"),
-      button: button ? { text: button.textContent.trim(), disabled: button.disabled } : null,
+      // The notice's line as shown: the error, what else it is about, its link.
+      line: el.closest("li")?.innerText.replace(/\s+/g, " ").trim() ?? null,
+      // Nothing more than the error: no details, no rows, no map, no Check again.
+      more: el.querySelectorAll(
+        "[data-testid=notice-panel], [data-testid=notice-details-toggle], [data-testid=notice-check], table, canvas",
+      ).length,
+      fixed: !!el.closest("li")?.querySelector("[data-testid=notice-fixed]"),
       back: back?.getAttribute("href") ?? null,
       width: Math.round(box.width),
       right: Math.round(box.right),
       inView: box.top < innerHeight && box.bottom > 0,
     }
   })
+  return { ...read, closed }
 }
 // The Open links of `code`'s notices on the page, row by row (each row's preview): { name, href,
 // note } for a row a page shows, null for one none does. Leaves the last preview open.
@@ -602,19 +600,6 @@ const withoutKey = (search) => {
   params.delete("noticeKey")
   const rest = params.toString()
   return rest ? `?${rest}` : ""
-}
-
-// The landing warning once its check says `result` (fixed, still, error, idle).
-const landingResult = async (page, result, timeout = 120_000) => {
-  await page.waitForFunction(
-    (expected) =>
-      [...document.querySelectorAll("[data-notice-landing] [data-testid=notice-check]")].some(
-        (el) => el.getAttribute("data-result") === expected,
-      ),
-    result,
-    { timeout },
-  )
-  return readLandingWarning(page)
 }
 
 const validationPage = async (page, search = "") => {
@@ -1287,7 +1272,9 @@ try {
       assert.equal(platformUrl.searchParams.get("selectedNodeId"), "K10-1")
       assert.equal(platform.href, platformUrl.pathname + platformUrl.search)
       assert.equal(s.entry.data.platform.warning.title, "Stops too close")
-      assert.equal(s.entry.data.platform.warning.values.stopId1, "K10-1")
+      assert.match(s.entry.data.platform.warning.line, /with stop K10-2/)
+      assert.ok(s.entry.data.platform.warning.closed, "the section is closed on arrival")
+      assert.equal(s.entry.data.platform.warning.more, 0, "just the notice's line")
       await s.shot(page, "2-open-platform")
 
       // A trip: the trips table with the trip selected.
@@ -1307,7 +1294,7 @@ try {
         s.entry.data.trip.warning.title,
         codeTitleOf("trip_headsign_matches_intermediate_stop"),
       )
-      // Opened from its Open link the status is open, listing the notices after the counts.
+      // Opened from its Open link the status lists the notices after the counts once opened.
       assert.match(s.entry.data.trip.status, /^Validation: \d+ infos?\b/)
       await s.shot(page, "2-open-trip")
 
@@ -3663,7 +3650,8 @@ try {
         const landing = await landed(page, ready)
         const warning = await readLandingWarning(page)
         assert.equal(warning.title, codeTitleOf(code), `${key}: the notice's warning`)
-        assert.equal(warning.result, "idle", `${key}: Check again offered`)
+        assert.ok(warning.closed, `${key}: the section is closed on arrival`)
+        assert.equal(warning.more, 0, `${key}: just the notice's line`)
         s.entry.data[key] = {
           href,
           landed: url.pathname + url.search,
@@ -3883,9 +3871,8 @@ try {
         const line = statusLine(page)
         await line.waitFor({ timeout: 60_000 })
         await line.getByRole("button").first().click()
-        // The notice's warning in the section, opened on its details: its link to the Validation page.
+        // The notice's line in the section: its link to the Validation page.
         const item = line.locator(`[data-notice-item=${code}]`).first()
-        await item.getByTestId("notice-details-toggle").click()
         const link = item.getByRole("link", { name: "See on the Validation page" })
         await link.waitFor()
         const href = await link.getAttribute("href")
@@ -5155,7 +5142,8 @@ try {
       assert.equal(await page.locator("[data-compare-trip]").count(), 0)
       s.entry.data.warning = await readLandingWarning(page)
       assert.equal(s.entry.data.warning.title, codeTitleOf("duplicate_trips"))
-      assert.equal(s.entry.data.warning.values.tripId1, "T1")
+      assert.ok(s.entry.data.warning.closed, "the section is closed on arrival")
+      assert.equal(s.entry.data.warning.more, 0, "just the notice's line")
       s.entry.data.landed = url.pathname + url.search
       await s.shot(page, "40-landed")
       await context.close()
@@ -5926,14 +5914,22 @@ try {
       })),
     )
 
-  // Waits until a status lists `code` for `subject` ("kind:id") without a click; returns that status.
+  // Waits until a status lists `code` for `subject` ("kind:id"); returns that status. The landing's
+  // status (data-notice-focus) is closed on arrival: it checks that and opens it.
   const statusListing = async (page, code, subject, timeout = 60_000) => {
     const item = `${subject} ${code}`
     let statuses = []
+    let opened = false
     for (let waited = 0; waited <= timeout; waited += 500) {
       statuses = await shownStatuses(page)
       const found = statuses.find((status) => status.items.includes(item))
       if (found) return found
+      const landing = page.locator("[data-validation-status][data-notice-focus]:visible").first()
+      if (!opened && (await landing.count())) {
+        const toggle = landing.locator("button[aria-expanded]").first()
+        if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click()
+        opened = true
+      }
       await page.waitForTimeout(500)
     }
     assert.fail(`no status lists ${item} on arrival: ${JSON.stringify(statuses).slice(0, 600)}`)
@@ -7653,7 +7649,7 @@ try {
   const linksMarkSession = () => markSession("notice-views-links", () => linksFeedZip())
 
   await scenario(
-    "75 a stop-time pair notice lands on the trip's Timetable with both rows marked, after the notice's details",
+    "75 a stop-time pair notice lands on the trip's Timetable with both rows marked and in view",
     async (s) => {
       const { page } = await mapMarkSession()
       const code = "fast_travel_between_far_stops"
@@ -7679,18 +7675,13 @@ try {
         found.filter((mark) => mark.kind === "stop-time").map((mark) => mark.sequence),
         ["1", "10"],
       )
-      // On arrival the validation section is open on the notice's details, in view; the rows the
-      // page marks follow it, together on screen once scrolled to.
-      d.warning = await readLandingWarning(page)
-      assert.ok(d.warning.inView, "the notice's details are in view on arrival")
-      await marks(page, code)
-        .first()
-        .evaluate((el) => el.scrollIntoView({ block: "center" }))
-      await page.waitForTimeout(300)
-      d.scrolled = (await awaitMarks(page, code, 2)).map((mark) => mark.inViewport)
-      assert.ok(d.scrolled.every(Boolean), `both rows in the viewport together: ${d.scrolled}`)
+      // The validation section above is closed on arrival: the rows the page marks are in view.
+      assert.ok(
+        found.every((mark) => mark.inViewport),
+        "both rows in the viewport on arrival",
+      )
       assert.equal(found[0].icon, "Warning: Fast travel between far stops")
-      // The status panel is unchanged: it lists the notice, open, on arrival.
+      // The status lists the notice once opened.
       await statusListing(page, code, "trip:TF")
       d.looks = await markLooks(s, page, code, "75-pair")
     },
@@ -7721,10 +7712,7 @@ try {
       assert.ok(card, "the map card is marked")
       assert.match(card.text, /Stop G3/)
       assert.match(card.text, /shape SA/)
-      // On arrival the validation section is open on the notice's details, in view; the map card the
-      // page marks follows it.
-      d.warning = await readLandingWarning(page)
-      assert.ok(d.warning.inView, "the notice's details are in view on arrival")
+      assert.ok(card.inViewport, "the map card is in the viewport on arrival")
       // The card draws the stop and the shape (a map canvas) and says which ids it marks.
       const preview = page.locator('[data-notice-highlight][data-notice-mark="map"]').first()
       await preview.locator("canvas").first().waitFor({ timeout: 60_000 })
@@ -8129,6 +8117,34 @@ try {
         // ---- expired_calendar: the end date, marked "Ended 30 Jun 2026" -----------------------
         {
           const code = "expired_calendar"
+          // Its preview on the Validation page: the rows, or the service's calendar, one at a time.
+          {
+            await openPreview(page, code, 0)
+            const preview = noticeTable(page, code).getByTestId("notice-preview")
+            await preview.getByTestId("notice-view-calendar").waitFor({ timeout: 60_000 })
+            const view = () =>
+              preview.evaluate((el) => ({
+                view: el.querySelector("[data-testid=notice-panel]")?.getAttribute("data-view"),
+                tabs: [...el.querySelectorAll("[role=tab]")].map((tab) => tab.textContent.trim()),
+                strips: [...el.querySelectorAll("[data-service-calendar]")].filter(
+                  (strip) => strip.getBoundingClientRect().height > 0,
+                ).length,
+                tables: [...el.querySelectorAll("table")].filter(
+                  (table) => table.getBoundingClientRect().height > 0,
+                ).length,
+              }))
+            d.expiredPreview = { table: await view() }
+            assert.deepEqual(d.expiredPreview.table.tabs, ["Table", "Calendar"])
+            assert.equal(d.expiredPreview.table.view, "table")
+            assert.equal(d.expiredPreview.table.strips, 0, "the calendar waits behind its tab")
+            assert.ok(d.expiredPreview.table.tables >= 1, "the rows")
+            await preview.getByTestId("notice-view-calendar").click()
+            await preview.locator("[data-service-calendar]").first().waitFor({ timeout: 30_000 })
+            d.expiredPreview.calendar = await view()
+            assert.equal(d.expiredPreview.calendar.strips, 1, "the service's calendar")
+            assert.equal(d.expiredPreview.calendar.tables, 0, "the rows wait behind their tab")
+            await s.shot(page, "73-preview-calendar")
+          }
           const { href, url } = await arriveFrom(
             page,
             code,
@@ -8142,19 +8158,33 @@ try {
           await landed(page, /SERVICE SV_OLD/)
           await page.locator("[data-service-calendar]:visible").first().waitFor({ timeout: 60_000 })
           const strip = (d.expired = await readStrip(page))
-          // The section under it opens on the notice without a second calendar strip.
-          await landingWarning(page)
-            .locator("[data-testid=notice-panel][data-state=ready]")
-            .waitFor({ timeout: 60_000 })
-          d.expiredSection = await page
-            .locator("[data-validation-status]:visible")
-            .first()
-            .evaluate((el) => ({
-              strips: el.querySelectorAll("[data-service-calendar]").length,
-              height: Math.round(el.getBoundingClientRect().height),
-            }))
-          assert.equal(d.expiredSection.strips, 0, "no second calendar strip in the section")
-          assert.ok(d.expiredSection.height <= 300, `the section: ${d.expiredSection.height}px`)
+          // The section under it is closed on arrival, one line; opened, the notice is its error line.
+          const section = async () =>
+            page
+              .locator("[data-validation-status]:visible")
+              .first()
+              .evaluate((el) => ({
+                expanded: el.querySelector("button[aria-expanded]")?.getAttribute("aria-expanded"),
+                strips: el.querySelectorAll("[data-service-calendar]").length,
+                tables: el.querySelectorAll("table").length,
+                height: Math.round(el.getBoundingClientRect().height),
+              }))
+          d.expiredSection = { arrival: await section() }
+          assert.equal(d.expiredSection.arrival.expanded, "false", "closed on arrival")
+          assert.ok(
+            d.expiredSection.arrival.height <= 48,
+            `one line: ${d.expiredSection.arrival.height}px`,
+          )
+          d.expiredSection.warning = await readLandingWarning(page)
+          assert.equal(d.expiredSection.warning.title, codeTitleOf(code))
+          assert.equal(d.expiredSection.warning.more, 0, "just the notice's line")
+          d.expiredSection.open = await section()
+          assert.equal(d.expiredSection.open.strips, 0, "no second calendar strip")
+          assert.equal(d.expiredSection.open.tables, 0, "no rows")
+          assert.ok(
+            d.expiredSection.open.height <= 120,
+            `the section: ${d.expiredSection.open.height}px`,
+          )
           assert.match(strip.start, /^Start 1 Jan 2026$/)
           assert.deepEqual(strip.startTime, {
             datetime: "2026-01-01",
@@ -9966,19 +9996,19 @@ try {
   )
   // --- end agent/file-menu ---
   // --- agent/notice-landing scenarios ---
-  // 85-89 (round 10): the Validation page is a reference. Selecting a notice row (its Subject
-  // button, or the row) opens a short preview under it: the warning (severity, title, one-line
-  // description) and an Open link to the page that shows the notice, or why no page does; no feed
-  // rows and no map. The page the link opens shows the notice's warning in the selection's status
-  // with its values and Check again, which validates the notice's subjects again after an edit.
-  //   85 BART: the preview by mouse and keyboard, one per table, short, no navigation until Open
-  //   86 BART: Open lands on the platform with the warning; Check again says still found; an edit
-  //      that fixes it says fixed
+  // 85-89: selecting a notice row on the Validation page (its Subject button, or the row) opens a
+  // preview under it: the warning (severity, title, one-line description), an Open link to the page
+  // that shows the notice (or why no page does), and the feed rows at fault, the service's calendar or
+  // a map, one at a time behind tabs. The page the link opens marks what the notice is about; its
+  // validation section stays closed, the notice its error line once opened.
+  //   85 BART: the preview by mouse and keyboard, one per table, the Table/Map tabs, no navigation
+  //   86 BART: Open lands on the platform, the section closed, the notice one line; an edit that fixes
+  //      it leaves it listed, marked fixed
   //   87 BART: notices no page shows say why (a column of a file, a shape no trip uses)
   //   88 BART: a platform's status link opens its notice's preview, in view and focused
   //   89 the preview and the landing warning at 390 and 1280 px, light and dark
   await scenario(
-    "85 a selected notice shows a preview: the warning, an Open link, the rows at fault and a map; mouse and keyboard, one per table, nothing navigates until Open",
+    "85 a selected notice shows a preview: the warning, an Open link, the rows at fault and a map behind Table and Map tabs; mouse and keyboard, one per table, nothing navigates until Open",
     async (s) => {
       const d = (s.entry.data = {})
       const { page } = await bartSession()
@@ -9998,16 +10028,26 @@ try {
       assert.equal(href.searchParams.get("noticeCode"), "stops_too_close")
       assert.equal(href.searchParams.get("noticeSubject"), "stop:K10-1")
       assert.match(href.searchParams.get("noticeKey") ?? "", /^[0-9a-z]{1,7}$/)
-      // The rows at fault and the map, on the Validation page.
-      await noticeTable(page, "stops_too_close")
-        .locator("[data-testid=notice-preview] [data-testid=notice-panel][data-state=ready]")
+      // The rows at fault, then the map behind its tab: one view at a time.
+      const preview = noticeTable(page, "stops_too_close").getByTestId("notice-preview")
+      await preview
+        .locator("[data-testid=notice-panel][data-state=ready]")
         .waitFor({ timeout: 60_000 })
+      await preview.getByTestId("notice-view-map").waitFor({ timeout: 60_000 })
+      d.tabs = await preview.getByRole("tab").allInnerTexts()
+      assert.deepEqual(d.tabs, ["Table", "Map"])
       d.platformRows = await readPreview(page, "stops_too_close")
       assert.equal(d.platformRows.feedRows, 2, `the two stops' rows: ${d.platformRows.feedRows}`)
-      assert.ok(d.platformRows.map, "the map")
+      assert.equal(d.platformRows.map, false, "the map waits behind its tab")
+      await s.shot(page, "85-preview")
+      await preview.getByTestId("notice-view-map").click()
+      await preview.locator("[data-testid=notice-map] canvas").first().waitFor({ timeout: 60_000 })
+      d.platformMap = await readPreview(page, "stops_too_close")
+      assert.ok(d.platformMap.map, "the map")
+      assert.equal(d.platformMap.feedRows, 0, "the rows wait behind their tab")
+      await s.shot(page, "85-preview-map")
       assert.equal(new URL(page.url()).pathname, "/validation", "no navigation")
       d.tablesOpen = await noOpenColumn(page)
-      await s.shot(page, "85-preview")
 
       // The keyboard: another row's button opens its preview and closes the first (one per table).
       const second = inlineSelect(page, "stops_too_close", 1)
@@ -10039,7 +10079,7 @@ try {
   )
 
   await scenario(
-    "86 Open lands on the platform with the notice's warning in its status; Check again says still found, and an edit that fixes the notice says fixed",
+    "86 Open lands on the platform with its validation section closed, the notice one line; an edit that fixes the notice leaves it listed, marked fixed",
     async (s) => {
       const d = (s.entry.data = {})
       const { page, context } = await openApp()
@@ -10053,22 +10093,17 @@ try {
         assert.equal(url.pathname, "/stations/parts/map")
         assert.match(url.searchParams.get("noticeKey") ?? "", /^[0-9a-z]{1,7}$/)
         d.warning = await readLandingWarning(page)
+        assert.ok(d.warning.closed, "the section is closed on arrival")
         assert.equal(d.warning.title, "Stops too close")
         assert.match(d.warning.severity, /^(Error|Warning|Info)$/)
         assert.ok(d.warning.description, "the description")
-        assert.ok(d.warning.fields.length >= 2, `the notice's values: ${d.warning.fields}`)
-        assert.equal(d.warning.result, "idle")
-        assert.deepEqual(d.warning.button, { text: "Check again", disabled: false })
+        assert.equal(
+          d.warning.more,
+          0,
+          "just the notice's line: no values, rows, map or Check again",
+        )
         assert.match(d.warning.back ?? "", /notice=[0-9a-z]{1,7}/)
-        assert.ok(d.warning.inView, "the warning is in view")
-        // Open on its details: the feed rows at fault and the map.
-        await landingWarning(page)
-          .locator("[data-testid=notice-panel][data-state=ready]")
-          .waitFor({ timeout: 60_000 })
-        d.details = await readLandingWarning(page)
-        assert.ok(d.details.tables >= 1, `the feed rows: ${d.details.tables}`)
-        assert.ok(d.details.map, "the map")
-        // The warning scrolls with the platform's fields (MapClickPopup details): they keep their room.
+        // The section scrolls with the platform's fields (MapClickPopup details): they keep their room.
         d.popup = await landingWarning(page).evaluate((el) => {
           const box = el.closest(".overflow-y-auto").getBoundingClientRect()
           return { height: Math.round(box.height), top: Math.round(box.top) }
@@ -10076,14 +10111,8 @@ try {
         assert.ok(d.popup.height >= 200, `the fields' area keeps its height: ${d.popup.height}`)
         await s.shot(page, "86-landed")
 
-        // Check again with no edit: the notice is still found.
-        await landingWarning(page).getByRole("button", { name: "Check again" }).click()
-        d.still = await landingResult(page, "still")
-        assert.match(d.still.resultText, /^Still found/)
-        await s.shot(page, "86-still")
-
         // An edit on the same page that fixes it: K10-1 moves about 110 m north of K10-2. The save
-        // rechecks K10-1 by itself, and the warning says the notice is no longer found.
+        // rechecks K10-1 by itself, and the section lists the notice, marked fixed.
         await page.getByRole("button", { name: "Edit", exact: true }).first().click()
         const dialog = page.getByRole("dialog")
         await dialog.waitFor()
@@ -10110,10 +10139,15 @@ try {
         }
         await s.shot(page, "86-after-save")
         assert.equal(d.left.length, 0, `no stops_too_close about K10-1: ${JSON.stringify(d.left)}`)
-        d.fixed = await landingResult(page, "fixed", 15_000)
-        assert.equal(d.fixed.title, "Stops too close", "the warning stays, as it was")
-        assert.equal(d.fixed.resultText, "Fixed: validation no longer finds this notice.")
-        assert.equal(d.fixed.button, null, "nothing left to check")
+        // The save reloads the view: the section is closed again; opened, it lists the notice, fixed.
+        for (let waited = 0; waited <= 15_000; waited += 500) {
+          d.fixed = await readLandingWarning(page)
+          if (d.fixed.fixed) break
+          await page.waitForTimeout(500)
+        }
+        assert.equal(d.fixed.title, "Stops too close", "the notice stays, as it was")
+        assert.ok(d.fixed.fixed, "marked fixed")
+        assert.equal(d.fixed.more, 0, "just the notice's line")
         assert.equal(new URL(page.url()).searchParams.get("noticeCode"), "stops_too_close")
         await s.shot(page, "86-fixed")
       } finally {
@@ -10151,8 +10185,7 @@ try {
       await partsTable(page, "12TH", "K10-1")
       await statusText(page, /^Validation: 1 warning$/)
       const line = statusLine(page)
-      // The section is collapsed until opened; its notice shows as the Validation page previews it,
-      // its details closed until Show details.
+      // The section is closed until opened; each notice is its error line and its link.
       assert.equal(await line.getByRole("button").first().getAttribute("aria-expanded"), "false")
       assert.equal(await line.locator("[data-notice-item]").count(), 0)
       await line.getByRole("button").first().click()
@@ -10160,21 +10193,12 @@ try {
       d.item = await item.evaluate((el) => ({
         title: el.querySelector("[data-testid=notice-title]")?.textContent ?? null,
         description: !!el.querySelector("[data-testid=notice-description]"),
-        panels: el.querySelectorAll("[data-testid=notice-panel]").length,
+        more: el.querySelectorAll(
+          "[data-testid=notice-panel], [data-testid=notice-details-toggle], [data-testid=notice-check], table",
+        ).length,
       }))
-      assert.deepEqual(d.item, { title: "Stops too close", description: true, panels: 0 })
-      await item.getByTestId("notice-details-toggle").click()
-      await item
-        .locator("[data-testid=notice-panel][data-state=ready]")
-        .waitFor({ timeout: 60_000 })
-      d.details = await item.evaluate((el) => ({
-        tables: el.querySelectorAll("[data-testid=notice-in-feed] table").length,
-        map: !!el.querySelector("[data-testid=notice-map]"),
-        check: !!el.querySelector("[data-testid=notice-check]"),
-      }))
-      assert.ok(d.details.tables >= 1, `the feed rows: ${JSON.stringify(d.details)}`)
-      assert.ok(d.details.check, "Check again's row")
-      await s.shot(page, "88-details")
+      assert.deepEqual(d.item, { title: "Stops too close", description: true, more: 0 })
+      await s.shot(page, "88-section")
       await item.getByRole("link", { name: "See on the Validation page" }).click()
       await page.waitForURL((url) => url.pathname === "/validation", { timeout: 60_000 })
       const url = new URL(page.url())
@@ -10217,7 +10241,7 @@ try {
   )
 
   await scenario(
-    "89 the preview and the landing warning at 390 and 1280 px, light and dark: inside the screen, focus visible",
+    "89 the preview and the landing's notice line at 390 and 1280 px, light and dark: inside the screen, focus visible",
     async (s) => {
       const d = (s.entry.data = {})
       for (const width of [1280, 390]) {
@@ -10264,7 +10288,7 @@ try {
               `${key}: visible focus (${JSON.stringify(ring)})`,
             )
             await s.shot(page, `89-${key}-preview`)
-            // The landing warning fits the screen too.
+            // The landing's notice line fits the screen too.
             await validationPage(page, "?code=stops_too_close")
             await openFromPreview(page, "stops_too_close", "K10-1")
             const w = await readLandingWarning(page)
