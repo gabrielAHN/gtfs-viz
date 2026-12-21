@@ -97,14 +97,15 @@
 //   55 the progress card (Skip validation, Cancel) and the error card (Details collapsed, Try again)
 //   56 the memory prompt by keyboard: focus moves in, Tab stays inside, Escape is Cancel
 //   57-61 a view reached with a notice in its URL (noticeCode, noticeSubject, as the Open links build
-//     them) has its selection status listing the notice, open on arrival with the notice first
+//     them) has its selection status listing the notice, closed on arrival with the notice first
 //     (agent/link-status; the links feed):
-//   57 a service notice: the services tab, the service's status open; a status not linked to is closed
-//   58 the pathways flow: a pathway's and a node's status open in their panel; a pathway the flow
+//   57 a service notice: the services tab, the service's status listing it; a status not linked to
+//     is closed
+//   58 the pathways flow: a pathway's and a node's status in their panel; a pathway the flow
 //     cannot draw is listed by the station's
 //   59 a shape notice is listed by its trip's status under the shape; a boarding area's by its
 //     platform's
-//   60 a two-trip notice is listed open by the selected trip's status
+//   60 a two-trip notice is listed by the selected trip's status
 //   61 over ten notices on one subject: the linked notice first, the rest behind "and N more"
 //   62-71 the import bar (agent/landing-url, agent/import-one): one URL field with one button
 //     (Choose file while the field is empty, Load URL once it holds text), the mode and an Examples
@@ -148,7 +149,8 @@
 //     object lacks (continuous_pickup, continuous_drop_off, network_id) is added with the notice's value
 //     and the note "Value from the feed file (routes.txt)"; the stoptimes-continuous+ fixture (route R4)
 //   74c a service no trip uses: /routes/service?selectedServiceId=<id> with no route shows the service's
-//     panel (title, note, calendar strip with its marks, status open on the notice) instead of a redirect
+//     panel (title, note, calendar strip with its marks, status listing the notice) instead of a
+//     redirect
 //   hover on a marked row keeps its colours (74, light and dark); a big_gap_in_service marks the removed
 //     dates inside the gap and unfolds them (73, NYC Saturday service ASP26GEN-1039-Saturday-00_C63)
 //   83 the import field (agent/import-url): 48 px with 16 px text, grows to show a whole link, Clear
@@ -5895,7 +5897,7 @@ try {
   )
   // --- agent/link-status scenarios ---
   // A view reached with a notice in its URL (noticeCode and noticeSubject, as the Open links carried
-  // them) has its selection status list the notice, open on arrival with the notice first: the services tab, the pathways
+  // them) has its selection status list the notice, closed on arrival with the notice first: the services tab, the pathways
   // flow (pathway panel, node panel, the station when the flow cannot draw the pathway), a trip with
   // its shape, a platform with its boarding area, a two-trip compare, a subject with over ten notices.
 
@@ -5914,16 +5916,19 @@ try {
       })),
     )
 
-  // Waits until a status lists `code` for `subject` ("kind:id"); returns that status. The landing's
-  // status (data-notice-focus) is closed on arrival: it checks that and opens it.
+  // Waits until a status lists `code` for `subject` ("kind:id"); returns that status, with
+  // `arrived`: the landing status's (data-notice-focus) aria-expanded when first seen, "false"
+  // when it was closed on arrival. It opens the landing status to read its notices.
   const statusListing = async (page, code, subject, timeout = 60_000) => {
     const item = `${subject} ${code}`
     let statuses = []
     let opened = false
+    let arrived = null
     for (let waited = 0; waited <= timeout; waited += 500) {
       statuses = await shownStatuses(page)
+      arrived ??= statuses.find((status) => status.focus !== null)?.expanded ?? null
       const found = statuses.find((status) => status.items.includes(item))
-      if (found) return found
+      if (found) return { ...found, arrived }
       const landing = page.locator("[data-validation-status][data-notice-focus]:visible").first()
       if (!opened && (await landing.count())) {
         const toggle = landing.locator("button[aria-expanded]").first()
@@ -5955,7 +5960,7 @@ try {
   }
 
   await scenario(
-    "57 a service notice lands on the services tab with the service's status open, listing it",
+    "57 a service notice lands on the services tab with the service's status closed, listing it",
     async (s) => {
       const { page, context } = await linksSession()
       const d = (s.entry.data = {})
@@ -5974,7 +5979,8 @@ try {
       assert.equal(url.searchParams.get("noticeSubject"), "service:SV_NODAY")
       await landed(page, /SERVICE SV_NODAY/)
       d.status = await statusListing(page, code, "service:SV_NODAY")
-      assert.equal(d.status.expanded, "true", "open on arrival")
+      assert.equal(d.status.arrived, "false", "closed on arrival")
+      assert.equal(d.status.expanded, "true", "open once opened")
       assert.equal(d.status.focus, code)
       assert.match(d.status.text, /^Validation: /)
       assert.equal(d.status.items[0], `service:SV_NODAY ${code}`)
@@ -5998,7 +6004,7 @@ try {
   )
 
   await scenario(
-    "58 pathways flow: a pathway's and a node's status open in their panel; a pathway the flow cannot draw is listed by the station's",
+    "58 pathways flow: a pathway's and a node's status in their panel; a pathway the flow cannot draw is listed by the station's",
     async (s) => {
       const { page, context } = await linksSession()
       const d = (s.entry.data = {})
@@ -6032,7 +6038,8 @@ try {
         await landed(page, ready)
         const status = await statusListing(page, code, subject)
         d[key] = { landed: url.pathname + url.search, status }
-        assert.equal(status.expanded, "true", `${key}: open on arrival`)
+        assert.equal(status.arrived, "false", `${key}: closed on arrival`)
+        assert.equal(status.expanded, "true", `${key}: open once opened`)
         assert.equal(status.items[0], `${subject} ${code}`, `${key}: the notice first`)
         await statusShots(s, page, `58-${key}`)
       }
@@ -6087,7 +6094,7 @@ try {
     },
   )
 
-  await scenario("60 a two-trip notice is listed open by the selected trip's status", async (s) => {
+  await scenario("60 a two-trip notice is listed by the selected trip's status", async (s) => {
     const { page, context } = await pairsSession("pairs", {})
     const d = (s.entry.data = {})
     for (const [code, path, trip] of [
@@ -8789,7 +8796,7 @@ try {
     },
   )
   await scenario(
-    "74c a service no trip uses: /routes/service?selectedServiceId=<id> with no route shows the service's panel (title, calendar strip with its marks, status open on the notice, the note)",
+    "74c a service no trip uses: /routes/service?selectedServiceId=<id> with no route shows the service's panel (title, calendar strip with its marks, status listing the notice, the note)",
     async (s) => {
       const d = (s.entry.data = {})
       const { unusedServiceZip } = await import("./helpers/calendar-feed.mjs")
@@ -8827,7 +8834,7 @@ try {
           }))
         }
 
-        // ---- expired_calendar: the end date marked, the status open on the notice ----------------
+        // ---- expired_calendar: the end date marked, the status listing the notice ---------------
         {
           const code = "expired_calendar"
           await open("SV_UNUSED", code)
@@ -8845,7 +8852,8 @@ try {
           )
           assert.ok(marks[0].inView)
           d.status = await statusListing(page, code, "service:SV_UNUSED")
-          assert.equal(d.status.expanded, "true", "open on arrival")
+          assert.equal(d.status.arrived, "false", "closed on arrival")
+          assert.equal(d.status.expanded, "true", "open once opened")
           assert.equal(d.status.focus, code)
           assert.equal(d.status.items[0], `service:SV_UNUSED ${code}`)
           await markShots(s, page, "74c-expired", 1, (d.expiredLooks = {}))
@@ -8905,7 +8913,7 @@ try {
   //     unexpected_enum_value about a service, in the URL of /routes/service
   //     without a route, which shows the service's panel (no redirect to Info), its calendar strip
   //     with the field at fault marked and in view, a date the strip cannot read shown as written
-  //     (2026-12-31, 20240230, +0240101, 2026010, ...), and its status open on the notice; 1280 and
+  //     (2026-12-31, 20240230, +0240101, 2026010, ...), and its status listing the notice; 1280 and
   //     390, light and dark. /routes/service without a service id still goes to Info.
   await scenario(
     "82 a calendar notice in a feed with no trips opens the service on its own, the value at fault marked as written",
@@ -9018,7 +9026,8 @@ try {
               )
             }
             visit.status = await statusListing(page, n.code, `service:${id}`)
-            assert.equal(visit.status.expanded, "true", "the status is open on the notice")
+            assert.equal(visit.status.arrived, "false", "the status is closed on arrival")
+            assert.equal(visit.status.expanded, "true", "the status lists the notice once opened")
           }
           assert.ok(seen.has("invalid_date|SV2") && seen.has("invalid_date|SV"), [...seen].join())
           // The looks of SV2's landing: start and end marked, as written.
@@ -9943,11 +9952,18 @@ try {
         assert.equal(await focusedItem(), "Import")
         await page.keyboard.press("End")
         assert.match(await focusedItem(), /^Validation/)
-        // The focused item shows a highlight (after its 150 ms colour transition).
-        await page.waitForTimeout(300)
-        const bg = await page.evaluate(
-          () => getComputedStyle(document.activeElement).backgroundColor,
-        )
+        // The focused item shows a highlight once its 150 ms colour transition has run.
+        const bg = await page
+          .waitForFunction(
+            () => {
+              const colour = getComputedStyle(document.activeElement).backgroundColor
+              return colour !== "rgba(0, 0, 0, 0)" && colour
+            },
+            undefined,
+            { timeout: 5_000 },
+          )
+          .then((handle) => handle.jsonValue())
+          .catch(() => "rgba(0, 0, 0, 0)")
         assert.notEqual(bg, "rgba(0, 0, 0, 0)", `${theme}: the focused item is highlighted`)
         await s.shot(page, `91-file-menu-${theme}`, { x: 0, y: 0, width: 1280, height: 260 })
         await page.keyboard.press("Escape")

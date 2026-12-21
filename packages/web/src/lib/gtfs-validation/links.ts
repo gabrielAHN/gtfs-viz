@@ -385,8 +385,7 @@ const focusSubject = (link: NoticeLink, first: EntityRef): EntityRef => {
 }
 
 // A notice's link carrying the notice (`noticeCode`, `noticeSubject`, `noticeKey`): arriving from
-// it, the landing view's selection status opens by itself with the notice's warning and the notice
-// listed first.
+// it, the landing view's selection status stays closed and lists the notice first.
 export const focusedNoticeLink = (
   code: string,
   subjects: readonly EntityRef[],

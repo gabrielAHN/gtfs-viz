@@ -1193,8 +1193,8 @@ export const subjectSeeds = (refs: readonly EntityRef[]): RecheckSeeds => {
 // and merges the result. No view offers it at the moment (a page's validation section shows only
 // the notice; a save rechecks by itself); kept, with its tests, for a view that does.
 // Their state before is unknown, so every relation of theirs counts as changed (expandAffected);
-// a notice found again is kept as stored (applyRecheck). Resolves when it is merged (no 15 s cap:
-// the user waits on the warning). Never throws: a failure marks the report out of date and is in
+// a notice found again is kept as stored (applyRecheck). Resolves when it is merged (no 15 s cap).
+// Never throws: a failure marks the report out of date and is in
 // recheckState's lastError, as after a save.
 export const recheckSubjects = (conn: any, refs: readonly EntityRef[]): Promise<void> => {
   const stored = getValidationStatus()

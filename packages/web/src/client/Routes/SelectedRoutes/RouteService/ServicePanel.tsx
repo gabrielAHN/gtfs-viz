@@ -1,7 +1,7 @@
 // A service on its own, with no route: /routes/service?selectedServiceId=<id>. A calendar notice
 // about a service no trip uses has no route to open under, so its link lands here: the service's
-// title, its calendar (with the field at fault marked), its validation status (open on the linked
-// notice) and a note that no trip uses it. A service some trips use says how many and where.
+// title, its calendar (with the field at fault marked), its validation status (closed, listing the
+// linked notice first) and a note that no trip uses it. A service some trips use says how many and where.
 import { useQuery } from "@tanstack/react-query"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useDuckDB } from "@/context/duckdb.client"

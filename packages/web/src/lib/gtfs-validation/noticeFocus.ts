@@ -2,8 +2,8 @@
 // through another entity. Pure (links.ts and the tests import it without React).
 //
 // A link carries its notice in the landing's URL (`noticeCode`, `noticeSubject`, and `noticeKey`
-// for the one notice it was opened from); the selection status of that subject opens by itself,
-// shows the notice's warning and lists the notice first, never behind "and N more".
+// for the one notice it was opened from); the selection status of that subject stays closed and
+// lists the notice first, never behind "and N more".
 import { entityKey, parseEntityKey, type EntityRef } from "./entities"
 import { NOTICE_KEY_PATTERN, noticeKey } from "./noticeKey"
 import type { NoticeRow } from "./report"
