@@ -136,14 +136,15 @@ interface ValidationReportViewProps {
   validation: StoredValidation
   // The dialog puts the downloads in its footer instead.
   showDownloads?: boolean
-  // Whether each troubled row opens a panel with the feed's rows at fault (NoticePanel.tsx). Only
-  // the Validation page has the imported dataset; the importer's dialog (a failed import) has none.
+  // Whether each troubled row opens a preview with a link to the page that shows it
+  // (NoticePreview.tsx). Only the Validation page has the imported dataset; the importer's dialog (a
+  // failed import) has none.
   inFeed?: boolean
   // `kind:id` (the Validation page's subject parameter): only the notices about this entity.
   subject?: string | null
   // A notice code whose rows start expanded and are scrolled into view.
   code?: string | null
-  // A notice key (the page's notice parameter): that notice of `code` opens selected, its panel
+  // A notice key (the page's notice parameter): that notice of `code` opens selected, its preview
   // in view and focused.
   notice?: string | null
 }

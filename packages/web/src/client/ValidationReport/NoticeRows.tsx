@@ -1,8 +1,8 @@
 // The troubled rows of one notice code: each notice with the entity it is about and its fields. On
-// the Validation page each row is selectable: selecting it opens the notice's panel under it (the
-// warning, the feed rows at fault, the map; NoticePanel.tsx), one panel per table at a time, and
-// nothing links to another page. `selected` (the page's notice= parameter) opens that notice's row,
-// brings it into view and focuses its panel.
+// the Validation page each row is selectable: selecting it opens a short preview under it (the
+// warning and an Open link to the page that shows the notice; NoticePreview.tsx), one per table at
+// a time. `selected` (the page's notice= parameter) opens that notice's row, brings it into view
+// and focuses its preview.
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react"
 import { BiChevronDown, BiChevronRight } from "react-icons/bi"
 import { Badge } from "@/components/ui/badge"
@@ -13,7 +13,7 @@ import { fieldLabel } from "@/lib/gtfs-validation/fieldLabels"
 import { noticeKey } from "@/lib/gtfs-validation/noticeKey"
 import { valueText } from "@/lib/gtfs-validation/noticePanel"
 import type { NoticeRow } from "@/lib/gtfs-validation/report"
-import NoticePanel from "./NoticePanel"
+import NoticePreview from "./NoticePreview"
 
 export const NOTICE_PAGE_SIZE = 25
 
@@ -45,8 +45,8 @@ type NoticeRowsProps = {
   id: string
   code: string
   rows: readonly NoticeRow[]
-  // Whether the rows open a panel with the feed's rows (the Validation page, which has the imported
-  // dataset); the importer's dialog has none.
+  // Whether the rows open a preview with a link into the imported dataset (the Validation page);
+  // the importer's dialog has none.
   inFeed: boolean
   // The files left out of the import (their rows are not in GTFS Viz).
   leftOut?: readonly string[]
@@ -66,14 +66,14 @@ export default function NoticeRows({
   const visible = useMemo(() => rows.slice(0, shown), [rows, shown])
   const columns = useMemo(() => noticeColumns(visible), [visible])
   const baseId = useId()
-  // The notice whose panel is open (a recheck gives new notice objects, which close it).
+  // The notice whose preview is open (a recheck gives new notice objects, which close it).
   const [openRow, setOpenRow] = useState<NoticeRow | null>(null)
   const open = openRow === null ? -1 : visible.indexOf(openRow)
   const rowRefs = useRef(new Map<number, HTMLTableRowElement>())
   const panelRef = useRef<HTMLTableRowElement>(null)
 
   // Arriving with notice=<key>: show enough rows to include it and open it, once per key; the
-  // effect below then brings it into view and focuses its panel.
+  // effect below then brings it into view and focuses its preview.
   const handled = useRef<string | null>(null)
   const [focusPending, setFocusPending] = useState(false)
   const target = useMemo(() => {
@@ -87,8 +87,8 @@ export default function NoticeRows({
     setOpenRow(rows[target])
     setFocusPending(true)
   }, [target, selected, rows, shown])
-  // Once the panel is rendered and after the page's own scroll to the code row (one frame), the
-  // notice's row comes into view and its panel gets the focus. The effect depends on the open row
+  // Once the preview is rendered and after the page's own scroll to the code row (one frame), the
+  // notice's row comes into view and its preview gets the focus. The effect depends on the open row
   // only, not on `rows` (a new array on each of the parent's renders), so its frames are cancelled
   // only when the open row changes or the table goes, and StrictMode's simulated remount (effects
   // cleaned up, then run again) schedules them again.
@@ -97,7 +97,7 @@ export default function NoticeRows({
     let inner = 0
     const outer = requestAnimationFrame(() => {
       inner = requestAnimationFrame(() => {
-        const panel = panelRef.current?.querySelector<HTMLElement>("[data-testid=notice-panel]")
+        const panel = panelRef.current?.querySelector<HTMLElement>("[data-testid=notice-preview]")
         if (!panel) return
         rowRefs.current.get(open)?.scrollIntoView({ block: "start" })
         panel.focus({ preventScroll: true })
@@ -215,11 +215,11 @@ export default function NoticeRows({
                   {isOpen && (
                     <tr
                       ref={panelRef}
-                      data-testid="notice-panel-row"
+                      data-testid="notice-preview-row"
                       className="border-b bg-muted/20"
                     >
                       <td colSpan={columns.length + 1} className="p-0">
-                        <NoticePanel
+                        <NoticePreview
                           id={panelId(index)}
                           notice={row}
                           leftOut={leftOut}
