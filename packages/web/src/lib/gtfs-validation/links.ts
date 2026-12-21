@@ -102,8 +102,9 @@ export const linkIds = (
 }
 
 // What a notice's link knows about the notice beyond its fields: a notice found by rechecking edits
-// names rows of the rechecked files, not of the import.
-export type LinkOptions = { edited?: boolean }
+// names rows of the rechecked files, not of the import; `noticeKey` (noticeKey.ts) is carried in the
+// landing's URL so its warning shows that notice.
+export type LinkOptions = { edited?: boolean; noticeKey?: string }
 
 // The stop_times.txt row whose trip a notice's link opens (STOP_ROW_CODES: a stop time at a station
 // or entrance), or null.
@@ -383,8 +384,9 @@ const focusSubject = (link: NoticeLink, first: EntityRef): EntityRef => {
     : first
 }
 
-// A notice's link carrying the notice (`noticeCode`, `noticeSubject`): arriving from it, the landing
-// view's selection status opens by itself with this notice listed first.
+// A notice's link carrying the notice (`noticeCode`, `noticeSubject`, `noticeKey`): arriving from
+// it, the landing view's selection status opens by itself with the notice's warning and the notice
+// listed first.
 export const focusedNoticeLink = (
   code: string,
   subjects: readonly EntityRef[],
@@ -394,7 +396,7 @@ export const focusedNoticeLink = (
 ): NoticeLink | null => {
   const link = noticeLink(code, subjects, lookup, fields, options)
   if (!link) return null
-  const focus = noticeFocusSearch(code, focusSubject(link, subjects[0]))
+  const focus = noticeFocusSearch(code, focusSubject(link, subjects[0]), options?.noticeKey)
   return { ...link, target: { ...link.target, search: { ...link.target.search, ...focus } } }
 }
 

@@ -85,7 +85,7 @@ type PanelProps = {
   geometry: NoticeGeometry
   // The notice's code and the table's data, so a cached preview is never another notice's.
   cacheKey: string
-  // Inside the notice panel (NoticePanel.tsx), which has the table's visible width already: fill it.
+  // Whether the map fills its container's width.
   fill?: boolean
 }
 

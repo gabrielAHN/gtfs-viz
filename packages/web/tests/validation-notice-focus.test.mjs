@@ -24,6 +24,7 @@ const load = async (entry) => {
 }
 const l = await load("lib/gtfs-validation/links.ts")
 const f = await load("lib/gtfs-validation/noticeFocus.ts")
+const k = await load("lib/gtfs-validation/noticeKey.ts")
 
 const lookup = (parts = {}) => ({
   stops: new Map(Object.entries(parts.stops ?? {})),
@@ -245,6 +246,40 @@ test("parseNoticeFocus reads both parameters and drops a malformed one", () => {
   assert.deepEqual(f.noticeFocusParams({ noticeCode: "x" }), {})
 })
 
+test("noticeKey: the link carries the notice's key, read back; a malformed key alone is dropped", () => {
+  const link = l.focusedNoticeLink(
+    "route_color_contrast",
+    [{ kind: "route", id: "R1" }],
+    lookup({ routes: ["R1"] }),
+    {},
+    { noticeKey: "1x9ab" },
+  )
+  assert.equal(link.target.search.noticeKey, "1x9ab")
+  assert.equal(link.target.search.noticeSubject, "route:R1")
+  const without = l.focusedNoticeLink(
+    "route_color_contrast",
+    [{ kind: "route", id: "R1" }],
+    lookup({ routes: ["R1"] }),
+  )
+  assert.equal("noticeKey" in without.target.search, false)
+  assert.deepEqual(
+    f.parseNoticeFocus({ noticeCode: "x", noticeSubject: "stop:A", noticeKey: "1x9ab" }),
+    { code: "x", subject: { kind: "stop", id: "A" }, key: "1x9ab" },
+  )
+  for (const bad of ["", "UPPER", "with space", "12345678", 7]) {
+    assert.deepEqual(
+      f.parseNoticeFocus({ noticeCode: "x", noticeSubject: "stop:A", noticeKey: bad }),
+      { code: "x", subject: { kind: "stop", id: "A" } },
+      `noticeKey ${JSON.stringify(bad)}`,
+    )
+  }
+  assert.deepEqual(
+    f.noticeFocusParams({ noticeCode: "x", noticeSubject: "stop:A", noticeKey: "k1" }),
+    { noticeCode: "x", noticeSubject: "stop:A", noticeKey: "k1" },
+  )
+  assert.deepEqual(f.noticeFocusParams({ noticeKey: "k1" }), {})
+})
+
 const notice = (code, n = 0) => ({ code, severity: "WARNING", n })
 const sections = () => [
   { ref: { kind: "stop", id: "ST" }, notices: [notice("a"), notice("b")] },
@@ -254,6 +289,23 @@ const sections = () => [
   },
   { ref: { kind: "pathway", id: "PW" }, notices: [notice("f")] },
 ]
+
+test("focusedNotice: the notice with the link's key, else the first of its code about its subject", () => {
+  const row = (code, n) => ({ code, severity: "WARNING", notice: JSON.stringify({ n }) })
+  const P1 = { kind: "stop", id: "P1" }
+  const list = [
+    { ref: { kind: "stop", id: "ST" }, notices: [row("c", 0)] },
+    { ref: P1, notices: [row("c", 1), row("d", 2), row("c", 3)] },
+  ]
+  const third = list[1].notices[2]
+  assert.equal(f.focusedNotice(list, { code: "c", subject: P1, key: k.noticeKey(third) }), third)
+  // A key no notice has any more (found again with other values): the first of its code.
+  assert.equal(f.focusedNotice(list, { code: "c", subject: P1, key: "zzz" }), list[1].notices[0])
+  assert.equal(f.focusedNotice(list, { code: "c", subject: P1 }), list[1].notices[0])
+  assert.equal(f.focusedNotice(list, { code: "a", subject: P1 }), null)
+  assert.equal(f.focusedNotice(list, { code: "c", subject: { kind: "stop", id: "X" } }), null)
+  assert.equal(f.focusedNotice(list, null), null)
+})
 
 test("focusOrder: the focused subject first, the linked code first within it", () => {
   const ordered = f.focusOrder(sections(), { code: "e", subject: { kind: "stop", id: "P1" } })

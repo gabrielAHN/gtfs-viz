@@ -9,6 +9,9 @@ interface MapClickPopupProps {
   columns: string[]
   columnNames: string[]
   actions?: React.ReactNode
+  // Shown under the fields, scrolling with them (a selection's validation status, which can be
+  // tall); the actions stay in view below.
+  details?: React.ReactNode
 }
 
 function MapClickPopup({
@@ -19,6 +22,7 @@ function MapClickPopup({
   columns,
   columnNames,
   actions,
+  details,
 }: MapClickPopupProps) {
   return (
     <div
@@ -39,6 +43,7 @@ function MapClickPopup({
 
       <div className="overflow-y-auto p-2 flex-1 min-h-0">
         <PopupTable Data={data} ColumnsData={columns} ColumnName={columnNames} />
+        {details && <div className="mt-2">{details}</div>}
       </div>
 
       {actions && <div className="p-2 border-t flex-shrink-0">{actions}</div>}

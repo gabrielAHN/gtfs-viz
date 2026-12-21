@@ -130,10 +130,10 @@ function PartsMap({ data, setOpen, ClickInfo, setClickInfo, externalViewState })
       borderColor={rgbToHex(getStopColor(clickData.location_type_name, theme) || [59, 130, 246])}
       columns={["stop_id", "stop_lon", "stop_lat", "location_type_name", "wheelchair_status"]}
       columnNames={["Stop Id", "Stop Lon", "Stop Lat", "Location Type", "Wheelchair Boarding"]}
+      details={<StopStatus stopId={String(clickData.stop_id)} />}
       actions={
         <TooltipProvider delayDuration={300}>
           <div className="space-y-2">
-            <StopStatus stopId={String(clickData.stop_id)} />
             <Button
               size="sm"
               variant="outline"
