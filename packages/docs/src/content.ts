@@ -229,11 +229,11 @@ export const parts: Part[] = [
               },
               {
                 type: "text",
-                text: "The header's file button shows the loaded feed's name; its menu holds **Import**, **Export** and **Validation**. The Validation item shows the error count, the warning count, or OK. The Validation page counts errors, warnings and infos and lists the notices by code. Open a code to see its rows, 25 at a time; the columns use the names of GTFS Viz's own tables, such as Stop ID 1, Trip ID A and Speed (km/h), with the validator's field name on hover. Select a row to open the notice under it, on the same page: the warning, with its severity, title and a one-line description; the feed rows it is about, with each row at fault marked and the field at fault outlined; and a map when the notice is about a place, such as the section of a trip in `fast_travel_between_far_stops`. A notice about two trips, such as `duplicate_trips`, shows both trips' `trips.txt` rows side by side with the columns that differ marked; a calendar notice shows the service's calendar with the dates at fault marked, and a date the calendar cannot read as written in the feed; a notice about no row, such as an unknown column, says what it is about. Each notice table opens one notice at a time, by mouse or keyboard. When a file was left out, the notice says so instead of showing empty rows, and without `stop_times.txt` a trip's section is a straight line between its two stops. **Download report (JSON)** saves the same report `gtfs-tools validate --format json` writes, and **Download notices (CSV)** saves one row per notice. A reload keeps the report.",
+                text: "The header's file button shows the loaded feed's name; its menu holds **Import**, **Export** and **Validation**. The Validation item shows the error count, the warning count, or OK. The Validation page counts errors, warnings and infos and lists the notices by code. Open a code to see its rows, 25 at a time; the columns use the names of GTFS Viz's own tables, such as Stop ID 1, Trip ID A and Speed (km/h), with the validator's field name on hover. Select a row for a short preview under it: the warning, with its severity, title and a one-line description, and an **Open** link to the page that shows the notice, such as the station's parts map with the stop selected, or the trips view comparing the two trips of `duplicate_trips`. A notice no page shows says why: what a notice about no row is about (such as an unknown column), a file left out of the import, or no page at all. Each notice table shows one preview at a time, by mouse or keyboard. The page the link opens shows the notice's warning with its values above the selection's validation status; **Check again** validates the notice's subjects again after an edit and says whether the notice is still found, and **See on the Validation page** goes back to it. **Download report (JSON)** saves the same report `gtfs-tools validate --format json` writes, and **Download notices (CSV)** saves one row per notice. A reload keeps the report.",
               },
               {
                 type: "text",
-                text: "A selected stop, station, trip or route shows its own result: **Validation: no issues**, or its counts with the notices about it. Each notice links to the Validation page with that notice open under its row, scrolled into view and focused. A station also lists the notices about its parts and pathways.",
+                text: "A selected stop, station, trip or route shows its own result: **Validation: no issues**, or its counts with the notices about it. Each notice links to the Validation page with that notice's preview open under its row, scrolled into view and focused. A station also lists the notices about its parts and pathways.",
               },
               {
                 type: "text",
@@ -303,7 +303,7 @@ export const parts: Part[] = [
                   [
                     "Validation",
                     "Report",
-                    "The validation report of the imported feed: counts by severity, notices by code, each opening under its row with the feed rows at fault and a map when it has one, JSON and CSV downloads",
+                    "The validation report of the imported feed: counts by severity, notices by code, each with a short preview and a link to the page that shows it, JSON and CSV downloads",
                   ],
                 ],
               },
