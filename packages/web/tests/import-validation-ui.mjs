@@ -379,7 +379,8 @@ const openLinks = (page, code) => noticeTable(page, code).getByRole("link", { na
 // Round 10 (agent/notice-landing): a notice row on the Validation page is selected through its
 // Subject button (notice-select) and opens a short preview under it (notice-preview): the warning
 // (severity, title, one-line description) and an Open link (notice-open) to the page that shows it,
-// or a line saying why no page does (notice-no-page). No feed rows and no map on the Validation page.
+// or a line saying why no page does (notice-no-page), then the feed rows at fault and a map
+// (notice-panel) when the notice has them.
 const inlineRows = (page, code) => noticeTable(page, code).getByTestId("notice-row")
 const inlineSelect = (page, code, n) => inlineRows(page, code).nth(n).getByTestId("notice-select")
 // What the open preview of `code`'s table shows, once it knows whether a page shows the notice.
@@ -409,6 +410,9 @@ const readPreview = async (page, code) => {
       links: el.querySelectorAll("a[href]").length,
       tables: el.querySelectorAll("table").length,
       maps: el.querySelectorAll("canvas, [data-testid=notice-map-preview]").length,
+      rows: el.querySelector("[data-testid=notice-panel]")?.getAttribute("data-state") ?? null,
+      feedRows: el.querySelectorAll("[data-testid=notice-in-feed] tbody tr").length,
+      map: !!el.querySelector("[data-testid=notice-map]"),
       height: Math.round(box.height),
       width: Math.round(box.width),
       inView: box.top < innerHeight && box.bottom > 0,
@@ -493,13 +497,12 @@ const noOpenColumn = async (page) => {
   }
   return found.length
 }
-// The preview is short: the warning and its link, never feed rows or a map.
+// The preview: the warning, its link, and the feed rows (a table) and map when the notice has them;
+// not the notice's values (the row has them).
 const assertPreview = (preview, code) => {
   assert.equal(preview.title, codeTitleOf(code), `${code}: title`)
   assert.match(preview.severity, /^(Error|Warning|Info)$/)
   assert.equal(preview.fields, 0, `${code}: no notice values in the preview (the row has them)`)
-  assert.equal(preview.tables, 0, `${code}: no feed rows in the preview`)
-  assert.equal(preview.maps, 0, `${code}: no map in the preview`)
   assert.ok(preview.links <= 1, `${code}: at most the Open link (${preview.links})`)
 }
 
@@ -521,7 +524,7 @@ const readLandingWarning = async (page, timeout = 60_000) => {
     )
     const box = el.getBoundingClientRect()
     return {
-      severity: text("[data-testid=notice-severity]"),
+      severity: text("[data-testid=notice-severity]") ?? el.getAttribute("data-severity"),
       title: text("[data-testid=notice-title]"),
       description: text("[data-testid=notice-description]"),
       fields: [...el.querySelectorAll("[data-testid=notice-fields] [data-field]")].map((d) =>
@@ -1422,10 +1425,7 @@ try {
     const line = statusLine(page)
     await line.getByRole("button").first().click()
     s.entry.data.platform.listed = (await line.innerText()).replace(/\s+/g, " ").trim()
-    assert.match(
-      s.entry.data.platform.listed,
-      /Warning\s*Stops too close\s*stops_too_close[\s\S]*with stop K10-2/,
-    )
+    assert.match(s.entry.data.platform.listed, /Stops too close · Two stops[\s\S]*with stop K10-2/)
     await s.shot(page, "3-platform-status")
     await line.getByRole("link", { name: "See on the Validation page" }).last().click()
     await page.waitForURL((url) => url.pathname === "/validation", { timeout: 60_000 })
@@ -1464,7 +1464,7 @@ try {
     const tripLine = statusLine(page)
     await tripLine.getByRole("button").click()
     s.entry.data.trip.listed = (await tripLine.innerText()).replace(/\s+/g, " ").trim()
-    assert.match(s.entry.data.trip.listed, /Info\s*Trip headsign matches intermediate stop/)
+    assert.match(s.entry.data.trip.listed, /Trip headsign matches intermediate stop · /)
     await s.shot(page, "3-trip-status")
 
     // A route (no notices about it).
@@ -8142,6 +8142,19 @@ try {
           await landed(page, /SERVICE SV_OLD/)
           await page.locator("[data-service-calendar]:visible").first().waitFor({ timeout: 60_000 })
           const strip = (d.expired = await readStrip(page))
+          // The section under it opens on the notice without a second calendar strip.
+          await landingWarning(page)
+            .locator("[data-testid=notice-panel][data-state=ready]")
+            .waitFor({ timeout: 60_000 })
+          d.expiredSection = await page
+            .locator("[data-validation-status]:visible")
+            .first()
+            .evaluate((el) => ({
+              strips: el.querySelectorAll("[data-service-calendar]").length,
+              height: Math.round(el.getBoundingClientRect().height),
+            }))
+          assert.equal(d.expiredSection.strips, 0, "no second calendar strip in the section")
+          assert.ok(d.expiredSection.height <= 300, `the section: ${d.expiredSection.height}px`)
           assert.match(strip.start, /^Start 1 Jan 2026$/)
           assert.deepEqual(strip.startTime, {
             datetime: "2026-01-01",
@@ -9965,7 +9978,7 @@ try {
   //   88 BART: a platform's status link opens its notice's preview, in view and focused
   //   89 the preview and the landing warning at 390 and 1280 px, light and dark
   await scenario(
-    "85 a selected notice shows a short preview: the warning and an Open link; mouse and keyboard, one per table, nothing navigates until Open",
+    "85 a selected notice shows a preview: the warning, an Open link, the rows at fault and a map; mouse and keyboard, one per table, nothing navigates until Open",
     async (s) => {
       const d = (s.entry.data = {})
       const { page } = await bartSession()
@@ -9985,7 +9998,13 @@ try {
       assert.equal(href.searchParams.get("noticeCode"), "stops_too_close")
       assert.equal(href.searchParams.get("noticeSubject"), "stop:K10-1")
       assert.match(href.searchParams.get("noticeKey") ?? "", /^[0-9a-z]{1,7}$/)
-      assert.ok(d.platform.height <= 200, `short: ${d.platform.height} px`)
+      // The rows at fault and the map, on the Validation page.
+      await noticeTable(page, "stops_too_close")
+        .locator("[data-testid=notice-preview] [data-testid=notice-panel][data-state=ready]")
+        .waitFor({ timeout: 60_000 })
+      d.platformRows = await readPreview(page, "stops_too_close")
+      assert.equal(d.platformRows.feedRows, 2, `the two stops' rows: ${d.platformRows.feedRows}`)
+      assert.ok(d.platformRows.map, "the map")
       assert.equal(new URL(page.url()).pathname, "/validation", "no navigation")
       d.tablesOpen = await noOpenColumn(page)
       await s.shot(page, "85-preview")
@@ -10176,17 +10195,16 @@ try {
       assert.match(await selected.innerText(), /K10-1/)
       assert.equal(d.landed.link?.name, "Open stop K10-1")
       await s.shot(page, "88-in-from-status")
-      // "See on the Validation page" lists the subject's notices, none opened.
+      // One notice: no "See all" link (its own link is enough).
       await partsTable(page, "12TH", "K10-1")
       await statusText(page, /^Validation: 1 warning$/)
       await statusLine(page).getByRole("button").first().click()
-      await statusLine(page)
-        .getByRole("link", { name: "See on the Validation page" })
-        .last()
-        .click()
-      await page.waitForURL((u) => u.pathname === "/validation", { timeout: 60_000 })
-      assert.equal(new URL(page.url()).searchParams.get("subject"), "stop:K10-1")
-      assert.equal(await page.locator("[data-testid=notice-preview]").count(), 0)
+      assert.equal(
+        await statusLine(page)
+          .getByRole("link", { name: "See all on the Validation page" })
+          .count(),
+        0,
+      )
       // A stale notice key selects nothing and throws nothing.
       await validationPage(page, "?code=stops_too_close&notice=zzzzzzz")
       await noticeTable(page, "stops_too_close").waitFor({ timeout: 60_000 })
