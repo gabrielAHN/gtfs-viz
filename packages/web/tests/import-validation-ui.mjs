@@ -8008,7 +8008,12 @@ try {
           height: Math.round(rect.height),
           width: Math.round(rect.width),
           bannerText: banner?.innerText.replace(/\s+/g, " ").trim() ?? null,
-          next: el.nextElementSibling?.hasAttribute("data-validation-status") ?? false,
+          // The validation status, after the notice's warning when a link landed here.
+          next: (() => {
+            let next = el.nextElementSibling
+            if (next?.hasAttribute("data-notice-landing")) next = next.nextElementSibling
+            return next?.hasAttribute("data-validation-status") ?? false
+          })(),
           overflow: [document.documentElement.scrollWidth, innerWidth],
         }
       })
@@ -8031,10 +8036,12 @@ try {
       ]) {
         await page.setViewportSize({ width, height })
         await page.waitForTimeout(500)
+        // The first mark in the middle of the screen (the notice's warning above it can push it to
+        // the bottom edge at 390, the next mark below it): the marks fit on screen together.
         await page
           .locator("[data-notice-highlight]:visible")
           .first()
-          .scrollIntoViewIfNeeded()
+          .evaluate((el) => el.scrollIntoView({ block: "center" }))
           .catch(() => {})
         const look = `${dark ? "dark" : "light"} ${width}`
         const marks = await marksOnScreen(page)
@@ -8138,7 +8145,7 @@ try {
             "sunday:true",
           ])
           assert.match(strip.bannerText, /SV_OLD/, "the strip is right under the service banner")
-          assert.equal(strip.next, true, "and right above the validation status")
+          assert.equal(strip.next, true, "and right above the warning and the validation status")
           assert.ok(strip.height <= 110, `one or two lines at 1280: ${strip.height}px`)
           const marks = (d.expiredMarks = await marksOnScreen(page))
           assert.equal(marks.length, 1, JSON.stringify(marks))
