@@ -9330,6 +9330,161 @@ try {
     },
   )
   // --- end agent/import-url ---
+  // --- agent/dates-only scenarios ---
+  await scenario(
+    "84 a service with no calendar.txt row: First and Last date come from its valid dates; a value that is no GTFS date is never one of them and is shown as written",
+    async (s) => {
+      const { datesOnlyFeedZip } = await import("./helpers/dates-only-feed.mjs")
+      const d = (s.entry.data = {})
+      const zip = join(outDir, "dates-only.zip")
+      await writeFile(zip, await datesOnlyFeedZip())
+      const { page, context } = await openApp()
+      try {
+        await upload(page, zip)
+        await waitForApp(page)
+        const invalid = (await storedNotices(page)).filter(
+          (n) => n.code === "invalid_date" && n.filename === "calendar_dates.txt",
+        )
+        d.invalid = invalid.map((n) => [n.row, n.fields.fieldValue])
+        for (const value of ["2026-13-01", "2026-12-25", "2026010"]) {
+          assert.ok(
+            invalid.some((n) => n.fields.fieldValue === value),
+            `the validator reports invalid_date for ${value}: ${JSON.stringify(d.invalid)}`,
+          )
+        }
+        const visit = async (id, code) => {
+          await nav(
+            page,
+            code
+              ? `/routes/service?selectedServiceId=${id}&noticeCode=${code}&noticeSubject=service%3A${id}`
+              : `/routes/service?selectedServiceId=${id}`,
+          )
+          await page.locator("[data-service-calendar]:visible").waitFor({ timeout: 60_000 })
+          await page.waitForTimeout(800)
+          const strip = await readStrip(page)
+          // The First and Last date fields: text, <time>, as written, title, marked.
+          const fields = await page.locator("[data-service-calendar]:visible").evaluate((el) =>
+            Object.fromEntries(
+              ["start_date", "end_date"].map((name) => {
+                const field = el.querySelector(`[data-calendar-field="${name}"]`)
+                const written = field.querySelector("[data-as-written]")
+                return [
+                  name,
+                  {
+                    text: field.innerText.replace(/\s+/g, " ").trim(),
+                    time: field.querySelector("time")?.getAttribute("datetime") ?? null,
+                    timeTitle: field.querySelector("time")?.getAttribute("title") ?? null,
+                    asWritten: written !== null,
+                    title: written?.getAttribute("title") ?? null,
+                    marked: field.hasAttribute("data-notice-highlight"),
+                  },
+                ]
+              }),
+            ),
+          )
+          return { strip, fields, marks: await marksOnScreen(page) }
+        }
+        const rewritten = (title) =>
+          assert.equal(title, null, "a real date does not claim to be as written")
+
+        // ---- SVO: 2026-13-01 sorts first as text; the first date is 1 Mar -------------------------
+        {
+          const v = (d.svo = await visit("SVO", "invalid_date"))
+          assert.equal(v.strip.datesOnly, "true")
+          assert.match(
+            v.fields.start_date.text,
+            /^First date 1 Mar 2026$/,
+            JSON.stringify(v.fields),
+          )
+          assert.match(v.fields.end_date.text, /^Last date 4 Jul 2026$/)
+          assert.equal(v.fields.start_date.time, "2026-03-01")
+          assert.equal(v.fields.start_date.timeTitle, "GTFS value 20260301")
+          assert.equal(v.fields.end_date.time, "2026-07-04")
+          for (const f of Object.values(v.fields)) {
+            rewritten(f.title)
+            assert.equal(f.marked, false, "a valid First/Last date is not marked for another date")
+          }
+          assert.ok(!v.strip.text.includes("20261301"), "2026-13-01 is never read as 20261301")
+          // The list keeps it as written, marked.
+          assert.deepEqual(
+            v.marks.map((mark) => [mark.field, mark.date]),
+            [["exception_date", "2026-13-01"]],
+          )
+          await s.shot(page, "84-svo-1280", undefined, true)
+        }
+        // ---- SVP: 2026-12-25 is no GTFS date: not the last date, which is 1 Mar -------------------
+        {
+          const v = (d.svp = await visit("SVP", "invalid_date"))
+          assert.match(
+            v.fields.start_date.text,
+            /^First date 1 Mar 2026$/,
+            JSON.stringify(v.fields),
+          )
+          assert.match(v.fields.end_date.text, /^Last date 1 Mar 2026$/)
+          assert.ok(!/25 Dec 2026/.test(v.strip.text), "2026-12-25 is not read as 25 Dec 2026")
+          assert.deepEqual(
+            v.marks.map((mark) => [mark.field, mark.date]),
+            [["exception_date", "2026-12-25"]],
+          )
+        }
+        // ---- SVM: valid dates out of order in the file: date order --------------------------------
+        {
+          const v = (d.svm = await visit("SVM", null))
+          assert.match(v.fields.start_date.text, /^First date 5 Jan 2026$/)
+          assert.match(v.fields.end_date.text, /^Last date 25 Dec 2026$/)
+          assert.deepEqual(v.marks, [], "no notice linked: nothing marked")
+        }
+        // ---- SVN: no valid date: the values as written, the tooltip says so, marked ---------------
+        {
+          const v = (d.svn = await visit("SVN", "invalid_date"))
+          assert.equal(v.strip.datesOnly, "true")
+          assert.match(
+            v.fields.start_date.text,
+            /^First date 2026-12-25$/,
+            JSON.stringify(v.fields),
+          )
+          assert.match(v.fields.end_date.text, /^Last date 2026010$/)
+          for (const [name, value] of [
+            ["start_date", "2026-12-25"],
+            ["end_date", "2026010"],
+          ]) {
+            const f = v.fields[name]
+            assert.equal(f.asWritten, true)
+            assert.equal(f.time, null, "no <time> for a value that is no date")
+            assert.equal(f.title, `As written in the feed, not a GTFS date (YYYYMMDD): ${value}`)
+            assert.equal(f.marked, true, `${value} is named by a notice: marked`)
+          }
+          // The three listed values, as written, marked: and the two fields.
+          assert.deepEqual(v.marks.map((mark) => [mark.field, mark.date]).sort(), [
+            ["end_date", null],
+            ["exception_date", "2026-12-25"],
+            ["exception_date", "2026-13-01"],
+            ["exception_date", "2026010"],
+            ["start_date", null],
+          ])
+          assert.ok(v.marks.every((mark) => mark.edgeContrast >= 3 || mark.ringShadow !== "none"))
+          await markShots(s, page, "84-svn", v.marks.length, (d.svnLooks = {}))
+          // A foreign code and no code: the values are shown as written, nothing marked.
+          for (const code of ["expired_calendar", null]) {
+            const other = await visit("SVN", code)
+            assert.deepEqual(other.marks, [], `${code}: nothing marked`)
+            assert.match(other.fields.start_date.text, /^First date 2026-12-25$/)
+            assert.equal(other.fields.start_date.asWritten, true)
+            assert.equal(other.fields.start_date.marked, false)
+          }
+        }
+        // ---- 390: the values wrap, no sideways scroll ----------------------------------------------
+        await page.setViewportSize({ width: 390, height: 844 })
+        const narrow = await visit("SVN", "invalid_date")
+        assert.ok(narrow.strip.overflow[0] <= narrow.strip.overflow[1], "no sideways scroll at 390")
+        await s.shot(page, "84-svn-390", undefined, true)
+        await page.setViewportSize({ width: 1280, height: 900 })
+      } finally {
+        await context.close()
+      }
+    },
+  )
+  // --- end agent/dates-only scenarios ---
 } catch (error) {
   result.failure = String(error?.stack || error)
 } finally {

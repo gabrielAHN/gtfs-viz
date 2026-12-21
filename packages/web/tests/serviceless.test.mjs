@@ -380,3 +380,98 @@ test("the import details: calendar files without trips.txt are optional, not req
     "requires routes.txt (not in this feed)",
   )
 })
+
+// ---- Round 8, R8-1: First and Last date of a service with no calendar.txt row ----------------------
+
+// A service made only of calendar_dates.txt: the row the services query returns. first_/last_exception_date
+// are MIN/MAX of the date text, so they can be a value that is no GTFS date ("2026-13-01" sorts before
+// "20260301"); the strip must not take them.
+const only = (added, removed = [], over = {}) =>
+  c.serviceCalendar({
+    service_id: "SVO",
+    start_date: null,
+    end_date: null,
+    added_exception_dates: added.length ? added.join(",") : null,
+    removed_exception_dates: removed.length ? removed.join(",") : null,
+    first_exception_date: [...added, ...removed].sort()[0] ?? null,
+    last_exception_date: [...added, ...removed].sort().at(-1) ?? null,
+    ...over,
+  })
+
+test("dates only: First and Last date are the earliest and latest valid dates, not text order", () => {
+  // SVO of the r8 probe feed: 2026-13-01 sorts before every digit date.
+  const svo = only(["20260301", "20260704"], ["2026-13-01"])
+  assert.equal(svo.datesOnly, true)
+  assert.equal(svo.start, "20260301", "not 20261301")
+  assert.equal(svo.end, "20260704")
+  assert.equal(svo.datesAsWritten, false)
+  // SVP: 2026-12-25 is no GTFS date, so it is neither the first nor the last date.
+  const svp = only(["20260301", "2026-12-25"])
+  assert.equal(svp.start, "20260301")
+  assert.equal(svp.end, "20260301", "the one valid date is both")
+  // Date order of valid dates, whatever the order of the lists and the kind of exception.
+  const mixed = only(["20261225", "20260105"], ["20260630", "20260229", "20261301"])
+  assert.equal(mixed.start, "20260105")
+  assert.equal(mixed.end, "20261225")
+  // A value the database typed as a date is a date.
+  const typed = only([], [], {
+    added_exception_dates: "2026-12-25",
+    first_exception_date: "2026-12-25",
+    last_exception_date: "2026-12-25",
+  })
+  assert.equal(typed.datesAsWritten, true, "dashes are not a GTFS date")
+  assert.equal(typed.start, "2026-12-25")
+})
+
+test("dates only: with no valid date, First and Last are the values as written", () => {
+  const none = only(["2026-12-25", "2026010"], ["2026-13-01"])
+  assert.equal(none.datesOnly, true)
+  assert.equal(none.datesAsWritten, true)
+  assert.equal(none.start, "2026-12-25", "the first listed value, as written (not 20261225)")
+  assert.equal(none.end, "2026010")
+  const one = only(["2026-13-01"])
+  assert.deepEqual([one.start, one.end, one.datesAsWritten], ["2026-13-01", "2026-13-01", true])
+  // Never rewritten into digits.
+  const dashed = only([], ["2026-12-25"])
+  assert.equal(dashed.start, "2026-12-25")
+})
+
+test("a service with a calendar.txt row keeps its own Start and End", () => {
+  const withRow = cal({
+    added_exception_dates: "2026-13-01,20260301",
+    first_exception_date: "2026-13-01",
+  })
+  assert.equal(withRow.datesOnly, false)
+  assert.equal(withRow.start, "20260101")
+  assert.equal(withRow.end, "20271231")
+  assert.equal(withRow.datesAsWritten, false)
+})
+
+test("dates only: a notice that names the value shown as First/Last marks it", () => {
+  const named = (value) =>
+    m.calendarMarks([
+      notice("invalid_date", {
+        filename: "calendar_dates.txt",
+        csvRowNumber: 3,
+        fieldName: "date",
+        fieldValue: value,
+      }),
+    ])
+  const none = only(["2026-12-25", "2026010"], ["2026-13-01"])
+  const marks = named("2026-12-25")
+  assert.deepEqual(m.datesOnlyMarked(none, marks), { start_date: true, end_date: false })
+  assert.deepEqual(m.datesOnlyMarked(none, named("2026010")), { start_date: false, end_date: true })
+  assert.deepEqual(m.datesOnlyMarked(none, named("2026-13-01")), {
+    start_date: false,
+    end_date: false,
+  })
+  assert.deepEqual(m.datesOnlyMarked(none, null), { start_date: false, end_date: false })
+  // Valid First/Last dates are not marked because some other date of the service is.
+  const svo = only(["20260301", "20260704"], ["2026-13-01"])
+  assert.deepEqual(m.datesOnlyMarked(svo, named("2026-13-01")), {
+    start_date: false,
+    end_date: false,
+  })
+  // A service with a calendar.txt row: nothing here.
+  assert.deepEqual(m.datesOnlyMarked(cal({}), marks), { start_date: false, end_date: false })
+})

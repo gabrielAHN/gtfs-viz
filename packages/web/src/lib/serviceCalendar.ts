@@ -61,8 +61,11 @@ export type ServiceCalendar = {
   start: string | null
   end: string | null
   // No calendar.txt row: the service is made of calendar_dates.txt dates, `start` and `end` are its
-  // first and last.
+  // first and last valid GTFS date (YYYYMMDD of a real day, in date order).
   datesOnly: boolean
+  // Dates only and no listed date is a GTFS date: `start` and `end` are the first and last listed
+  // values as the feed has them (sorted as text), not dates.
+  datesAsWritten: boolean
   weekdays: CalendarWeekday[]
   // A calendar row with no weekday set to 1 (not for a dates-only service).
   runsOnNoDay: boolean
@@ -128,15 +131,18 @@ export const serviceCalendar = (service: Record<string, any>): ServiceCalendar =
     on: Number(service[key] || 0) === 1,
     raw: service[key],
   }))
+  // First and last date of a service with no calendar.txt row: only real GTFS dates count, in date
+  // order (eight digits sort as dates). MIN/MAX of the text (first_exception_date) would pick
+  // "2026-13-01" or "2026-12-25". With no valid date, the values as written.
   const exceptionDates = [...added, ...removed].sort()
+  const valid = exceptionDates.filter(isGtfsDate)
+  const datesAsWritten = datesOnly && valid.length === 0
+  const firstLast = datesOnly ? (valid.length > 0 ? valid : exceptionDates) : []
   return {
-    start: datesOnly
-      ? (clean(service.first_exception_date) ?? exceptionDates[0] ?? null)
-      : calendarStart,
-    end: datesOnly
-      ? (clean(service.last_exception_date) ?? exceptionDates[exceptionDates.length - 1] ?? null)
-      : calendarEnd,
+    start: datesOnly ? (firstLast[0] ?? null) : calendarStart,
+    end: datesOnly ? (firstLast[firstLast.length - 1] ?? null) : calendarEnd,
     datesOnly,
+    datesAsWritten,
     weekdays,
     runsOnNoDay: !datesOnly && weekdays.every((day) => !day.on),
     added,

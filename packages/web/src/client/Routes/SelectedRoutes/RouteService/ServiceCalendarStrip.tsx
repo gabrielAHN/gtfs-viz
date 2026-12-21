@@ -8,6 +8,7 @@ import { useRef, useState, type ReactNode } from "react"
 import { cn } from "@/lib/utils"
 import {
   calendarAsWritten,
+  datesOnlyMarked,
   calendarMarks,
   markedExceptionDates,
   type CalendarField,
@@ -158,6 +159,7 @@ export default function ServiceCalendarStrip({ service }: { service: Record<stri
   const atFault = useNoticesAtFault({ kind: "service", id: serviceId })
   const marks = calendarMarks(atFault)
   const asWritten = calendarAsWritten(calendar, marks)
+  const firstLast = datesOnlyMarked(calendar, marks)
   const ref = useRef<HTMLElement>(null)
 
   // The dates a notice names, and for a gap the removed dates inside it (what makes the gap), as
@@ -183,7 +185,7 @@ export default function ServiceCalendarStrip({ service }: { service: Record<stri
     ((field === "start_date" || field === "end_date") && (marks?.fields.has("dates") ?? false))
   const expired = marks?.code === "expired_calendar"
   const markKey = marks
-    ? `${marks.code}|${serviceId}|${[...marks.fields].join()}|${[...marks.dates].join()}|${markedDates.join()}|${showDates}|${asWritten.rows.length}`
+    ? `${marks.code}|${serviceId}|${[...marks.fields].join()}|${[...marks.dates].join()}|${markedDates.join()}|${showDates}|${asWritten.rows.length}|${firstLast.start_date}${firstLast.end_date}`
     : ""
   useScrollToMark(ref, markKey)
 
@@ -203,13 +205,17 @@ export default function ServiceCalendarStrip({ service }: { service: Record<stri
             <span className="font-medium">{serviceId}</span>
           </Field>
         ) : null}
-        <Field name="start_date" marks={marks} marked={isMarked("start_date")}>
+        <Field
+          name="start_date"
+          marks={marks}
+          marked={isMarked("start_date") || firstLast.start_date}
+        >
           <span className="text-muted-foreground">
             {calendar.datesOnly ? "First date" : "Start"}
           </span>
           <DateText value={calendar.start} written={asWritten.dates.start_date} />
         </Field>
-        <Field name="end_date" marks={marks} marked={isMarked("end_date")}>
+        <Field name="end_date" marks={marks} marked={isMarked("end_date") || firstLast.end_date}>
           <span className="text-muted-foreground">
             {expired && isMarked("end_date") ? "Ended" : calendar.datesOnly ? "Last date" : "End"}
           </span>
