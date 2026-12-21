@@ -138,10 +138,10 @@ function StationsMap({ data, setOpen, ClickInfo, setClickInfo, externalViewState
             onClose={() => setClickInfo(undefined)}
             columns={["stop_id", "stop_lon", "stop_lat", "pathways_status", "wheelchair_status"]}
             columnNames={["Stop Id", "Stop Lon", "Stop Lat", "Pathway", "Wheelchair Boarding"]}
+            details={<StationStatus stationId={String(clickData.stop_id)} />}
             actions={
               <TooltipProvider delayDuration={300}>
                 <div className="space-y-2">
-                  <StationStatus stationId={String(clickData.stop_id)} />
                   {hasStopTimes && (
                     <div className="rounded-md border p-2">
                       <div className="mb-2 text-xs font-medium text-muted-foreground">Routes</div>
