@@ -1,5 +1,6 @@
-// A notice's details, under its warning in a page's validation section (SubjectStatus) when the
-// notice is open there: the notice's values, the feed rows it is about with the fields at fault
+// A notice's details: under its warning in a page's validation section (SubjectStatus) when the
+// notice is open there, and in the Validation page's preview of a selected notice (NoticePreview,
+// without the values the row shows): the notice's values, the feed rows it is about with the fields at fault
 // marked (a ring, an edge bar and a severity icon, as the pages mark them), and a map when the notice
 // has a place. The rows are read when the details open (fetchValidationPanel.ts). Its marks carry
 // data-notice-panel-mark, not the page's data-notice-highlight, so a landing's scroll to its first
@@ -259,11 +260,23 @@ type NoticePanelProps = {
   notice: NoticeRow
   // The files left out of the import: their rows are not in GTFS Viz.
   leftOut: readonly string[]
-  // What follows the details (Check again, the link to the Validation page).
+  // Whether the notice's values are listed (the Validation page's row shows them already).
+  values?: boolean
+  // Whether a calendar notice shows its service's calendar strip: a page's validation section sits
+  // under the page's own strip, so it leaves it out.
+  calendarStrip?: boolean
+  // What follows the details (Check again).
   children?: ReactNode
 }
 
-export default function NoticePanel({ id, notice, leftOut, children }: NoticePanelProps) {
+export default function NoticePanel({
+  id,
+  notice,
+  leftOut,
+  values = true,
+  calendarStrip = true,
+  children,
+}: NoticePanelProps) {
   const duckDB = useDuckDB()
   const conn = duckDB?.conn
   const ready = !!conn && (duckDB?.initialized ?? false)
@@ -294,7 +307,7 @@ export default function NoticePanel({ id, notice, leftOut, children }: NoticePan
       data-state={state}
       data-loaded-at={data ? dataUpdatedAt : undefined}
     >
-      {plan.fields.length > 0 && (
+      {values && plan.fields.length > 0 && (
         <dl
           className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-xs"
           data-testid="notice-fields"
@@ -321,7 +334,7 @@ export default function NoticePanel({ id, notice, leftOut, children }: NoticePan
           <div className="h-16 animate-pulse rounded border" aria-hidden="true" />
         ) : (
           <div className="space-y-3">
-            {plan.group === "calendar" && data.service && (
+            {calendarStrip && plan.group === "calendar" && data.service && (
               <div data-testid="notice-calendar-strip">
                 <ServiceCalendarStrip
                   service={data.service as Record<string, any>}

@@ -1,8 +1,10 @@
 // The preview under a selected notice on the Validation page: its warning (severity, title, one-line
-// description; NoticeWarning) and an Open link to the page in GTFS Viz that shows the notice's
-// subject. That page shows the warning again with the notice's values and can check it again after
-// an edit (SubjectStatus). A notice no page shows says why instead. Whether a page shows it is read
-// from the app's current data (fetchValidationLinks) when the preview opens.
+// description; NoticeWarning), an Open link to the page in GTFS Viz that shows the notice's subject,
+// and the feed rows it is about with the fields at fault marked and a map when it has a place
+// (NoticePanel, without the values the row shows). The page the link opens shows the whole notice:
+// its values, rows and map, and Check again after an edit (SubjectStatus). A notice no page shows
+// says why instead of the link. Whether a page shows it is read from the app's current data
+// (fetchValidationLinks) when the preview opens.
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Link } from "@tanstack/react-router"
 import { useQuery } from "@tanstack/react-query"
@@ -24,6 +26,7 @@ import {
 import { noticeKey } from "@/lib/gtfs-validation/noticeKey"
 import { noticePanelPlan } from "@/lib/gtfs-validation/noticePanel"
 import type { NoticeRow } from "@/lib/gtfs-validation/report"
+import NoticePanel from "./NoticePanel"
 import NoticeWarning from "./NoticeWarning"
 
 // Why no page shows a notice: what a notice about no row is about, a file left out of the import,
@@ -53,6 +56,9 @@ export default function NoticePreview({ id, notice, leftOut, subject }: NoticePr
   const conn = duckDB?.conn
   const ready = !!conn && (duckDB?.initialized ?? false)
   const subjects = useMemo(() => noticeSubjects(notice), [notice])
+  // Feed rows or a map to show: a notice about no row (an unknown column) has neither.
+  const plan = useMemo(() => noticePanelPlan(notice), [notice])
+  const rows = plan.parts.length > 0 || plan.geometry !== null
   const fields = useMemo(() => noticeFields(notice), [notice])
   const edited = notice.origin === "edit"
   const key = noticeKey(notice)
@@ -124,6 +130,7 @@ export default function NoticePreview({ id, notice, leftOut, subject }: NoticePr
             {noPageText(notice, leftOut)}
           </p>
         )}
+        {rows && <NoticePanel id={`${id}-rows`} notice={notice} leftOut={leftOut} values={false} />}
       </NoticeWarning>
     </div>
   )
