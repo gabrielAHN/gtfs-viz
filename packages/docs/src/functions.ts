@@ -22,8 +22,8 @@ export type FunctionGroup = {
   categories: FunctionCategory[]
 }
 
-// Functions `LOAD gtfs` registers (GTFS DuckDB 1.1.0: the 96 of 1.0.2, plus 200 for validation).
-export const registeredCount = 296
+// Functions `LOAD gtfs` registers (GTFS DuckDB 1.1.0: the 96 of 1.0.2, plus 216 for validation).
+export const registeredCount = 312
 
 export const functionGroups: FunctionGroup[] = [
   {
