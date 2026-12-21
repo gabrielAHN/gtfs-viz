@@ -1,40 +1,23 @@
-// The troubled rows of one notice code: each notice with the entity it is about, its fields and,
-// on the Validation page, a link to the view in GTFS Viz that best shows it.
-import { Fragment, useMemo, useState } from "react"
-import { Link } from "@tanstack/react-router"
-import { useQuery } from "@tanstack/react-query"
+// The troubled rows of one notice code: each notice with the entity it is about and its fields. On
+// the Validation page each row is selectable: selecting it opens the notice's panel under it (the
+// warning, the feed rows at fault, the map; NoticePanel.tsx), one panel per table at a time, and
+// nothing links to another page. `selected` (the page's notice= parameter) opens that notice's row,
+// brings it into view and focuses its panel.
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react"
+import { BiChevronDown, BiChevronRight } from "react-icons/bi"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { useDuckDB } from "@/context/duckdb.client"
-import { fetchValidationLinks } from "@/lib/duckdb/DataFetching/fetchValidationLinks"
+import { cn } from "@/lib/utils"
 import { noticeFields, noticeSubjects, subjectLabel } from "@/lib/gtfs-validation/entities"
 import { fieldLabel } from "@/lib/gtfs-validation/fieldLabels"
-import {
-  emptyLinkLookup,
-  linkIds,
-  focusedNoticeLink,
-  linkStopTimeRow,
-  linkSubjects,
-  type LinkLookup,
-} from "@/lib/gtfs-validation/links"
+import { noticeKey } from "@/lib/gtfs-validation/noticeKey"
+import { valueText } from "@/lib/gtfs-validation/noticePanel"
 import type { NoticeRow } from "@/lib/gtfs-validation/report"
-import { useNoticePreviews } from "./NoticeMapPreview"
+import NoticePanel from "./NoticePanel"
 
 export const NOTICE_PAGE_SIZE = 25
 
 const MAX_VALUE_CHARS = 60
-
-// A notice value as shown: strings, numbers and booleans as they are, anything else as JSON.
-const valueText = (value: unknown): string => {
-  if (value === null || value === undefined) return ""
-  if (typeof value === "string") return value
-  if (typeof value === "number" || typeof value === "boolean") return String(value)
-  try {
-    return JSON.stringify(value)
-  } catch {
-    return String(value)
-  }
-}
 
 // The union of the notices' field names, in the order they first appear.
 export const noticeColumns = (rows: readonly NoticeRow[]): string[] => {
@@ -51,27 +34,88 @@ export const noticeColumns = (rows: readonly NoticeRow[]): string[] => {
   return columns
 }
 
-type NoticeSectionProps = {
-  // Element id, so the code row's button can name what it expands.
-  id: string
-  code: string
-  // The notices on screen, and how many the code has.
-  visible: readonly NoticeRow[]
-  total: number
-  onShowMore: () => void
-}
-
-type NoticeTableProps = NoticeSectionProps & {
-  // null while the links load; undefined when the table has no Open column.
-  lookup: LinkLookup | null | undefined
-}
-
 const plural = (count: number) => count.toLocaleString()
 
-function NoticeTable({ id, code, visible, total, onShowMore, lookup }: NoticeTableProps) {
+const subjectText = (row: NoticeRow, index: number): string => {
+  const subject = noticeSubjects(row)[0]
+  return subject ? subjectLabel(subject) : `Notice ${index + 1}`
+}
+
+type NoticeRowsProps = {
+  id: string
+  code: string
+  rows: readonly NoticeRow[]
+  // Whether the rows open a panel with the feed's rows (the Validation page, which has the imported
+  // dataset); the importer's dialog has none.
+  inFeed: boolean
+  // The files left out of the import (their rows are not in GTFS Viz).
+  leftOut?: readonly string[]
+  // A notice key (noticeKey.ts) whose row opens selected; a key no row has selects nothing.
+  selected?: string | null
+}
+
+export default function NoticeRows({
+  id,
+  code,
+  rows,
+  inFeed,
+  leftOut = [],
+  selected = null,
+}: NoticeRowsProps) {
+  const [shown, setShown] = useState(NOTICE_PAGE_SIZE)
+  const visible = useMemo(() => rows.slice(0, shown), [rows, shown])
   const columns = useMemo(() => noticeColumns(visible), [visible])
-  const showLinks = lookup !== undefined
-  const preview = useNoticePreviews(code, visible, showLinks)
+  const baseId = useId()
+  // The notice whose panel is open (a recheck gives new notice objects, which close it).
+  const [openRow, setOpenRow] = useState<NoticeRow | null>(null)
+  const open = openRow === null ? -1 : visible.indexOf(openRow)
+  const rowRefs = useRef(new Map<number, HTMLTableRowElement>())
+  const panelRef = useRef<HTMLTableRowElement>(null)
+
+  // Arriving with notice=<key>: show enough rows to include it and open it, once per key; the
+  // effect below then brings it into view and focuses its panel.
+  const handled = useRef<string | null>(null)
+  const [focusPending, setFocusPending] = useState(false)
+  const target = useMemo(() => {
+    if (!inFeed || !selected) return -1
+    return rows.findIndex((row) => noticeKey(row) === selected)
+  }, [rows, selected, inFeed])
+  useEffect(() => {
+    if (target < 0 || handled.current === selected) return
+    handled.current = selected
+    if (target >= shown) setShown(Math.ceil((target + 1) / NOTICE_PAGE_SIZE) * NOTICE_PAGE_SIZE)
+    setOpenRow(rows[target])
+    setFocusPending(true)
+  }, [target, selected, rows, shown])
+  // Once the panel is rendered and after the page's own scroll to the code row (one frame), the
+  // notice's row comes into view and its panel gets the focus. The effect depends on the open row
+  // only, not on `rows` (a new array on each of the parent's renders), so its frames are cancelled
+  // only when the open row changes or the table goes, and StrictMode's simulated remount (effects
+  // cleaned up, then run again) schedules them again.
+  useEffect(() => {
+    if (!focusPending || open < 0) return
+    let inner = 0
+    const outer = requestAnimationFrame(() => {
+      inner = requestAnimationFrame(() => {
+        const panel = panelRef.current?.querySelector<HTMLElement>("[data-testid=notice-panel]")
+        if (!panel) return
+        rowRefs.current.get(open)?.scrollIntoView({ block: "start" })
+        panel.focus({ preventScroll: true })
+        setFocusPending(false)
+      })
+    })
+    return () => {
+      cancelAnimationFrame(outer)
+      cancelAnimationFrame(inner)
+    }
+  }, [focusPending, open])
+
+  const panelId = (index: number) => `${baseId}-notice-${index}`
+  // A row the user opens or closes is theirs: no focus is moved for the link any more.
+  const toggle = (row: NoticeRow, isOpen: boolean) => {
+    setFocusPending(false)
+    setOpenRow(isOpen ? null : row)
+  }
 
   return (
     <div id={id} className="flex flex-col gap-2 p-2" data-testid={`notices-${code}`}>
@@ -80,11 +124,6 @@ function NoticeTable({ id, code, visible, total, onShowMore, lookup }: NoticeTab
           <caption className="sr-only">{`Notices of ${code}`}</caption>
           <thead>
             <tr className="border-b bg-muted/50 text-muted-foreground">
-              {showLinks && (
-                <th scope="col" className="px-2 py-1.5 font-medium">
-                  Open
-                </th>
-              )}
               <th scope="col" className="px-2 py-1.5 font-medium">
                 Subject
               </th>
@@ -103,45 +142,55 @@ function NoticeTable({ id, code, visible, total, onShowMore, lookup }: NoticeTab
           </thead>
           <tbody>
             {visible.map((row, index) => {
-              const subject = noticeSubjects(row)[0]
               const fields = noticeFields(row)
-              const link = lookup
-                ? focusedNoticeLink(row.code, noticeSubjects(row), lookup, fields, {
-                    edited: row.origin === "edit",
-                  })
-                : null
+              const isOpen = inFeed && open === index
+              const subject = subjectText(row, index)
               return (
                 <Fragment key={index}>
-                  <tr className="border-b last:border-0 align-top">
-                    {showLinks && (
-                      <td className="whitespace-nowrap px-2 py-1.5" data-testid="notice-open-cell">
-                        {link ? (
-                          <>
-                            <Link
-                              to={link.target.to as string}
-                              params={link.target.params as never}
-                              search={link.target.search as never}
-                              aria-label={link.label}
-                              className="font-medium text-foreground underline decoration-primary decoration-2 underline-offset-4 hover:decoration-foreground"
-                            >
-                              Open
-                            </Link>
-                            {link.target.note && (
-                              <span className="ml-2 text-muted-foreground" data-testid="link-note">
-                                {link.target.note}
-                              </span>
-                            )}
-                          </>
-                        ) : lookup === null && subject ? (
-                          <span aria-hidden="true" className="text-muted-foreground">
-                            …
-                          </span>
-                        ) : null}
-                        {preview.toggle(row, index)}
-                      </td>
+                  <tr
+                    ref={(element: HTMLTableRowElement | null) => {
+                      if (element) rowRefs.current.set(index, element)
+                      else rowRefs.current.delete(index)
+                    }}
+                    data-testid="notice-row"
+                    data-notice-key={inFeed ? noticeKey(row) : undefined}
+                    data-selected={isOpen ? "true" : undefined}
+                    // The whole row selects too; the Subject button is the accessible control.
+                    onClick={
+                      inFeed
+                        ? (event) => {
+                            if ((event.target as HTMLElement).closest("button")) return
+                            toggle(row, isOpen)
+                          }
+                        : undefined
+                    }
+                    className={cn(
+                      "scroll-mt-24 border-b last:border-0 align-top",
+                      inFeed && "cursor-pointer",
+                      // Selected: its own background, stronger than hover's.
+                      isOpen ? "bg-muted" : inFeed && "hover:bg-muted/40",
                     )}
+                  >
                     <td className="whitespace-nowrap px-2 py-1.5">
-                      {subject ? subjectLabel(subject) : "—"}
+                      {inFeed ? (
+                        <button
+                          type="button"
+                          aria-expanded={isOpen}
+                          aria-controls={panelId(index)}
+                          data-testid="notice-select"
+                          onClick={() => toggle(row, isOpen)}
+                          className="-ml-1 inline-flex items-center gap-1 rounded px-1 py-0.5 text-left font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          {isOpen ? (
+                            <BiChevronDown className="h-4 w-4 shrink-0" aria-hidden="true" />
+                          ) : (
+                            <BiChevronRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                          )}
+                          {subject}
+                        </button>
+                      ) : (
+                        subject
+                      )}
                       {row.origin === "edit" && (
                         <Badge variant="secondary" className="ml-2 px-1.5 py-0 text-[10px]">
                           Edited
@@ -163,7 +212,22 @@ function NoticeTable({ id, code, visible, total, onShowMore, lookup }: NoticeTab
                       )
                     })}
                   </tr>
-                  {preview.panel(index, columns.length + 2)}
+                  {isOpen && (
+                    <tr
+                      ref={panelRef}
+                      data-testid="notice-panel-row"
+                      className="border-b bg-muted/20"
+                    >
+                      <td colSpan={columns.length + 1} className="p-0">
+                        <NoticePanel
+                          id={panelId(index)}
+                          notice={row}
+                          leftOut={leftOut}
+                          subject={subject}
+                        />
+                      </td>
+                    </tr>
+                  )}
                 </Fragment>
               )
             })}
@@ -172,64 +236,19 @@ function NoticeTable({ id, code, visible, total, onShowMore, lookup }: NoticeTab
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <p className="text-xs text-muted-foreground" aria-live="polite">
-          {`Showing ${plural(visible.length)} of ${plural(total)}`}
+          {`Showing ${plural(visible.length)} of ${plural(rows.length)}`}
         </p>
-        {total > visible.length && (
-          <Button variant="outline" size="sm" className="h-8" onClick={onShowMore}>
+        {rows.length > visible.length && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-8"
+            onClick={() => setShown((count) => count + NOTICE_PAGE_SIZE)}
+          >
             {`Show ${NOTICE_PAGE_SIZE} more`}
           </Button>
         )}
       </div>
     </div>
-  )
-}
-
-// The notice table with Open links, whose lookup is read from the dataset for the rows on screen.
-function LinkedNoticeTable(props: NoticeSectionProps) {
-  const duckDB = useDuckDB()
-  const conn = duckDB?.conn
-  const ids = useMemo(
-    () =>
-      linkIds(
-        props.visible.flatMap((row) => linkSubjects(row.code, noticeSubjects(row))),
-        props.visible.flatMap((row) => {
-          const stopTimeRow = linkStopTimeRow(row.code, noticeFields(row), {
-            edited: row.origin === "edit",
-          })
-          return stopTimeRow === null ? [] : [stopTimeRow]
-        }),
-      ),
-    [props.visible],
-  )
-  const { data, isError } = useQuery({
-    queryKey: ["validationLinks", props.code, ids],
-    queryFn: () => fetchValidationLinks(conn, ids),
-    enabled: !!conn && (duckDB?.initialized ?? false),
-    placeholderData: (previous) => previous,
-  })
-  return <NoticeTable {...props} lookup={data ?? (conn && !isError ? null : emptyLinkLookup())} />
-}
-
-type NoticeRowsProps = {
-  id: string
-  code: string
-  rows: readonly NoticeRow[]
-  // Whether the table has Open links (the Validation page); the importer's dialog has none.
-  links: boolean
-}
-
-export default function NoticeRows({ links, rows, ...props }: NoticeRowsProps) {
-  const [shown, setShown] = useState(NOTICE_PAGE_SIZE)
-  const visible = useMemo(() => rows.slice(0, shown), [rows, shown])
-  const section = {
-    ...props,
-    visible,
-    total: rows.length,
-    onShowMore: () => setShown((count) => count + NOTICE_PAGE_SIZE),
-  }
-  return links ? (
-    <LinkedNoticeTable {...section} />
-  ) : (
-    <NoticeTable {...section} lookup={undefined} />
   )
 }

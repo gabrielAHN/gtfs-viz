@@ -85,9 +85,11 @@ type PanelProps = {
   geometry: NoticeGeometry
   // The notice's code and the table's data, so a cached preview is never another notice's.
   cacheKey: string
+  // Inside the notice panel (NoticePanel.tsx), which has the table's visible width already: fill it.
+  fill?: boolean
 }
 
-export function NoticeMapPanel({ id, geometry, cacheKey }: PanelProps) {
+export function NoticeMapPanel({ id, geometry, cacheKey, fill = false }: PanelProps) {
   const duckDB = useDuckDB()
   const conn = duckDB?.conn
   const { data: imported } = useQuery({
@@ -107,6 +109,7 @@ export function NoticeMapPanel({ id, geometry, cacheKey }: PanelProps) {
   const wrapper = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState<number | undefined>()
   useEffect(() => {
+    if (fill) return
     const scroller = wrapper.current?.closest(".overflow-x-auto")
     if (!scroller) return
     const measure = () => setWidth(scroller.clientWidth - 2)
@@ -114,7 +117,7 @@ export function NoticeMapPanel({ id, geometry, cacheKey }: PanelProps) {
     const observer = new ResizeObserver(measure)
     observer.observe(scroller)
     return () => observer.disconnect()
-  }, [])
+  }, [fill])
 
   let state: "loading" | "ready" | "empty" | "error" = "loading"
   let ends: { from: string; to: string } | null = null
@@ -157,8 +160,8 @@ export function NoticeMapPanel({ id, geometry, cacheKey }: PanelProps) {
       data-preview-state={state}
       data-highlight-from={ends?.from}
       data-highlight-to={ends?.to}
-      className="sticky left-0 space-y-2 p-2"
-      style={width ? { width } : undefined}
+      className={fill ? "space-y-2" : "sticky left-0 space-y-2 p-2"}
+      style={!fill && width ? { width } : undefined}
     >
       <p className="text-xs font-medium" data-testid="notice-map-summary">
         {geometry.summary}

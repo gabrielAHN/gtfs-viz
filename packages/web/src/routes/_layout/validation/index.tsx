@@ -7,8 +7,8 @@ const Validation = lazy(() => import("@/client/Validation"))
 
 export const Route = createFileRoute("/_layout/validation/")({
   component: ValidationPage,
-  // `code`: a notice code to open; `subject`: `kind:id`, to list only the notices about it.
-  // Unknown or malformed values are dropped.
+  // `code`: a notice code to open; `subject`: `kind:id`, to list only the notices about it;
+  // `notice`: the key of the notice of `code` to select. Unknown or malformed values are dropped.
   validateSearch: (search: Record<string, unknown>): ValidationSearch => validationSearch(search),
   beforeLoad: () => {
     if (isCliSession()) return
@@ -21,6 +21,6 @@ export const Route = createFileRoute("/_layout/validation/")({
 })
 
 function ValidationPage() {
-  const { code, subject } = Route.useSearch()
-  return <Validation code={code} subject={subject} />
+  const { code, subject, notice } = Route.useSearch()
+  return <Validation code={code} subject={subject} notice={notice} />
 }

@@ -1,8 +1,9 @@
 // The validation status of a selection (a trip with its shape, a stop with the stops under it, a
 // station with its parts and pathways, a route, a service, a pathway): "Validation: no issues" or its
-// counts, with a disclosure listing the notices and links to the Validation page. Shows nothing when
-// the dataset was not validated. Arriving from an Open link on the Validation page (the URL's
-// noticeCode and noticeSubject), the status that lists that notice opens by itself with it first.
+// counts, with a disclosure listing the notices and links to the Validation page: each notice opens
+// there with its row selected and its panel open (notice=<key>). Shows nothing when the dataset was
+// not validated. A URL with noticeCode and noticeSubject (the Open links the Validation page no
+// longer has) still opens the status that lists that notice with it first.
 import { useMemo, useState } from "react"
 import { Link, useRouterState } from "@tanstack/react-router"
 import { useQuery } from "@tanstack/react-query"
@@ -19,6 +20,7 @@ import {
   type Severity,
 } from "@/lib/gtfs-validation"
 import { useRecheckState } from "@/lib/gtfs-validation/recheckState"
+import { noticeKey } from "@/lib/gtfs-validation/noticeKey"
 import { focusedStopTimeRows } from "@/lib/gtfs-validation/tripNoticeMarks"
 import { useValidationStatus } from "@/lib/gtfs-validation/status"
 import {
@@ -57,18 +59,20 @@ const VALIDATION_PAGE = "/validation" as any
 function ValidationLink({
   subject,
   code,
+  notice,
   children,
   className,
 }: {
   subject: EntityRef
   code?: string
+  notice?: string
   children: React.ReactNode
   className?: string
 }) {
   return (
     <Link
       to={VALIDATION_PAGE}
-      search={validationPageSearch(subject, code) as any}
+      search={validationPageSearch(subject, code, notice) as any}
       // Hover thickens the underline; the text colour stays (hover never changes a colour).
       className={cn("underline underline-offset-2 hover:decoration-2", className)}
     >
@@ -85,7 +89,12 @@ function NoticeItem({ notice, subject }: { notice: NoticeRow; subject: EntityRef
       <Badge variant={SEVERITY_BADGES[severity]} className="px-1.5 py-0 text-[10px]">
         {SEVERITY_LABELS[severity]}
       </Badge>
-      <ValidationLink subject={subject} code={notice.code} className="min-w-0 break-words">
+      <ValidationLink
+        subject={subject}
+        code={notice.code}
+        notice={noticeKey(notice)}
+        className="min-w-0 break-words"
+      >
         {codeTitle(notice.code)}
       </ValidationLink>
       {other && <span className="text-muted-foreground">{other}</span>}
