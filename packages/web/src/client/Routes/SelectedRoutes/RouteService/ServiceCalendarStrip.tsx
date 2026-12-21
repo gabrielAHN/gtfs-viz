@@ -153,11 +153,19 @@ const ExceptionDates = ({
     </span>
   )
 
-export default function ServiceCalendarStrip({ service }: { service: Record<string, any> }) {
+export default function ServiceCalendarStrip({
+  service,
+  marked = true,
+}: {
+  service: Record<string, any>
+  // Whether the strip marks what a linked notice names and scrolls to it: the page's own strip
+  // does; a notice's details in the validation section (NoticePanel) show the service plainly.
+  marked?: boolean
+}) {
   const serviceId = String(service.service_id)
   const calendar = serviceCalendar(service)
   const atFault = useNoticesAtFault({ kind: "service", id: serviceId })
-  const marks = calendarMarks(atFault)
+  const marks = marked ? calendarMarks(atFault) : null
   const asWritten = calendarAsWritten(calendar, marks)
   const firstLast = datesOnlyMarked(calendar, marks)
   const ref = useRef<HTMLElement>(null)
