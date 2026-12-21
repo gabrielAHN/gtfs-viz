@@ -9,12 +9,12 @@ Notable changes to GTFS Viz: the web app, the docs site, `@gtfs-viz/duckdb-clien
 ### Added
 
 - Selecting a notice on the Validation page shows a short preview under its row: the warning (its severity, title and a one-line description) and an **Open** link to the page that shows the notice. A notice no page shows says why: what a notice about no row is about (such as an unknown column), a file left out of the import, or no page at all (such as a shape no trip uses). Each notice table shows one preview at a time, by mouse or keyboard.
-- The page an **Open** link opens shows the notice's warning above the selection's validation status, with the notice's values, **Check again** and **See on the Validation page**. **Check again** validates the notice's stops, trips, routes, services or pathways again, after an edit for example, and says whether the notice is still found; when an edit's save no longer finds it, the warning says it is fixed.
+- A selection's validation section (**Validation: N warnings**) is collapsed and lists its notices as the Validation page previews them: severity, title and a one-line description. **Show details** opens a notice on its values, the feed rows it is about with the fields at fault marked, and a map when it has a place, with **Check again** and **See on the Validation page**. **Check again** validates the notice's stops, trips, routes, services or pathways again, after an edit for example, and says whether the notice is still found; when an edit's save no longer finds it, the notice stays listed, marked fixed. The page an **Open** link opens has its section open on that notice, first, with its details open.
 
 ### Changed
 
 - The header's **Menu** button is now a file button with the loaded feed's name (cut with an ellipsis when long, the whole name on hover) and a menu with **Import**, **Export** and **Validation** with its count. It shows **Edited** once the feed has edits. On phones it sits beside the ☰ button, whose sheet holds the pages (with **Edits** and **Export edited feed** once the feed has edits) and the GitHub, Docs and theme buttons.
-- The links in a validation status open the Validation page with that notice's preview open under its row, scrolled into view and focused.
+- **See on the Validation page** under a notice's details opens the Validation page with that notice's preview open under its row, scrolled into view and focused.
 - On the stops, stations and station parts maps, the selection's validation status scrolls with its fields, so a long status no longer squeezes them.
 
 ### Removed
