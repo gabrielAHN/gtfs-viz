@@ -130,6 +130,17 @@ function HeaderMenu({
     )
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    // Radix closes the popover on Escape only when it is its highest dismissable layer, and it reads
+    // the layer's index at render: a menu nothing re-rendered after it opened has none, so Escape
+    // did nothing (the next key worked). Close it here when Radix did not (it prevents the default
+    // when it does); the popover still returns the focus to the button.
+    if (event.key === "Escape") {
+      if (!event.defaultPrevented) {
+        event.preventDefault()
+        close()
+      }
+      return
+    }
     const all = items()
     if (all.length === 0) return
     const at = all.indexOf(document.activeElement as HTMLElement)
