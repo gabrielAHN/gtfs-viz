@@ -725,11 +725,20 @@ export const agentPage: DocPage = {
               rows: [
                 ["Validate a feed", "`gtfs-tools validate /abs/path/feed.zip`"],
                 ["Every notice as JSON", "`gtfs-tools validate feed.zip --format json`"],
+                ["Every notice code and its fields", "`gtfs-tools validate --rules --format json`"],
                 ["A calendar notice", "`gtfs-tools calendar <serviceId> --data`"],
                 ["A stop-time notice", "`gtfs-tools trip <tripId> --data`"],
                 ["A stop off its trip's shape", "`gtfs-tools trip <tripId> --view map --url-only`"],
                 ["A shape notice", "`gtfs-tools shapes <shapeId> --data`"],
                 ["A route notice", "`gtfs-tools routes --id <routeId> --data`"],
+                [
+                  "A stop notice",
+                  "`gtfs-tools query --sql \"SELECT * FROM stops WHERE stop_id = '<stopId>'\"`",
+                ],
+                [
+                  "A pathway notice",
+                  "`gtfs-tools query --sql \"SELECT * FROM pathways WHERE pathway_id = '<pathwayId>'\"`",
+                ],
                 ["Two duplicate trips", "`gtfs-tools trip <tripId1> --compare <tripId2> --data`"],
               ],
             },
