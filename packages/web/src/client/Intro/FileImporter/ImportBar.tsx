@@ -1,8 +1,9 @@
 // The landing page's import bar: one row with a URL field and ONE button joined to its right edge,
 // both 48 px tall with 16 px text (16 px also keeps iOS Safari from zooming on focus). The field is
 // one line while empty; holding a link, it grows taller and wraps anywhere so the whole link shows
-// (up to URL_FIELD_MAX_LINES lines, then it scrolls inside), and the button grows with it, so the two
-// still read as one control.
+// (up to URL_FIELD_MAX_LINES lines, then it scrolls inside). The button stays 48 px in the field's
+// top-right corner, on its first line; the field's box runs under it, so the two read as one control
+// at any height, with one focus ring around both.
 // "Choose file" while the field is empty (opens the file picker) and "Load URL" once it holds text
 // (submits the link, as Enter does); under it the mode and the Examples menu; then the storage note
 // when there is one. A zip dropped anywhere on the page is imported too: an overlay covers the page
@@ -151,11 +152,10 @@ function usePageFileDrop(onDrop: (file: File | undefined) => void) {
   return dragging
 }
 
-// The row's button and its invisible sizers share this box (one grid cell, so one width). At least
-// 48 px and as tall as the field when it grows (the row stretches the cell), so the two stay one
-// control; its label centred.
+// The row's button and its invisible sizers share this box (one grid cell, so one width): 48 px tall
+// whatever the field's height.
 const IMPORT_BUTTON_BOX =
-  "col-start-1 row-start-1 inline-flex min-h-12 items-center justify-center gap-1.5 whitespace-nowrap rounded-r-lg border px-4 text-base font-semibold"
+  "col-start-1 row-start-1 inline-flex h-12 items-center justify-center gap-1.5 whitespace-nowrap rounded-r-lg border px-4 text-base font-semibold"
 
 // Under 640 px the label goes without its icon, so the field keeps room for its placeholder at 390 px
 // (redesign2/U3/runs/before-1: 126 px of room at 390 px beside a 116 px button).
@@ -165,6 +165,23 @@ function ImportButtonLabel({ link }: { link: boolean }) {
     <>
       <Icon aria-hidden="true" className="h-4 w-4 shrink-0 max-sm:hidden" />
       {link ? LOAD_URL_LABEL : CHOOSE_FILE_LABEL}
+    </>
+  )
+}
+
+// Invisible copies of the button's two labels in one grid cell: as wide as the button in either state.
+function ImportButtonSizers() {
+  return (
+    <>
+      {[false, true].map((link) => (
+        <span
+          key={String(link)}
+          aria-hidden="true"
+          className={cn(IMPORT_BUTTON_BOX, "pointer-events-none invisible select-none")}
+        >
+          <ImportButtonLabel link={link} />
+        </span>
+      ))}
     </>
   )
 }
@@ -191,6 +208,8 @@ export default function ImportBar({
   const hasLink = url.trim() !== ""
   const wide = useMediaQuery("(min-width: 640px)")
   const reportGrowth = React.useContext(ImportFieldGrowth)
+  // Taller than one line: the button's bottom-right corner is no longer the field's, so it squares.
+  const [grown, setGrown] = React.useState(false)
   // The field's height: one line while empty, else every line of the link up to the cap; measured
   // again when the text changes and when the field's width does.
   const fit = React.useCallback(() => {
@@ -203,6 +222,7 @@ export default function ImportBar({
     field.style.height = `${height}px`
     field.style.overflowY = needed > max ? "auto" : "hidden"
     reportGrowth(height - (LINE_PX + FIELD_PADDING_PX))
+    setGrown(height > LINE_PX + FIELD_PADDING_PX)
   }, [urlFieldRef, reportGrowth])
   // Gone (an import started): no growth.
   React.useEffect(() => () => reportGrowth(0), [reportGrowth])
@@ -223,9 +243,14 @@ export default function ImportBar({
   return (
     <div className="flex w-full flex-col gap-2" data-testid="import-bar">
       <input type="file" accept=".zip" ref={fileInputRef} hidden onChange={handleFileUpload} />
+      {/* One grid cell for the field's box (both columns) and the button (the second column, at the
+          top): the box runs under the button, which sits in its top-right corner. The control's one
+          focus ring is drawn here, around both, while the field or a control in it has visible focus
+          (pointer focus on the button draws none). */}
       <form
         noValidate
-        className="flex w-full items-stretch"
+        data-testid="url-control"
+        className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-start rounded-lg ring-offset-background has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring has-[:focus-visible]:ring-offset-2"
         onSubmit={(event) => {
           event.preventDefault()
           // Enter in an empty field does nothing: no error, no file picker.
@@ -235,7 +260,7 @@ export default function ImportBar({
         <div
           data-testid="url-group"
           className={cn(
-            "flex min-h-12 min-w-0 flex-1 items-start rounded-l-lg border border-r-0 bg-background ring-offset-background transition-[border-color,box-shadow] focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2",
+            "col-span-2 col-start-1 row-start-1 flex min-h-12 min-w-0 items-start rounded-lg border bg-background transition-[border-color]",
             urlError ? "border-red-700 dark:border-red-300" : "border-muted-foreground/70",
           )}
         >
@@ -262,8 +287,9 @@ export default function ImportBar({
             }}
             aria-invalid={urlError ? true : undefined}
             aria-describedby={urlError ? errorId : undefined}
-            className="block h-[46px] min-w-0 flex-1 resize-none overflow-y-hidden break-all rounded-l-lg bg-transparent py-[11px] pl-3 pr-1 text-base leading-6 text-foreground outline-none placeholder:text-muted-foreground"
+            className="block h-[46px] min-w-0 flex-1 resize-none overflow-y-hidden break-all rounded-l-lg bg-transparent py-[11px] pl-3 pr-2 text-base leading-6 text-foreground outline-none placeholder:text-muted-foreground"
           />
+          {/* Clear: a 32 px target on the first line (the glyph 16 px), the text kept 8 px off it. */}
           {url !== "" && (
             <button
               type="button"
@@ -273,15 +299,19 @@ export default function ImportBar({
                 onUrlChange("")
                 urlFieldRef.current?.focus()
               }}
-              className="mr-1.5 mt-[11px] flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-transparent text-muted-foreground transition-colors hover:border-muted-foreground/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="mt-[7px] flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-transparent text-muted-foreground transition-colors hover:border-muted-foreground/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             >
               <BiX aria-hidden="true" className="h-4 w-4" />
             </button>
           )}
+          {/* Room for the button over the box's right end (its width, no height): the text never runs under it. */}
+          <span aria-hidden="true" className="grid h-0 shrink-0 overflow-hidden">
+            <ImportButtonSizers />
+          </span>
         </div>
         {/* One grid cell for the button and two invisible copies of its labels: the cell takes the
             wider label's width, so the button keeps one width while its label changes. */}
-        <div className="grid shrink-0">
+        <div className="col-start-2 row-start-1 grid">
           <button
             ref={uploadButtonRef}
             type={hasLink ? "submit" : "button"}
@@ -290,20 +320,14 @@ export default function ImportBar({
             onClick={hasLink ? undefined : () => fileInputRef.current?.click()}
             className={cn(
               IMPORT_BUTTON_BOX,
-              "w-full border-foreground bg-foreground text-background ring-offset-background transition-shadow hover:shadow-[0_0_0_2px_hsl(var(--background)),0_0_0_3px_hsl(var(--foreground))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
+              "w-full border-foreground bg-foreground text-background transition-shadow hover:shadow-[0_0_0_2px_hsl(var(--background)),0_0_0_3px_hsl(var(--foreground))] focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_3px_hsl(var(--foreground)),inset_0_0_0_5px_hsl(var(--background))]",
+              // Taller than one line, its bottom-right corner is inside the field's box: square.
+              grown && "rounded-br-none",
             )}
           >
             <ImportButtonLabel link={hasLink} />
           </button>
-          {[false, true].map((link) => (
-            <span
-              key={String(link)}
-              aria-hidden="true"
-              className={cn(IMPORT_BUTTON_BOX, "pointer-events-none invisible select-none")}
-            >
-              <ImportButtonLabel link={link} />
-            </span>
-          ))}
+          <ImportButtonSizers />
         </div>
       </form>
       {urlError && (
