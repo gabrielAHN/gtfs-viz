@@ -72,9 +72,10 @@ export default function NoticeRows({
   const rowRefs = useRef(new Map<number, HTMLTableRowElement>())
   const panelRef = useRef<HTMLTableRowElement>(null)
 
-  // Arriving with notice=<key>: show enough rows to include it, open it, bring it into view and
-  // focus its panel. Once per key.
+  // Arriving with notice=<key>: show enough rows to include it and open it, once per key; the
+  // effect below then brings it into view and focuses its panel.
   const handled = useRef<string | null>(null)
+  const [focusPending, setFocusPending] = useState(false)
   const target = useMemo(() => {
     if (!inFeed || !selected) return -1
     return rows.findIndex((row) => noticeKey(row) === selected)
@@ -84,24 +85,37 @@ export default function NoticeRows({
     handled.current = selected
     if (target >= shown) setShown(Math.ceil((target + 1) / NOTICE_PAGE_SIZE) * NOTICE_PAGE_SIZE)
     setOpenRow(rows[target])
-    // After the page's own scroll to the code row (one frame), the notice's row.
-    let second = 0
-    const first = requestAnimationFrame(() => {
-      second = requestAnimationFrame(() => {
-        rowRefs.current.get(target)?.scrollIntoView({ block: "start" })
-        panelRef.current
-          ?.querySelector<HTMLElement>("[data-testid=notice-panel]")
-          ?.focus({ preventScroll: true })
+    setFocusPending(true)
+  }, [target, selected, rows, shown])
+  // Once the panel is rendered and after the page's own scroll to the code row (one frame), the
+  // notice's row comes into view and its panel gets the focus. The effect depends on the open row
+  // only, not on `rows` (a new array on each of the parent's renders), so its frames are cancelled
+  // only when the open row changes or the table goes, and StrictMode's simulated remount (effects
+  // cleaned up, then run again) schedules them again.
+  useEffect(() => {
+    if (!focusPending || open < 0) return
+    let inner = 0
+    const outer = requestAnimationFrame(() => {
+      inner = requestAnimationFrame(() => {
+        const panel = panelRef.current?.querySelector<HTMLElement>("[data-testid=notice-panel]")
+        if (!panel) return
+        rowRefs.current.get(open)?.scrollIntoView({ block: "start" })
+        panel.focus({ preventScroll: true })
+        setFocusPending(false)
       })
     })
     return () => {
-      cancelAnimationFrame(first)
-      cancelAnimationFrame(second)
+      cancelAnimationFrame(outer)
+      cancelAnimationFrame(inner)
     }
-  }, [target, selected, rows, shown])
+  }, [focusPending, open])
 
   const panelId = (index: number) => `${baseId}-notice-${index}`
-  const toggle = (row: NoticeRow, isOpen: boolean) => setOpenRow(isOpen ? null : row)
+  // A row the user opens or closes is theirs: no focus is moved for the link any more.
+  const toggle = (row: NoticeRow, isOpen: boolean) => {
+    setFocusPending(false)
+    setOpenRow(isOpen ? null : row)
+  }
 
   return (
     <div id={id} className="flex flex-col gap-2 p-2" data-testid={`notices-${code}`}>
@@ -199,7 +213,11 @@ export default function NoticeRows({
                     })}
                   </tr>
                   {isOpen && (
-                    <tr ref={panelRef} data-testid="notice-panel-row" className="border-b bg-muted/20">
+                    <tr
+                      ref={panelRef}
+                      data-testid="notice-panel-row"
+                      className="border-b bg-muted/20"
+                    >
                       <td colSpan={columns.length + 1} className="p-0">
                         <NoticePanel
                           id={panelId(index)}
