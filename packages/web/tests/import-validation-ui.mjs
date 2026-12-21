@@ -533,6 +533,9 @@ const readLandingWarning = async (page, timeout = 60_000) => {
           d.querySelector("dd")?.textContent ?? null,
         ]),
       ),
+      panel: el.querySelector("[data-testid=notice-panel]")?.getAttribute("data-state") ?? null,
+      tables: el.querySelectorAll("[data-testid=notice-in-feed] table").length,
+      map: !!el.querySelector("[data-testid=notice-map]"),
       result: check?.getAttribute("data-result") ?? null,
       resultText: text("[data-testid=notice-check-result]"),
       button: button ? { text: button.textContent.trim(), disabled: button.disabled } : null,
@@ -1417,11 +1420,14 @@ try {
     await partsTable(page, "12TH", "K10-1")
     s.entry.data.platform = { status: await statusText(page, /^Validation: 1 warning$/) }
     const line = statusLine(page)
-    await line.getByRole("button").click()
+    await line.getByRole("button").first().click()
     s.entry.data.platform.listed = (await line.innerText()).replace(/\s+/g, " ").trim()
-    assert.match(s.entry.data.platform.listed, /Warning\s*Stops too close\s*with stop K10-2/)
+    assert.match(
+      s.entry.data.platform.listed,
+      /Warning\s*Stops too close\s*stops_too_close[\s\S]*with stop K10-2/,
+    )
     await s.shot(page, "3-platform-status")
-    await line.getByRole("link", { name: "See on the Validation page" }).click()
+    await line.getByRole("link", { name: "See on the Validation page" }).last().click()
     await page.waitForURL((url) => url.pathname === "/validation", { timeout: 60_000 })
     await page.getByRole("heading", { name: "Validation", exact: true }).waitFor()
     const url = new URL(page.url())
@@ -1588,9 +1594,9 @@ try {
       await partsTable(page, "LAKE", "A10-2")
       s.entry.data.status = await statusText(page, /^Validation: 1 warning$/)
       const line = statusLine(page)
-      await line.getByRole("button").click()
+      await line.getByRole("button").first().click()
       s.entry.data.listed = (await line.innerText()).replace(/\s+/g, " ").trim()
-      assert.match(s.entry.data.listed, /Stops too close\s*with stop A10-1\s*Edited/)
+      assert.match(s.entry.data.listed, /Stops too close[\s\S]*with stop A10-1\s*Edited/)
       await s.shot(page, "4-platform-status-edited")
 
       // Moved back: the counts return.
@@ -3876,8 +3882,11 @@ try {
         await landed(page, ready)
         const line = statusLine(page)
         await line.waitFor({ timeout: 60_000 })
-        await line.getByRole("button").click()
-        const link = line.getByRole("link", { name: codeTitleOf(code) })
+        await line.getByRole("button").first().click()
+        // The notice's warning in the section, opened on its details: its link to the Validation page.
+        const item = line.locator(`[data-notice-item=${code}]`).first()
+        await item.getByTestId("notice-details-toggle").click()
+        const link = item.getByRole("link", { name: "See on the Validation page" })
         await link.waitFor()
         const href = await link.getAttribute("href")
         await s.shot(page, `29b-${key}-status`)
@@ -5909,10 +5918,11 @@ try {
         expanded: el.querySelector("button[aria-expanded]")?.getAttribute("aria-expanded") ?? null,
         focus: el.getAttribute("data-notice-focus"),
         text: el.innerText.replace(/\s+/g, " ").trim(),
-        items: [...el.querySelectorAll("li a[href]")].map((a) => {
-          const url = new URL(a.getAttribute("href"), location.origin)
-          return `${url.searchParams.get("subject")} ${url.searchParams.get("code")}`
-        }),
+        // Each listed notice as "<subject> <code>" (the warning card, open or closed).
+        items: [...el.querySelectorAll("li[data-notice-item]")].map(
+          (li) =>
+            `${li.getAttribute("data-notice-subject")} ${li.getAttribute("data-notice-item")}`,
+        ),
       })),
     )
 
@@ -7643,7 +7653,7 @@ try {
   const linksMarkSession = () => markSession("notice-views-links", () => linksFeedZip())
 
   await scenario(
-    "75 a stop-time pair notice lands on the trip's Timetable with both rows marked and in view",
+    "75 a stop-time pair notice lands on the trip's Timetable with both rows marked, after the notice's details",
     async (s) => {
       const { page } = await mapMarkSession()
       const code = "fast_travel_between_far_stops"
@@ -7669,10 +7679,16 @@ try {
         found.filter((mark) => mark.kind === "stop-time").map((mark) => mark.sequence),
         ["1", "10"],
       )
-      assert.ok(
-        found.every((mark) => mark.inViewport),
-        "both rows in the viewport on arrival",
-      )
+      // On arrival the validation section is open on the notice's details, in view; the rows the
+      // page marks follow it, together on screen once scrolled to.
+      d.warning = await readLandingWarning(page)
+      assert.ok(d.warning.inView, "the notice's details are in view on arrival")
+      await marks(page, code)
+        .first()
+        .evaluate((el) => el.scrollIntoView({ block: "center" }))
+      await page.waitForTimeout(300)
+      d.scrolled = (await awaitMarks(page, code, 2)).map((mark) => mark.inViewport)
+      assert.ok(d.scrolled.every(Boolean), `both rows in the viewport together: ${d.scrolled}`)
       assert.equal(found[0].icon, "Warning: Fast travel between far stops")
       // The status panel is unchanged: it lists the notice, open, on arrival.
       await statusListing(page, code, "trip:TF")
@@ -7705,7 +7721,10 @@ try {
       assert.ok(card, "the map card is marked")
       assert.match(card.text, /Stop G3/)
       assert.match(card.text, /shape SA/)
-      assert.ok(card.inViewport, "the map card is in the viewport on arrival")
+      // On arrival the validation section is open on the notice's details, in view; the map card the
+      // page marks follows it.
+      d.warning = await readLandingWarning(page)
+      assert.ok(d.warning.inView, "the notice's details are in view on arrival")
       // The card draws the stop and the shape (a map canvas) and says which ids it marks.
       const preview = page.locator('[data-notice-highlight][data-notice-mark="map"]').first()
       await preview.locator("canvas").first().waitFor({ timeout: 60_000 })
@@ -8008,12 +8027,7 @@ try {
           height: Math.round(rect.height),
           width: Math.round(rect.width),
           bannerText: banner?.innerText.replace(/\s+/g, " ").trim() ?? null,
-          // The validation status, after the notice's warning when a link landed here.
-          next: (() => {
-            let next = el.nextElementSibling
-            if (next?.hasAttribute("data-notice-landing")) next = next.nextElementSibling
-            return next?.hasAttribute("data-validation-status") ?? false
-          })(),
+          next: el.nextElementSibling?.hasAttribute("data-validation-status") ?? false,
           overflow: [document.documentElement.scrollWidth, innerWidth],
         }
       })
@@ -8126,7 +8140,7 @@ try {
           assert.equal(url.searchParams.get("selectedServiceId"), "SV_OLD")
           assert.equal(url.searchParams.get("noticeCode"), code)
           await landed(page, /SERVICE SV_OLD/)
-          await page.locator("[data-service-calendar]:visible").waitFor({ timeout: 60_000 })
+          await page.locator("[data-service-calendar]:visible").first().waitFor({ timeout: 60_000 })
           const strip = (d.expired = await readStrip(page))
           assert.match(strip.start, /^Start 1 Jan 2026$/)
           assert.deepEqual(strip.startTime, {
@@ -8145,7 +8159,7 @@ try {
             "sunday:true",
           ])
           assert.match(strip.bannerText, /SV_OLD/, "the strip is right under the service banner")
-          assert.equal(strip.next, true, "and right above the warning and the validation status")
+          assert.equal(strip.next, true, "and right above the validation status")
           assert.ok(strip.height <= 110, `one or two lines at 1280: ${strip.height}px`)
           const marks = (d.expiredMarks = await marksOnScreen(page))
           assert.equal(marks.length, 1, JSON.stringify(marks))
@@ -8161,6 +8175,7 @@ try {
           // The banner's x clears the selection and shows the services table again.
           await page
             .locator("[data-service-calendar]")
+            .first()
             .evaluate((el) => el.previousElementSibling.querySelector("button").click())
           await page
             .getByRole("row", { name: /SV_FEW/ })
@@ -8190,7 +8205,7 @@ try {
             page,
             "/routes/service?selectedRouteId=R1&selectedServiceId=SV_OLD&noticeCode=route_color_contrast&noticeSubject=service:SV_OLD",
           )
-          await page.locator("[data-service-calendar]:visible").waitFor()
+          await page.locator("[data-service-calendar]:visible").first().waitFor()
           await noMarks(page, "a foreign noticeCode")
           await nav(
             page,
@@ -8211,7 +8226,7 @@ try {
         {
           await nav(page, "/routes/service?selectedRouteId=R1&selectedServiceId=SV_DATES")
           await landed(page, /SERVICE SV_DATES/)
-          await page.locator("[data-service-calendar]:visible").waitFor()
+          await page.locator("[data-service-calendar]:visible").first().waitFor()
           const strip = (d.datesOnly = await readStrip(page))
           assert.equal(strip.datesOnly, "true")
           assert.match(strip.start, /^First date 5 Jan 2026$/)
@@ -8236,7 +8251,7 @@ try {
             "/routes/service?selectedRouteId=R1&selectedServiceId=SV_EXC",
           )
           await landed(page, /SERVICE SV_EXC/)
-          await page.locator("[data-service-calendar]:visible").waitFor()
+          await page.locator("[data-service-calendar]:visible").first().waitFor()
           let strip = (d.gap = await readStrip(page))
           assert.match(strip.text, /2 added, 16 removed/)
           // More than six dates are folded, but some inside the gap are marked: they open on arrival.
@@ -8268,7 +8283,12 @@ try {
           assert.equal(marks.length, 1 + weekdays.length, "the gap and its dates, nothing else")
           assert.ok(!inGap.some((mark) => mark.date === "20261225"), "25 Dec is outside the gap")
           await s.shot(page, "73-gap-open-1280", undefined, true)
-          await page.getByRole("button", { name: "Hide dates" }).click()
+          // The page's strip, not the one in the notice's details below it.
+          await page
+            .locator("[data-service-calendar]:visible")
+            .first()
+            .getByRole("button", { name: "Hide dates" })
+            .click()
           strip = d.gapFolded = await readStrip(page)
           assert.deepEqual(strip.toggle, { text: "Show dates", expanded: "false" })
           assert.deepEqual(strip.dates, [])
@@ -8279,13 +8299,23 @@ try {
             "only the gap while the dates are folded",
           )
           await s.shot(page, "73-gap-folded-1280", undefined, true)
-          await page.getByRole("button", { name: "Show dates" }).click()
+          // The page's strip, not the one in the notice's details below it.
+          await page
+            .locator("[data-service-calendar]:visible")
+            .first()
+            .getByRole("button", { name: "Show dates" })
+            .click()
           await page.setViewportSize({ width: 390, height: 844 })
           await page.waitForTimeout(400)
           d.gap390 = await readStrip(page)
           assert.ok(d.gap390.overflow[0] <= d.gap390.overflow[1], "no sideways scroll at 390")
           await s.shot(page, "73-gap-open-390", undefined, true)
-          await page.getByRole("button", { name: "Hide dates" }).click()
+          // The page's strip, not the one in the notice's details below it.
+          await page
+            .locator("[data-service-calendar]:visible")
+            .first()
+            .getByRole("button", { name: "Hide dates" })
+            .click()
           await s.shot(page, "73-gap-folded-390", undefined, true)
           await page.setViewportSize({ width: 1280, height: 900 })
         }
@@ -8300,7 +8330,7 @@ try {
             "/routes/service?selectedRouteId=R1&selectedServiceId=SV_NODAY",
           )
           await landed(page, /SERVICE SV_NODAY/)
-          await page.locator("[data-service-calendar]:visible").waitFor()
+          await page.locator("[data-service-calendar]:visible").first().waitFor()
           const strip = (d.noDay = await readStrip(page))
           assert.ok(
             strip.runs.every((day) => day.endsWith(":false")),
@@ -8323,7 +8353,7 @@ try {
             "/routes/service?selectedRouteId=R1&selectedServiceId=SV_ENUM",
           )
           await landed(page, /SERVICE SV_ENUM/)
-          await page.locator("[data-service-calendar]:visible").waitFor()
+          await page.locator("[data-service-calendar]:visible").first().waitFor()
           const marks = (d.enum = await marksOnScreen(page))
           assert.deepEqual(
             marks.map((mark) => [mark.code, mark.field]),
@@ -8367,7 +8397,7 @@ try {
         )
         assert.equal(url.searchParams.get("selectedServiceId"), service)
         await landed(page, new RegExp(`SERVICE ${service}`), 180_000)
-        await page.locator("[data-service-calendar]:visible").waitFor({ timeout: 60_000 })
+        await page.locator("[data-service-calendar]:visible").first().waitFor({ timeout: 60_000 })
         const strip = (d.nyc = await readStrip(page))
         d.nycMarks = await marksOnScreen(page)
         assert.match(strip.start, /^Start \d{1,2} [A-Z][a-z]{2} \d{4}$/)
@@ -8396,7 +8426,7 @@ try {
           `/routes/service?selectedRouteId=%221%22&selectedServiceId=${saturday}`,
         )
         await landed(page, new RegExp(`SERVICE ${saturday}`), 180_000)
-        await page.locator("[data-service-calendar]:visible").waitFor({ timeout: 60_000 })
+        await page.locator("[data-service-calendar]:visible").first().waitFor({ timeout: 60_000 })
         const satStrip = (d.nycSat = await readStrip(page))
         const satMarks = (d.nycSatMarks = await marksOnScreen(page))
         assert.equal(satMarks.filter((mark) => mark.field === "gap").length, 1)
@@ -8740,7 +8770,7 @@ try {
         }
         const panel = async () => {
           await page.locator("[data-service-panel]:visible").waitFor({ timeout: 60_000 })
-          await page.locator("[data-service-calendar]:visible").waitFor({ timeout: 60_000 })
+          await page.locator("[data-service-calendar]:visible").first().waitFor({ timeout: 60_000 })
           return page.locator("[data-service-panel]:visible").evaluate((el) => ({
             title: el.querySelector("h2")?.innerText.trim() ?? null,
             note: el.querySelector("[data-service-note]")?.innerText.trim() ?? null,
@@ -8900,7 +8930,10 @@ try {
             assert.equal(url.pathname, "/routes/service")
             await page.locator("[data-service-panel]:visible").waitFor({ timeout: 60_000 })
             assert.equal(new URL(page.url()).pathname, "/routes/service", "no redirect to Info")
-            await page.locator("[data-service-calendar]:visible").waitFor({ timeout: 60_000 })
+            await page
+              .locator("[data-service-calendar]:visible")
+              .first()
+              .waitFor({ timeout: 60_000 })
             visit.title = await page.locator("[data-service-panel]:visible h2").innerText()
             assert.equal(visit.title, `Service ${id}`)
             let marks = []
@@ -8946,7 +8979,7 @@ try {
             "service:SV2",
             "/routes/service?selectedServiceId=SV2",
           )
-          await page.locator("[data-service-calendar]:visible").waitFor({ timeout: 60_000 })
+          await page.locator("[data-service-calendar]:visible").first().waitFor({ timeout: 60_000 })
           await page.waitForTimeout(800)
           const strip = (dv.sv2Strip = await readStrip(page))
           assert.match(strip.start, /20240230/)
@@ -8962,7 +8995,7 @@ try {
             "service:SV",
             "/routes/service?selectedServiceId=SV",
           )
-          await page.locator("[data-service-calendar]:visible").waitFor({ timeout: 60_000 })
+          await page.locator("[data-service-calendar]:visible").first().waitFor({ timeout: 60_000 })
           await page.waitForTimeout(800)
           dv.svMarks = await marksOnScreen(page)
           for (const n of wanted.filter(
@@ -9395,29 +9428,32 @@ try {
               ? `/routes/service?selectedServiceId=${id}&noticeCode=${code}&noticeSubject=service%3A${id}`
               : `/routes/service?selectedServiceId=${id}`,
           )
-          await page.locator("[data-service-calendar]:visible").waitFor({ timeout: 60_000 })
+          await page.locator("[data-service-calendar]:visible").first().waitFor({ timeout: 60_000 })
           await page.waitForTimeout(800)
           const strip = await readStrip(page)
           // The First and Last date fields: text, <time>, as written, title, marked.
-          const fields = await page.locator("[data-service-calendar]:visible").evaluate((el) =>
-            Object.fromEntries(
-              ["start_date", "end_date"].map((name) => {
-                const field = el.querySelector(`[data-calendar-field="${name}"]`)
-                const written = field.querySelector("[data-as-written]")
-                return [
-                  name,
-                  {
-                    text: field.innerText.replace(/\s+/g, " ").trim(),
-                    time: field.querySelector("time")?.getAttribute("datetime") ?? null,
-                    timeTitle: field.querySelector("time")?.getAttribute("title") ?? null,
-                    asWritten: written !== null,
-                    title: written?.getAttribute("title") ?? null,
-                    marked: field.hasAttribute("data-notice-highlight"),
-                  },
-                ]
-              }),
-            ),
-          )
+          const fields = await page
+            .locator("[data-service-calendar]:visible")
+            .first()
+            .evaluate((el) =>
+              Object.fromEntries(
+                ["start_date", "end_date"].map((name) => {
+                  const field = el.querySelector(`[data-calendar-field="${name}"]`)
+                  const written = field.querySelector("[data-as-written]")
+                  return [
+                    name,
+                    {
+                      text: field.innerText.replace(/\s+/g, " ").trim(),
+                      time: field.querySelector("time")?.getAttribute("datetime") ?? null,
+                      timeTitle: field.querySelector("time")?.getAttribute("title") ?? null,
+                      asWritten: written !== null,
+                      title: written?.getAttribute("title") ?? null,
+                      marked: field.hasAttribute("data-notice-highlight"),
+                    },
+                  ]
+                }),
+              ),
+            )
           return { strip, fields, marks: await marksOnScreen(page) }
         }
         const rewritten = (title) =>
@@ -10006,6 +10042,13 @@ try {
         assert.deepEqual(d.warning.button, { text: "Check again", disabled: false })
         assert.match(d.warning.back ?? "", /notice=[0-9a-z]{1,7}/)
         assert.ok(d.warning.inView, "the warning is in view")
+        // Open on its details: the feed rows at fault and the map.
+        await landingWarning(page)
+          .locator("[data-testid=notice-panel][data-state=ready]")
+          .waitFor({ timeout: 60_000 })
+        d.details = await readLandingWarning(page)
+        assert.ok(d.details.tables >= 1, `the feed rows: ${d.details.tables}`)
+        assert.ok(d.details.map, "the map")
         // The warning scrolls with the platform's fields (MapClickPopup details): they keep their room.
         d.popup = await landingWarning(page).evaluate((el) => {
           const box = el.closest(".overflow-y-auto").getBoundingClientRect()
@@ -10089,8 +10132,31 @@ try {
       await partsTable(page, "12TH", "K10-1")
       await statusText(page, /^Validation: 1 warning$/)
       const line = statusLine(page)
-      await line.getByRole("button").click()
-      await line.getByRole("link", { name: "Stops too close" }).click()
+      // The section is collapsed until opened; its notice shows as the Validation page previews it,
+      // its details closed until Show details.
+      assert.equal(await line.getByRole("button").first().getAttribute("aria-expanded"), "false")
+      assert.equal(await line.locator("[data-notice-item]").count(), 0)
+      await line.getByRole("button").first().click()
+      const item = line.locator("[data-notice-item=stops_too_close]").first()
+      d.item = await item.evaluate((el) => ({
+        title: el.querySelector("[data-testid=notice-title]")?.textContent ?? null,
+        description: !!el.querySelector("[data-testid=notice-description]"),
+        panels: el.querySelectorAll("[data-testid=notice-panel]").length,
+      }))
+      assert.deepEqual(d.item, { title: "Stops too close", description: true, panels: 0 })
+      await item.getByTestId("notice-details-toggle").click()
+      await item
+        .locator("[data-testid=notice-panel][data-state=ready]")
+        .waitFor({ timeout: 60_000 })
+      d.details = await item.evaluate((el) => ({
+        tables: el.querySelectorAll("[data-testid=notice-in-feed] table").length,
+        map: !!el.querySelector("[data-testid=notice-map]"),
+        check: !!el.querySelector("[data-testid=notice-check]"),
+      }))
+      assert.ok(d.details.tables >= 1, `the feed rows: ${JSON.stringify(d.details)}`)
+      assert.ok(d.details.check, "Check again's row")
+      await s.shot(page, "88-details")
+      await item.getByRole("link", { name: "See on the Validation page" }).click()
       await page.waitForURL((url) => url.pathname === "/validation", { timeout: 60_000 })
       const url = new URL(page.url())
       d.url = url.pathname + url.search
@@ -10113,8 +10179,11 @@ try {
       // "See on the Validation page" lists the subject's notices, none opened.
       await partsTable(page, "12TH", "K10-1")
       await statusText(page, /^Validation: 1 warning$/)
-      await statusLine(page).getByRole("button").click()
-      await statusLine(page).getByRole("link", { name: "See on the Validation page" }).click()
+      await statusLine(page).getByRole("button").first().click()
+      await statusLine(page)
+        .getByRole("link", { name: "See on the Validation page" })
+        .last()
+        .click()
       await page.waitForURL((u) => u.pathname === "/validation", { timeout: 60_000 })
       assert.equal(new URL(page.url()).searchParams.get("subject"), "stop:K10-1")
       assert.equal(await page.locator("[data-testid=notice-preview]").count(), 0)
