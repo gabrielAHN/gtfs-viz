@@ -66,10 +66,7 @@ function FieldCell({
   const value = written ?? row.values[column] ?? ""
   return (
     <td
-      className={cn(
-        "px-2 py-1 align-top",
-        fault && cn("ring-2 ring-inset", markRing(severity)),
-      )}
+      className={cn("px-2 py-1 align-top", fault && cn("ring-2 ring-inset", markRing(severity)))}
       data-column={column}
       data-notice-highlight={fault ? plan.code : undefined}
     >
@@ -105,7 +102,11 @@ function RowsTable({
             Row
           </th>
           {table.columns.map((column) => (
-            <th key={column} scope="col" className="whitespace-nowrap px-2 py-1 font-mono font-medium">
+            <th
+              key={column}
+              scope="col"
+              className="whitespace-nowrap px-2 py-1 font-mono font-medium"
+            >
               {column}
             </th>
           ))}
@@ -214,7 +215,12 @@ function FeedTableView({
   stopNames: Record<string, string>
 }) {
   return (
-    <div className="space-y-1" data-testid="notice-feed-table" data-file={table.file} data-state={table.state}>
+    <div
+      className="space-y-1"
+      data-testid="notice-feed-table"
+      data-file={table.file}
+      data-state={table.state}
+    >
       <p className="font-mono text-xs font-medium">{table.file}</p>
       {table.state === "rows" ? (
         <div className="max-w-full overflow-x-auto rounded border bg-background">
@@ -234,10 +240,20 @@ function FeedTableView({
   )
 }
 
-function Section({ title, children, testId }: { title: string; children: ReactNode; testId: string }) {
+function Section({
+  title,
+  children,
+  testId,
+}: {
+  title: string
+  children: ReactNode
+  testId: string
+}) {
   return (
     <section className="space-y-2" data-testid={testId}>
-      <h5 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{title}</h5>
+      <h5 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+        {title}
+      </h5>
       {children}
     </section>
   )
@@ -260,12 +276,7 @@ export default function NoticePanel({ id, notice, leftOut, subject }: NoticePane
   const severity = severityOf(plan.severity)
   const key = noticeKey(notice)
   const leftKey = leftOut.join(",")
-  const {
-    data,
-    isError,
-    error,
-    dataUpdatedAt,
-  } = useQuery({
+  const { data, isError, error, dataUpdatedAt } = useQuery({
     queryKey: ["noticePanel", key, notice.notice, leftKey],
     queryFn: () => fetchValidationPanel(conn, plan, leftOut),
     enabled: ready && plan.parts.length > 0,
@@ -292,8 +303,7 @@ export default function NoticePanel({ id, notice, leftOut, subject }: NoticePane
     return () => observer.disconnect()
   }, [])
 
-  const state =
-    plan.parts.length === 0 ? "ready" : isError ? "error" : data ? "ready" : "loading"
+  const state = plan.parts.length === 0 ? "ready" : isError ? "error" : data ? "ready" : "loading"
 
   return (
     <div

@@ -141,7 +141,9 @@ export const fetchValidationPanel = async (
           : part.refs.flatMap((r) => (r.csv === undefined && r.id !== undefined ? [r.id] : []))
       const where = [
         csv.length > 0 ? `row_id IN (${rowIds(csv)})` : null,
-        ids.length > 0 ? `CAST(${part.idColumn} AS VARCHAR) IN (${ids.map(quote).join(", ")})` : null,
+        ids.length > 0
+          ? `CAST(${part.idColumn} AS VARCHAR) IN (${ids.map(quote).join(", ")})`
+          : null,
       ].filter(Boolean)
       if (where.length === 0) continue
       const read = records(await rowsOf(conn, select(table, where.join(" OR "))))
@@ -200,10 +202,7 @@ export const fetchValidationPanel = async (
         continue
       }
       const read = records(
-        await rowsOf(
-          conn,
-          select("trips", `trip_id IN (${part.tripIds.map(quote).join(", ")})`),
-        ),
+        await rowsOf(conn, select("trips", `trip_id IN (${part.tripIds.map(quote).join(", ")})`)),
       )
       tables.push(tripPairTable(part, withValues(read, part.fields)))
     } else if (part.kind === "service") {
