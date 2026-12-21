@@ -1170,6 +1170,44 @@ export const validateImported = (conn: any): Promise<void> => {
   )
 }
 
+const SEED_KEYS: Record<EntityKind, keyof RecheckSeeds> = {
+  stop: "stops",
+  trip: "trips",
+  route: "routes",
+  service: "services",
+  shape: "shapes",
+  pathway: "pathways",
+}
+
+// The seeds of a notice's subjects (entities.ts noticeSubjects).
+export const subjectSeeds = (refs: readonly EntityRef[]): RecheckSeeds => {
+  const seeds: Record<string, string[]> = {}
+  for (const ref of refs) {
+    const key = SEED_KEYS[ref.kind]
+    seeds[key] = [...(seeds[key] ?? []), ref.id]
+  }
+  return seeds as RecheckSeeds
+}
+
+// Check again (the warning a notice's Open link shows on the page it opens): validates the
+// notice's subjects and the entities they touch, as a save of them would, and merges the result.
+// Their state before is unknown, so every relation of theirs counts as changed (expandAffected);
+// a notice found again is kept as stored (applyRecheck). Resolves when it is merged (no 15 s cap:
+// the user waits on the warning). Never throws: a failure marks the report out of date and is in
+// recheckState's lastError, as after a save.
+export const recheckSubjects = (conn: any, refs: readonly EntityRef[]): Promise<void> => {
+  const stored = getValidationStatus()
+  if (!conn || refs.length === 0 || !canRecheck(stored)) return Promise.resolve()
+  return enqueue(
+    {
+      conn,
+      scope: { seeds: normalizeSeeds(subjectSeeds(refs)), before: null },
+      epoch: epochOf(stored),
+    },
+    null,
+  )
+}
+
 // Queues a recheck. Resolves when it is merged, or after `waitMs` while it goes on (null: no cap).
 const enqueue = (
   pending: PendingRecheck,
