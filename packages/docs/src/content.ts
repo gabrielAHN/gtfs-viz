@@ -229,11 +229,11 @@ export const parts: Part[] = [
               },
               {
                 type: "text",
-                text: "The header's **Menu** holds **Import**, **Export** and **Validation**. The Validation item shows the error count, the warning count, or OK. The Validation page counts errors, warnings and infos and lists the notices by code. Open a code to see its rows, 25 at a time. The first column is an **Open** link to the stop, station, trip, route or service the row is about, and the columns use the names of GTFS Viz's own tables, such as Stop ID 1, Trip ID A and Speed (km/h). The link opens the view that shows the problem, with the data at fault outlined and an icon named after the notice: a notice about a trip's stop times opens the trip's **Timetable** with the rows at fault outlined; a notice about a trip and its shape opens the trip's **Map** with the stop or shape points at fault; a notice about a trip's or a route's field outlines that field; a calendar notice opens the route's **Service** tab and outlines the date or days at fault, such as the end date of an expired calendar, or for a gap in service the gap and the removed dates inside it. A calendar notice about a service no trip uses opens that service on its own, even when the feed has no trips; a date the calendar cannot read is shown as written in the feed, and outlined; and a notice about a stop time at a station or entrance opens that stop time's trip with the row outlined. A route field that route **Info** does not list, such as **Continuous Pickup**, is shown with the value from `routes.txt`. The outlines go when you select something else. A notice about two trips, such as `duplicate_trips`, opens the trips view comparing them (without `stop_times.txt`, the first trip, with a note). A row about a place, such as the section of a trip in `fast_travel_between_far_stops`, also has a **Map** button that shows it on a map under the row, one map per notice table. **Download report (JSON)** saves the same report `gtfs-tools validate --format json` writes, and **Download notices (CSV)** saves one row per notice. A reload keeps the report.",
+                text: "The header's file button shows the loaded feed's name; its menu holds **Import**, **Export** and **Validation**. The Validation item shows the error count, the warning count, or OK. The Validation page counts errors, warnings and infos and lists the notices by code. Open a code to see its rows, 25 at a time; the columns use the names of GTFS Viz's own tables, such as Stop ID 1, Trip ID A and Speed (km/h), with the validator's field name on hover. Select a row to open the notice under it, on the same page: the warning, with its severity, title and a one-line description; the feed rows it is about, with each row at fault marked and the field at fault outlined; and a map when the notice is about a place, such as the section of a trip in `fast_travel_between_far_stops`. A notice about two trips, such as `duplicate_trips`, shows both trips' `trips.txt` rows side by side with the columns that differ marked; a calendar notice shows the service's calendar with the dates at fault marked, and a date the calendar cannot read as written in the feed; a notice about no row, such as an unknown column, says what it is about. Each notice table opens one notice at a time, by mouse or keyboard. When a file was left out, the notice says so instead of showing empty rows, and without `stop_times.txt` a trip's section is a straight line between its two stops. **Download report (JSON)** saves the same report `gtfs-tools validate --format json` writes, and **Download notices (CSV)** saves one row per notice. A reload keeps the report.",
               },
               {
                 type: "text",
-                text: "A selected stop, station, trip or route shows its own result: **Validation: no issues**, or its counts with the notices about it and a link to them on the Validation page. A station also lists the notices about its parts and pathways.",
+                text: "A selected stop, station, trip or route shows its own result: **Validation: no issues**, or its counts with the notices about it. Each notice links to the Validation page with that notice open under its row, scrolled into view and focused. A station also lists the notices about its parts and pathways.",
               },
               {
                 type: "text",
@@ -269,7 +269,7 @@ export const parts: Part[] = [
             blocks: [
               {
                 type: "text",
-                text: "The header's tabs open the pages. From 768 to 1023 px wide the tabs show only their icons, with tooltips; below 768 px the ☰ button opens a side sheet with the same pages, the **Menu** items and the GitHub and Docs links.",
+                text: "The header's tabs open the pages. From 768 to 1023 px wide the tabs show only their icons, with tooltips; below 768 px the ☰ button opens a side sheet with the same pages and the GitHub, Docs and theme buttons, and the file button stays beside it.",
               },
               {
                 type: "table",
@@ -303,7 +303,7 @@ export const parts: Part[] = [
                   [
                     "Validation",
                     "Report",
-                    "The validation report of the imported feed: counts by severity, notices by code with their rows and links to them, JSON and CSV downloads",
+                    "The validation report of the imported feed: counts by severity, notices by code, each opening under its row with the feed rows at fault and a map when it has one, JSON and CSV downloads",
                   ],
                 ],
               },
@@ -318,8 +318,8 @@ export const parts: Part[] = [
                 items: [
                   "Edits are validated as you type and marked as new, edited or deleted.",
                   "Saving an edit rechecks the parts of the feed it can change against the GTFS rules and updates the validation report.",
-                  "Once the feed has edits, an **Edits** tab appears next to **Stops** and the **Menu** button (☰ below 768 px) shows **Edited**. The tab opens **Edits & Export**, and its download button saves the whole edited feed as one zip, `gtfs-edited.zip`.",
-                  "**Menu** → **Export** saves the loaded feed as one zip, `gtfs.zip`, when it has no edits, and opens **Edits & Export** when it has. Both zips are rebuilt from the app's tables and hold the files it imports: `stops.txt`, `routes.txt`, `trips.txt` and `stop_times.txt`, plus `pathways.txt`, `calendar.txt`, `calendar_dates.txt` and `shapes.txt` when they have rows. The feed's other files, such as `agency.txt`, are not in them.",
+                  "Once the feed has edits, an **Edits** tab appears next to **Stops** (in the ☰ sheet below 768 px, with **Export edited feed**) and the file button shows **Edited**. The tab opens **Edits & Export**, and its download button saves the whole edited feed as one zip, `gtfs-edited.zip`.",
+                  "The file menu's **Export** saves the loaded feed as one zip, `gtfs.zip`, when it has no edits, and opens **Edits & Export** when it has. Both zips are rebuilt from the app's tables and hold the files it imports: `stops.txt`, `routes.txt`, `trips.txt` and `stop_times.txt`, plus `pathways.txt`, `calendar.txt`, `calendar_dates.txt` and `shapes.txt` when they have rows. The feed's other files, such as `agency.txt`, are not in them.",
                   "**Edits & Export** groups changes by file, compares original and edited trips, and shows reroutes on a map.",
                   "On **Edits & Export**, **Export Edit Files** saves `edited_gtfs.zip`: an `edited_gtfs` folder with a CSV for each file that has edits (`stops.csv`, `trips.csv` and so on), each holding the file's imported rows with the edits merged in. A file's ✓ button leaves it out. Files without edits are not in it; the **Edits** tab's download saves the whole feed.",
                 ],

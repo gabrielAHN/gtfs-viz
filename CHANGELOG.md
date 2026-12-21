@@ -4,6 +4,25 @@ Notable changes to GTFS Viz: the web app, the docs site, `@gtfs-viz/duckdb-clien
 
 [GTFS Tools](https://github.com/gabrielAHN/gtfs-tools) has its own changelog.
 
+## 2026-12-20
+
+### Added
+
+- Selecting a notice on the Validation page opens it under its row, on the same page: the warning (its severity, title and a one-line description), the feed rows it is about, with each row at fault marked and the field at fault outlined, and a map when the notice is about a place (a section of a trip, two stops, a stop and its shape, or shape points). A notice about two trips shows both trips' `trips.txt` rows side by side with the columns that differ marked; a calendar notice shows the service's calendar with the dates at fault marked; a notice about no row, such as an unknown column, says what it is about. Each notice table opens one notice at a time, by mouse or keyboard, and a value longer than 40 characters is cut, with the whole value on hover. When a file was left out, the notice says so instead of showing empty rows.
+
+### Changed
+
+- The header's **Menu** button is now a file button with the loaded feed's name (cut with an ellipsis when long, the whole name on hover) and a menu with **Import**, **Export** and **Validation** with its count. It shows **Edited** once the feed has edits. On phones it sits beside the ☰ button, whose sheet holds the pages (with **Edits** and **Export edited feed** once the feed has edits) and the GitHub, Docs and theme buttons.
+- The links in a validation status open the Validation page with that notice open under its row, scrolled into view and focused.
+
+### Removed
+
+- The **Open** column and the **Map** button of the Validation page's notice tables, and the trips view comparing a notice's two trips: a notice shows its rows, and its map when it has one, under its row.
+
+### Fixed
+
+- The first and last date of a service made only of `calendar_dates.txt` come from its valid dates. A value that is no GTFS date, such as 2026-13-01 or 2026-12-25, is never one of them; the list of dates shows it as written in the feed, marked.
+
 ## 2026-12-10
 
 ### Added
