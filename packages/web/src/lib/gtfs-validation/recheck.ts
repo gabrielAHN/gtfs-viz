@@ -1189,8 +1189,9 @@ export const subjectSeeds = (refs: readonly EntityRef[]): RecheckSeeds => {
   return seeds as RecheckSeeds
 }
 
-// Check again (the warning a notice's Open link shows on the page it opens): validates the
-// notice's subjects and the entities they touch, as a save of them would, and merges the result.
+// Check again: validates a notice's subjects and the entities they touch, as a save of them would,
+// and merges the result. No view offers it at the moment (a page's validation section shows only
+// the notice; a save rechecks by itself); kept, with its tests, for a view that does.
 // Their state before is unknown, so every relation of theirs counts as changed (expandAffected);
 // a notice found again is kept as stored (applyRecheck). Resolves when it is merged (no 15 s cap:
 // the user waits on the warning). Never throws: a failure marks the report out of date and is in

@@ -1,10 +1,10 @@
 // The preview under a selected notice on the Validation page: its warning (severity, title, one-line
 // description; NoticeWarning), an Open link to the page in GTFS Viz that shows the notice's subject,
-// and the feed rows it is about with the fields at fault marked and a map when it has a place
-// (NoticePanel, without the values the row shows). The page the link opens shows the whole notice:
-// its values, rows and map, and Check again after an edit (SubjectStatus). A notice no page shows
-// says why instead of the link. Whether a page shows it is read from the app's current data
-// (fetchValidationLinks) when the preview opens.
+// and what the notice is about, one view at a time (NoticePanel): the feed rows with the fields at
+// fault marked, a calendar notice's service calendar, a map when it has a place. The page the link
+// opens shows the notice's subject with what is at fault marked, and the notice in its validation
+// section (SubjectStatus). A notice no page shows says why instead of the link. Whether a page shows
+// it is read from the app's current data (fetchValidationLinks) when the preview opens.
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Link } from "@tanstack/react-router"
 import { useQuery } from "@tanstack/react-query"
@@ -130,7 +130,7 @@ export default function NoticePreview({ id, notice, leftOut, subject }: NoticePr
             {noPageText(notice, leftOut)}
           </p>
         )}
-        {rows && <NoticePanel id={`${id}-rows`} notice={notice} leftOut={leftOut} values={false} />}
+        {rows && <NoticePanel id={`${id}-rows`} notice={notice} leftOut={leftOut} />}
       </NoticeWarning>
     </div>
   )
