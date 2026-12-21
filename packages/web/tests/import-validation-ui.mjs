@@ -1,8 +1,8 @@
 // Clicks through the validation flow of the real web app (Vite dev server, headless Chromium) and
 // saves screenshots for visual review: every browser import validates first behind one progress bar
 // (with Skip validation and Cancel), the slim header with its file menu (Import, Export, Validation), the
-// Validation page with the troubled rows (each opens in place: the warning, its feed rows, a map), each
-// selection's validation status,
+// Validation page with the troubled rows (each opens a short preview: the warning and an Open link to the
+// page that shows it, which shows the warning with Check again), each selection's validation status,
 // the recheck on save, and the report a failed import opens. Not part of `yarn test`: it needs a
 // staged gtfs extension repository with validation and the broken-feed zips.
 //
@@ -18,12 +18,13 @@
 //   1 bart-ok.zip upload: "Validating bart-ok.zip: ..." under one progress bar that never goes
 //     backwards, then the import, then the app; the file button is named "File: bart-ok.zip" (no
 //     validation count on it) and the Validation item shows the badge; the header is at most 48 px tall and
-//     nothing is clipped at 1280x800 and 1024x768; the Validation page (counts, 7 codes, rows that open
-//     in place, Show 25 more), both downloads against the stored report, a reload on /validation
-//   2 notices opened in place: a platform (stops_too_close, with its map), a trip
-//     (trip_headsign_matches_intermediate_stop), a service (expired_calendar), unused_shape and, in a
-//     feed whose station has a notice of its own (BART has none), a station, whose status link opens
-//     the notice on the Validation page: the feed rows marked and the field at fault
+//     nothing is clipped at 1280x800 and 1024x768; the Validation page (counts, 7 codes, rows with a
+//     select button and no link until selected, Show 25 more), both downloads against the stored
+//     report, a reload on /validation
+//   2 Open links from the previews: a platform (stops_too_close), a trip
+//     (trip_headsign_matches_intermediate_stop), a service (expired_calendar), each landing selected
+//     with the notice's warning; none for unused_shape; in a feed whose station has a notice of its
+//     own (BART has none), a station, whose warning links back to the notice's preview
 //   3 selection statuses: a platform from stops_too_close lists its notice and links to
 //     /validation?subject=..., a platform without notices says "Validation: no issues", a trip, a
 //     station (its parts' notices) and a route
@@ -40,8 +41,8 @@
 //     rows page by 25
 //   11 GTFS_VALIDATION_LARGE_ZIP (skipped without it): the import goes on, the Validation page says the
 //     feed is too large to validate in the browser and gives the gtfs-tools command
-//   12 mobile 390x844: the sheet lists the items, the Validation page has no horizontal overflow; the
-//     dark theme: the Validation page with a row preview open
+//   12 mobile 390x844: the sheet lists the items, the Validation page (a notice's preview open) has no
+//     horizontal overflow; the dark theme: the Validation page with the preview open
 //   13 a report marked out of date: Validate again runs to its end once (its time), then again with
 //     File > Import while it runs: its validation database (a DuckDB-WASM worker) closes in under
 //     60% of the time a whole run still had left, nothing is stored, and bart-ok.zip imported next
@@ -82,21 +83,10 @@
 //   28 stop_times.txt and shapes.txt left out
 //   37-41 the Validation page's notice tables (helpers/trip-pairs-feed.mjs: two-trip notices): the
 //     Subject column is first, a select button in each row; GTFS Viz column labels (data-field keeps the
-//     validator's name); duplicate_trips and block_trips_with_overlapping_stop_times open both trips side
-//     by side; a duplicated trip id opens that trip with its id marked; the Subject column at the left at
-//     390 and 1280 px, light and dark
-//   42-46 the map in the panel of a Validation row whose problem is a place (helpers/map-feed.mjs):
-//   42 fast_travel_between_far_stops: the row's select button (aria-expanded, aria-controls the panel),
-//     a full-width row under the notice row, the trip's map with the section highlighted:
-//     data-highlight-from/-to are the notice's two stop ids; clicking again closes it
-//   43 stops_too_close, stop_too_far_from_shape, stops_match_shape_out_of_order, decreasing_shape_distance
-//     and point_near_origin: the highlighted ids are the notice's own stops, stop or shape points
-//   44 opening a second row closes the first (one panel at a time); no map in the panel of
-//     stop_without_stop_time or unused_shape
-//   45 stop_times.txt left out: the section is a straight line between its two stops with the note "Trip
-//     path not shown: stop_times.txt was not imported"; a notice about stop-time rows has no map and
-//     says stop_times.txt was left out
-//   46 the previews at 390x844 and in the dark theme fit the viewport
+//     validator's name); duplicate_trips and block_trips_with_overlapping_stop_times open the trips view
+//     comparing both trips; a duplicated trip id opens that trip with its note; the Subject column at
+//     the left at 390 and 1280 px, light and dark
+//   42-46 (removed by agent/notice-landing) drew a notice's map on the Validation page
 //   53-55 the compact landing page (agent/landing-slim; the import bar since agent/landing-url):
 //   53 the landing panel: wordmark title and tagline, the one-line mode switch, Choose file (click,
 //     Tab + Enter opens the picker), a zip dropped anywhere on the page (the overlay), the Examples
@@ -105,9 +95,9 @@
 //     at most 60% of 1280x900
 //   55 the progress card (Skip validation, Cancel) and the error card (Details collapsed, Try again)
 //   56 the memory prompt by keyboard: focus moves in, Tab stays inside, Escape is Cancel
-//   57-61 a view reached with a notice in its URL (noticeCode, noticeSubject: the Open links built
-//     them before agent/validation-inline) has its selection status listing the notice, open on arrival
-//     with the notice first (agent/link-status; the links feed):
+//   57-61 a view reached with a notice in its URL (noticeCode, noticeSubject, as the Open links build
+//     them) has its selection status listing the notice, open on arrival with the notice first
+//     (agent/link-status; the links feed):
 //   57 a service notice: the services tab, the service's status open; a status not linked to is closed
 //   58 the pathways flow: a pathway's and a node's status open in their panel; a pathway the flow
 //     cannot draw is listed by the station's
@@ -167,12 +157,12 @@
 //   84 a service with no calendar.txt row (agent/dates-only; helpers/dates-only-feed.mjs): First and
 //     Last date come from its valid dates; a value that is no GTFS date (2026-13-01, 2026-12-25,
 //     2026010) is never one of them and is listed as written, marked; 1280 and 390
-//   85-89 a notice row on the Validation page opens in place (agent/validation-inline): the warning,
-//     the feed rows at fault (marked, the field at fault highlighted) and a map when it applies; no
-//     Open column, no navigation: 85 selection by mouse and keyboard, one open per table, maps of stop
-//     times, shapes and stops; 86 two trips side by side and a row notice; 87 calendar notices with
-//     the strip, route fields; 88 a notice about no row, and a platform's status link opening its
-//     notice expanded, in view and focused; 89 390 and 1280 px, light and dark
+//   85-89 a notice row on the Validation page opens a short preview (agent/notice-landing): the
+//     warning and an Open link, or why no page shows it; no feed rows, no map: 85 selection by mouse
+//     and keyboard, one preview per table, nothing navigates until Open; 86 Open lands on the platform
+//     with the notice's warning (its values, Check again: still found; an edit that fixes it: fixed);
+//     87 a notice no page shows says why; 88 a platform's status link opening its notice's preview, in
+//     view and focused; 89 the preview and the landing warning at 390 and 1280 px, light and dark
 //   90-94 the header's file button (agent/file-menu): the feed's name (cut with an ellipsis, the full
 //     name in its accessible name and tooltip), its dropdown (Import, Export, Validation with the
 //     count) by mouse and keyboard, Escape closing it at once, the phone sheet with navigation only
@@ -386,96 +376,47 @@ const showing = (page, code) =>
 
 const openLinks = (page, code) => noticeTable(page, code).getByRole("link", { name: /^Open / })
 
-// Round 9 (agent/validation-inline): a notice row on the Validation page is selected through its
-// Subject button (notice-select) and opens a panel under it (notice-panel): the warning, the feed
-// rows at fault with the fields marked ([data-notice-highlight]) and a map when it has a place.
+// Round 10 (agent/notice-landing): a notice row on the Validation page is selected through its
+// Subject button (notice-select) and opens a short preview under it (notice-preview): the warning
+// (severity, title, one-line description) and an Open link (notice-open) to the page that shows it,
+// or a line saying why no page does (notice-no-page). No feed rows and no map on the Validation page.
 const inlineRows = (page, code) => noticeTable(page, code).getByTestId("notice-row")
 const inlineSelect = (page, code, n) => inlineRows(page, code).nth(n).getByTestId("notice-select")
-// What the open panel of `code`'s table shows, once its rows (and its map) are read.
-const readPanel = async (page, code) => {
-  const panel = noticeTable(page, code).getByTestId("notice-panel")
-  await panel.waitFor({ timeout: 60_000 })
+// What the open preview of `code`'s table shows, once it knows whether a page shows the notice.
+const readPreview = async (page, code) => {
+  const preview = noticeTable(page, code).getByTestId("notice-preview")
+  await preview.waitFor({ timeout: 60_000 })
   await page.waitForFunction(
     (el) => el.getAttribute("data-state") !== "loading",
-    await panel.elementHandle(),
+    await preview.elementHandle(),
     { timeout: 60_000 },
   )
-  const map = panel.getByTestId("notice-map-preview")
-  if (await map.count()) {
-    await page.waitForFunction(
-      (el) => el.getAttribute("data-preview-state") !== "loading",
-      await map.elementHandle(),
-      { timeout: 60_000 },
-    )
-  }
-  return panel.evaluate((el) => {
+  return preview.evaluate((el) => {
     const text = (sel) => el.querySelector(sel)?.textContent.replace(/\s+/g, " ").trim() ?? null
-    const map = el.querySelector("[data-testid=notice-map-preview]")
+    const link = el.querySelector("[data-testid=notice-open]")
     const box = el.getBoundingClientRect()
     return {
-      group: el.getAttribute("data-group"),
       state: el.getAttribute("data-state"),
       severity: text("[data-testid=notice-severity]"),
       title: text("[data-testid=notice-title]"),
       description: text("[data-testid=notice-description]"),
-      fields: [...el.querySelectorAll("[data-testid=notice-fields] [data-field]")].map((d) =>
-        d.getAttribute("data-field"),
-      ),
-      about: text("[data-testid=notice-about]"),
-      strip: !!el.querySelector("[data-testid=notice-calendar-strip]"),
-      tables: [...el.querySelectorAll("[data-testid=notice-feed-table]")].map((t) => ({
-        file: t.getAttribute("data-file"),
-        state: t.getAttribute("data-state"),
-        rows: t.querySelectorAll("tbody tr").length,
-        marked: [...t.querySelectorAll("tbody tr[data-marked=true]")].map((tr) =>
-          tr.getAttribute("data-row"),
-        ),
-        highlighted: [
-          ...new Set(
-            [...t.querySelectorAll("[data-notice-highlight]")].map(
-              (cell) =>
-                cell.getAttribute("data-column") ?? cell.closest("tr")?.getAttribute("data-column"),
-            ),
-          ),
-        ],
-        differs: [...t.querySelectorAll("tr[data-differs=true]")].map((tr) =>
-          tr.getAttribute("data-column"),
-        ),
-        // The full values (a cell over 40 characters is cut, its value in data-value).
-        markedText: [...t.querySelectorAll("tbody tr[data-marked=true]")].map((tr) =>
-          [...tr.cells]
-            .map((cell) =>
-              (cell.querySelector("[data-value]")?.getAttribute("data-value") ?? cell.textContent)
-                .replace(/\s+/g, " ")
-                .trim(),
-            )
-            .join(" | "),
-        ),
-        note: t.querySelector("[data-testid=notice-feed-note]")?.textContent.trim() ?? null,
-        layout: t.querySelector("[data-layout]")?.getAttribute("data-layout") ?? "rows",
-        // innerText keeps the breaks between cells ("SV T1 B1"; textContent gives "SVT1B1").
-        text: t.innerText.replace(/\s+/g, " ").trim().slice(0, 600),
-      })),
-      stripMarks: [
-        ...el.querySelectorAll("[data-testid=notice-calendar-strip] [data-notice-highlight]"),
-      ].length,
-      map: map
-        ? {
-            kind: map.getAttribute("data-preview-kind"),
-            state: map.getAttribute("data-preview-state"),
-            canvases: map.querySelectorAll("canvas").length,
-            from: map.getAttribute("data-highlight-from"),
-            to: map.getAttribute("data-highlight-to"),
-          }
+      fields: el.querySelectorAll("[data-testid=notice-fields] [data-field]").length,
+      link: link
+        ? { name: link.textContent.replace(/\s+/g, " ").trim(), href: link.getAttribute("href") }
         : null,
+      note: text("[data-testid=link-note]"),
+      noPage: text("[data-testid=notice-no-page]"),
       links: el.querySelectorAll("a[href]").length,
+      tables: el.querySelectorAll("table").length,
+      maps: el.querySelectorAll("canvas, [data-testid=notice-map-preview]").length,
+      height: Math.round(box.height),
       width: Math.round(box.width),
       inView: box.top < innerHeight && box.bottom > 0,
     }
   })
 }
-// Selects `code`'s n-th notice (on /validation?code=<code>) and reads its panel.
-const openPanel = async (page, code, n = 0) => {
+// Selects `code`'s n-th notice (on /validation?code=<code>) and reads its preview.
+const openPreview = async (page, code, n = 0) => {
   if (!new URL(page.url()).search.includes(`code=${code}`)) {
     await validationPage(page, `?code=${code}`)
   }
@@ -484,10 +425,10 @@ const openPanel = async (page, code, n = 0) => {
   await button.waitFor({ timeout: 60_000 })
   if ((await button.getAttribute("aria-expanded")) !== "true") await button.click()
   assert.equal(await button.getAttribute("aria-expanded"), "true", `${code} #${n} expanded`)
-  return readPanel(page, code)
+  return readPreview(page, code)
 }
-// Selects the first notice of `code` whose row text matches `match` and reads its panel.
-const openPanelWhere = async (page, code, match) => {
+// The index of the first notice of `code` whose row text matches `match`.
+const rowWhere = async (page, code, match) => {
   if (!new URL(page.url()).search.includes(`code=${code}`)) {
     await validationPage(page, `?code=${code}`)
   }
@@ -503,48 +444,171 @@ const openPanelWhere = async (page, code, match) => {
     typeof match === "string" ? text.includes(match) : match.test(text),
   )
   assert.ok(n >= 0, `${code}: a notice matching ${match} (${texts.slice(0, 5).join(" | ")})`)
-  return openPanel(page, code, n)
+  return n
 }
-// The open panels on the page: the code tables holding one.
-const openPanels = (page) =>
+// Selects the first notice of `code` whose row text matches `match` and reads its preview.
+const openPreviewWhere = async (page, code, match) =>
+  openPreview(page, code, await rowWhere(page, code, match))
+// The open preview's Open link.
+const previewLink = (page, code) => noticeTable(page, code).getByTestId("notice-open")
+// Selects `code`'s n-th notice (or the one matching `match`), clicks its preview's Open link and
+// waits for the page it opens; returns the preview and the link's href.
+const openFromPreview = async (page, code, match = 0) => {
+  const preview =
+    typeof match === "number"
+      ? await openPreview(page, code, match)
+      : await openPreviewWhere(page, code, match)
+  assert.equal(preview.state, "link", `${code}: an Open link (${preview.noPage})`)
+  const link = previewLink(page, code)
+  const href = await link.getAttribute("href")
+  await link.click()
+  await page.waitForURL((url) => url.pathname !== "/validation", { timeout: 60_000 })
+  return { ...preview, href, id: preview.link.name.replace(/^Open \S+ /, "") }
+}
+// The open previews on the page: the code tables holding one.
+const openPreviews = (page) =>
   page
-    .locator("[data-testid=notice-panel]")
+    .locator("[data-testid=notice-preview]")
     .evaluateAll((els) =>
       els.map((el) => el.closest("[data-testid^=notices-]")?.getAttribute("data-testid")),
     )
-// No Open column, no link in any notice table on the page.
+// No Open column, no separate Map toggle, and no link in any notice table but in an open preview.
 const noOpenColumn = async (page) => {
   const found = await page.locator("[data-testid^=notices-]").evaluateAll((tables) =>
     tables.map((t) => ({
       id: t.getAttribute("data-testid"),
       open: [...t.querySelectorAll("thead th")].some((th) => th.textContent.trim() === "Open"),
-      links: t.querySelectorAll("a[href]").length,
+      links: [...t.querySelectorAll("a[href]")].filter(
+        (a) => !a.closest("[data-testid=notice-preview]"),
+      ).length,
       cells: t.querySelectorAll("[data-testid=notice-open-cell]").length,
       toggles: t.querySelectorAll("[data-testid=notice-map-toggle]").length,
     })),
   )
   for (const t of found) {
     assert.equal(t.open, false, `${t.id}: no Open column`)
-    assert.equal(t.links, 0, `${t.id}: no link`)
+    assert.equal(t.links, 0, `${t.id}: no link outside the preview`)
     assert.equal(t.cells, 0, `${t.id}: no Open cell`)
     assert.equal(t.toggles, 0, `${t.id}: no separate Map toggle`)
   }
   return found.length
 }
-const tableOf = (panel, file) => {
-  const table = panel.tables.find((t) => t.file === file)
-  assert.ok(table, `the panel shows ${file} (${panel.tables.map((t) => t.file)})`)
-  return table
+// The preview is short: the warning and its link, never feed rows or a map.
+const assertPreview = (preview, code) => {
+  assert.equal(preview.title, codeTitleOf(code), `${code}: title`)
+  assert.match(preview.severity, /^(Error|Warning|Info)$/)
+  assert.equal(preview.fields, 0, `${code}: no notice values in the preview (the row has them)`)
+  assert.equal(preview.tables, 0, `${code}: no feed rows in the preview`)
+  assert.equal(preview.maps, 0, `${code}: no map in the preview`)
+  assert.ok(preview.links <= 1, `${code}: at most the Open link (${preview.links})`)
 }
-const assertWarning = (panel, code) => {
-  assert.equal(panel.title, codeTitleOf(code), `${code}: title`)
-  assert.match(panel.severity, /^(Error|Warning|Info)$/)
-  assert.equal(panel.links, 0, `${code}: no link in the panel`)
+
+// The warning the page an Open link lands on shows in the selection's status (SubjectStatus), with
+// Check again; null until it shows.
+const landingWarning = (page) =>
+  page.locator("[data-notice-landing]:visible [data-testid=notice-warning]").first()
+const readLandingWarning = async (page, timeout = 60_000) => {
+  const warning = landingWarning(page)
+  await warning.waitFor({ timeout })
+  return warning.evaluate((el) => {
+    const text = (sel) => el.querySelector(sel)?.textContent.replace(/\s+/g, " ").trim() ?? null
+    const check = el.querySelector("[data-testid=notice-check]")
+    const button = [...el.querySelectorAll("button")].find((b) =>
+      /^(Check again|Checking…)$/.test(b.textContent.trim()),
+    )
+    const back = [...el.querySelectorAll("a[href]")].find((a) =>
+      a.textContent.includes("See on the Validation page"),
+    )
+    const box = el.getBoundingClientRect()
+    return {
+      severity: text("[data-testid=notice-severity]"),
+      title: text("[data-testid=notice-title]"),
+      description: text("[data-testid=notice-description]"),
+      fields: [...el.querySelectorAll("[data-testid=notice-fields] [data-field]")].map((d) =>
+        d.getAttribute("data-field"),
+      ),
+      values: Object.fromEntries(
+        [...el.querySelectorAll("[data-testid=notice-fields] [data-field]")].map((d) => [
+          d.getAttribute("data-field"),
+          d.querySelector("dd")?.textContent ?? null,
+        ]),
+      ),
+      result: check?.getAttribute("data-result") ?? null,
+      resultText: text("[data-testid=notice-check-result]"),
+      button: button ? { text: button.textContent.trim(), disabled: button.disabled } : null,
+      back: back?.getAttribute("href") ?? null,
+      width: Math.round(box.width),
+      right: Math.round(box.right),
+      inView: box.top < innerHeight && box.bottom > 0,
+    }
+  })
 }
-const assertMap = (panel, code) => {
-  assert.ok(panel.map, `${code}: a map`)
-  assert.equal(panel.map.state, "ready", `${code}: the map is ready (${panel.map.state})`)
-  assert.ok(panel.map.canvases > 0, `${code}: the map is drawn`)
+// The Open links of `code`'s notices on the page, row by row (each row's preview): { name, href,
+// note } for a row a page shows, null for one none does. Leaves the last preview open.
+const rowLinks = async (page, code) => {
+  if (!new URL(page.url()).search.includes(`code=${code}`)) {
+    await validationPage(page, `?code=${code}`)
+  }
+  await noticeTable(page, code).waitFor({ timeout: 60_000 })
+  await inlineRows(page, code).first().waitFor({ timeout: 60_000 })
+  const count = await inlineRows(page, code).count()
+  const links = []
+  for (let n = 0; n < count; n += 1) {
+    const preview = await openPreview(page, code, n)
+    links.push(preview.link ? { ...preview.link, note: preview.note } : null)
+  }
+  if (count > 0) await inlineSelect(page, code, count - 1).click()
+  return links
+}
+// Opens the preview of `code`'s notice whose Open link is named `name` (and leaves it open);
+// returns the link (a Locator), its href and note.
+const rowLink = async (page, code, name) => {
+  if (!new URL(page.url()).search.includes(`code=${code}`)) {
+    await validationPage(page, `?code=${code}`)
+  }
+  await noticeTable(page, code).waitFor({ timeout: 60_000 })
+  await inlineRows(page, code).first().waitFor({ timeout: 60_000 })
+  const count = await inlineRows(page, code).count()
+  const seen = []
+  for (let n = 0; n < count; n += 1) {
+    const preview = await openPreview(page, code, n)
+    seen.push(preview.link?.name ?? null)
+    if (preview.link?.name === name) {
+      return { link: previewLink(page, code), href: preview.link.href, note: preview.note }
+    }
+  }
+  assert.fail(`${code}: no Open link named ${name} (${seen.join(", ")})`)
+}
+// Clicks the Open link `name` of `code`'s notices on the Validation page; returns the landing URL.
+const clickOpen = async (page, code, name) => {
+  await validationPage(page, `?code=${code}`)
+  const { link, href } = await rowLink(page, code, name)
+  await link.click()
+  await page.waitForFunction(() => location.pathname !== "/validation", undefined, {
+    timeout: 30_000,
+  })
+  return { href, url: new URL(page.url()) }
+}
+// A search without the notice's key (it depends on the notice's values, which tests do not fix).
+const withoutKey = (search) => {
+  const params = new URLSearchParams(search)
+  assert.match(params.get("noticeKey") ?? "", /^[0-9a-z]{1,7}$/, `a notice key in ${search}`)
+  params.delete("noticeKey")
+  const rest = params.toString()
+  return rest ? `?${rest}` : ""
+}
+
+// The landing warning once its check says `result` (fixed, still, error, idle).
+const landingResult = async (page, result, timeout = 120_000) => {
+  await page.waitForFunction(
+    (expected) =>
+      [...document.querySelectorAll("[data-notice-landing] [data-testid=notice-check]")].some(
+        (el) => el.getAttribute("data-result") === expected,
+      ),
+    result,
+    { timeout },
+  )
+  return readLandingWarning(page)
 }
 
 const validationPage = async (page, search = "") => {
@@ -1197,62 +1261,82 @@ try {
   // marked, and a map when it has a place. The entity's own view lists the notice, its link opening
   // the notice on the Validation page.
   await scenario(
-    "2 notices open in place: platform (with its map), trip, service, station; unused_shape",
+    "2 Open links from the previews: platform, trip, service, station, each landing with the notice's warning; none for unused_shape",
     async (s) => {
       const { page } = await bartSession()
       s.entry.data = {}
-      const urlBefore = () => new URL(page.url()).pathname
 
-      // A platform: both stops of stops_too_close marked in stops.txt, and a map.
-      s.entry.data.platform = await openPanelWhere(page, "stops_too_close", "K10-1")
-      assertWarning(s.entry.data.platform, "stops_too_close")
-      assert.equal(urlBefore(), "/validation", "no navigation")
-      {
-        const stops = tableOf(s.entry.data.platform, "stops.txt")
-        assert.equal(stops.marked.length, 2, "both stops marked")
-        assert.ok(
-          stops.markedText.some((text) => text.includes("K10-1")),
-          `K10-1 among the marked rows: ${stops.markedText}`,
-        )
+      // A platform: the station's parts map with the part selected and the notice's warning.
+      const platform = await openFromPreview(page, "stops_too_close", "K10-1")
+      assertPreview(platform, "stops_too_close")
+      await page.waitForURL((url) => url.pathname === "/stations/parts/map", { timeout: 60_000 })
+      const platformUrl = new URL(page.url())
+      s.entry.data.platform = {
+        href: platform.href,
+        url: platformUrl.pathname + platformUrl.search,
+        warning: await readLandingWarning(page),
+        status: await statusText(page, /^Validation: 1 warning/),
       }
-      assertMap(s.entry.data.platform, "stops_too_close")
-      await s.shot(page, "2-platform-panel")
+      assert.equal(platformUrl.searchParams.get("selectedStationId"), "12TH")
+      assert.equal(platformUrl.searchParams.get("selectedNodeId"), "K10-1")
+      assert.equal(platform.href, platformUrl.pathname + platformUrl.search)
+      assert.equal(s.entry.data.platform.warning.title, "Stops too close")
+      assert.equal(s.entry.data.platform.warning.values.stopId1, "K10-1")
+      await s.shot(page, "2-open-platform")
 
-      // A trip: its trips.txt row, trip_headsign marked.
-      s.entry.data.trip = await openPanel(page, "trip_headsign_matches_intermediate_stop")
-      assertWarning(s.entry.data.trip, "trip_headsign_matches_intermediate_stop")
-      {
-        const trips = tableOf(s.entry.data.trip, "trips.txt")
-        assert.equal(trips.marked.length, 1, "the trip's row")
-        assert.ok(
-          trips.highlighted.includes("trip_headsign"),
-          `trip_headsign: ${trips.highlighted}`,
-        )
+      // A trip: the trips table with the trip selected.
+      await validationPage(page, "?code=trip_headsign_matches_intermediate_stop")
+      const trip = await openFromPreview(page, "trip_headsign_matches_intermediate_stop")
+      await page.waitForURL((url) => url.pathname === "/trips/table", { timeout: 60_000 })
+      const tripUrl = new URL(page.url())
+      await page.getByText(trip.id, { exact: true }).first().waitFor({ timeout: 60_000 })
+      s.entry.data.trip = {
+        ...trip,
+        url: tripUrl.pathname + tripUrl.search,
+        warning: await readLandingWarning(page),
+        status: await statusText(page, /^Validation: /),
       }
-      await s.shot(page, "2-trip-panel")
+      assert.equal(JSON.parse(tripUrl.searchParams.get("selectedTripId")), trip.id)
+      assert.equal(
+        s.entry.data.trip.warning.title,
+        codeTitleOf("trip_headsign_matches_intermediate_stop"),
+      )
+      // Opened from its Open link the status is open, listing the notices after the counts.
+      assert.match(s.entry.data.trip.status, /^Validation: \d+ infos?\b/)
+      await s.shot(page, "2-open-trip")
 
-      // A service: the calendar strip and its calendar.txt row, end_date marked.
-      s.entry.data.service = await openPanel(page, "expired_calendar")
-      assertWarning(s.entry.data.service, "expired_calendar")
-      assert.equal(s.entry.data.service.group, "calendar")
-      assert.ok(s.entry.data.service.strip, "the calendar strip")
-      {
-        const calendar = tableOf(s.entry.data.service, "calendar.txt")
-        assert.equal(calendar.marked.length, 1, "the service's row")
-        assert.ok(calendar.highlighted.includes("end_date"), `end_date: ${calendar.highlighted}`)
+      // A service: the route's Service tab with the service selected.
+      await validationPage(page, "?code=expired_calendar")
+      const service = await openFromPreview(page, "expired_calendar")
+      await page.waitForURL((url) => url.pathname === "/routes/service", { timeout: 60_000 })
+      const serviceUrl = new URL(page.url())
+      await page.getByText(service.id, { exact: true }).first().waitFor({ timeout: 60_000 })
+      s.entry.data.service = {
+        ...service,
+        url: serviceUrl.pathname + serviceUrl.search,
+        banner: await page.getByText(service.id, { exact: true }).first().locator("..").innerText(),
+        warning: await readLandingWarning(page),
       }
-      await s.shot(page, "2-service-panel")
+      assert.equal(serviceUrl.searchParams.get("selectedServiceId"), service.id)
+      assert.ok(serviceUrl.searchParams.get("selectedRouteId"), "a route for the service")
+      assert.match(s.entry.data.service.banner, /SERVICE/i)
+      assert.equal(s.entry.data.service.warning.title, codeTitleOf("expired_calendar"))
+      await s.shot(page, "2-open-service")
 
-      // A shape that no trip uses: the shape on a map (no view of GTFS Viz shows it).
-      s.entry.data.unusedShape = await openPanel(page, "unused_shape")
-      assertWarning(s.entry.data.unusedShape, "unused_shape")
-      assert.equal(s.entry.data.unusedShape.group, "shape")
-      assert.equal((await tableRows(noticeTable(page, "unused_shape"))).length >= 2, true)
-      assert.equal(await openLinks(page, "unused_shape").count(), 0, "no link")
-      // No map: noticeGeometry.ts draws no shape that no trip uses (as the Map toggle did not).
-      assert.equal(s.entry.data.unusedShape.map, null, "unused_shape: no map")
+      // A shape that no trip uses: no page shows it, so no link.
+      await validationPage(page, "?code=unused_shape")
+      s.entry.data.unusedShape = {
+        rows: (await tableRows(noticeTable(page, "unused_shape"))).length,
+        links: await rowLinks(page, "unused_shape"),
+      }
+      assert.equal(s.entry.data.unusedShape.rows, 2)
+      assert.deepEqual(
+        s.entry.data.unusedShape.links,
+        [null, null],
+        "unused_shape has no Open link",
+      )
       await noticeTable(page, "unused_shape").scrollIntoViewIfNeeded()
-      await s.shot(page, "2-unused-shape-panel", undefined, true)
+      await s.shot(page, "2-unused-shape-no-link", undefined, true)
 
       // BART has no notice about a station, so a station with one is made: LAKE's stop_desc is its name
       // (same_name_and_description_for_stop is about the stop whatever its location type).
@@ -1281,44 +1365,37 @@ try {
       await noticeTable(second.page, code).waitFor({ timeout: 60_000 })
       s.entry.data.station = { showing: await showing(second.page, code) }
       assert.equal(s.entry.data.station.showing, "Showing 1 of 1")
-      s.entry.data.station.panel = await openPanel(second.page, code)
-      assertWarning(s.entry.data.station.panel, code)
-      {
-        const rows = tableOf(s.entry.data.station.panel, "stops.txt")
-        assert.equal(rows.marked.length, 1, "LAKE's row")
-        assert.match(rows.markedText[0], /LAKE/)
-        assert.ok(rows.highlighted.includes("stop_desc"), `stop_desc: ${rows.highlighted}`)
-      }
-      // A text problem, not a place: no map.
-      assert.equal(s.entry.data.station.panel.map, null, `${code}: no map`)
+      s.entry.data.station.preview = await openPreview(second.page, code)
+      assertPreview(s.entry.data.station.preview, code)
+      assert.equal(s.entry.data.station.preview.link?.name, "Open stop LAKE")
       await noticeTable(second.page, code).scrollIntoViewIfNeeded()
-      await s.shot(second.page, "2-station-panel", undefined, true)
-      // The station's own view lists the notice; its link opens it on the Validation page.
-      await nav(second.page, "/stations/station/LAKE")
+      await s.shot(second.page, "2-station-notice", undefined, true)
+      const stationHref = new URL(s.entry.data.station.preview.link.href, "http://app.invalid")
+      assert.equal(stationHref.pathname, "/stations/station/LAKE")
+      assert.equal(stationHref.searchParams.get("noticeCode"), code)
+      assert.equal(stationHref.searchParams.get("noticeSubject"), "stop:LAKE")
+      await previewLink(second.page, code).click()
+      await second.page.waitForURL((url) => url.pathname.startsWith("/stations/station/LAKE"), {
+        timeout: 60_000,
+      })
       await second.page
         .getByText("Lake Merritt", { exact: true })
         .first()
         .waitFor({ timeout: 60_000 })
+      s.entry.data.station.url = new URL(second.page.url()).pathname
+      s.entry.data.station.warning = await readLandingWarning(second.page)
+      assert.equal(s.entry.data.station.warning.title, codeTitleOf(code))
       s.entry.data.station.status = await statusText(second.page, /^Validation: /)
       assert.match(s.entry.data.station.status, /warning/)
-      const line = statusLine(second.page)
-      if ((await line.getByRole("link", { name: codeTitleOf(code) }).count()) === 0) {
-        await line.getByRole("button").first().click()
-      }
-      // The station lists its own notice and its children's (LAKE_1, ...): LAKE's own link.
-      const noticeLink = line
-        .getByRole("link", { name: codeTitleOf(code) })
-        .and(line.locator('a[href*="subject=stop%3ALAKE&"]'))
-      s.entry.data.station.href = await noticeLink.getAttribute("href")
-      const href = new URL(s.entry.data.station.href, "http://app.invalid")
-      assert.equal(href.pathname, "/validation")
-      assert.equal(href.searchParams.get("code"), code)
-      assert.match(href.searchParams.get("notice") ?? "", /^[0-9a-z]{1,7}$/)
-      await noticeLink.click()
+      await s.shot(second.page, "2-open-station")
+      // The warning's link goes back to the notice on the Validation page, its preview open.
+      await landingWarning(second.page)
+        .getByRole("link", { name: "See on the Validation page" })
+        .click()
       await second.page.waitForURL((url) => url.pathname === "/validation", { timeout: 60_000 })
-      s.entry.data.station.landed = await readPanel(second.page, code)
-      assert.match(tableOf(s.entry.data.station.landed, "stops.txt").markedText[0], /LAKE/)
-      await s.shot(second.page, "2-station-in-from-status")
+      s.entry.data.station.back = await readPreview(second.page, code)
+      assert.equal(s.entry.data.station.back.link?.name, "Open stop LAKE")
+      await s.shot(second.page, "2-station-back")
       await second.context.close()
     },
   )
@@ -1796,9 +1873,11 @@ try {
       await validationPage(page)
       await page.getByRole("list", { name: "Notices by severity" }).waitFor()
       await expandCode(page, "stops_too_close")
-      // A notice opened in place at 390 (agent/validation-inline; it was an Open link).
-      s.entry.data.panel = await openPanel(page, "stops_too_close")
-      assertMap(s.entry.data.panel, "stops_too_close")
+      // A notice's preview at 390: the warning and its Open link (agent/notice-landing).
+      s.entry.data.preview = await openPreview(page, "stops_too_close")
+      assertPreview(s.entry.data.preview, "stops_too_close")
+      assert.equal(s.entry.data.preview.state, "link")
+      assert.ok(s.entry.data.preview.width <= 390, `inside: ${s.entry.data.preview.width}`)
       s.entry.data.overflow = await page.evaluate(() => ({
         scroll: document.documentElement.scrollWidth,
         client: document.documentElement.clientWidth,
@@ -1888,7 +1967,12 @@ try {
       await page.waitForFunction(() => document.documentElement.classList.contains("dark"))
       await page.waitForTimeout(400)
       assert.equal(new URL(page.url()).pathname, "/validation")
-      assert.ok(await noticeTable(page, "stops_too_close").isVisible(), "a row preview is open")
+      assert.ok(await noticeTable(page, "stops_too_close").isVisible(), "the notice table is open")
+      assert.equal(
+        await noticeTable(page, "stops_too_close").getByTestId("notice-preview").count(),
+        1,
+        "its preview too",
+      )
       await s.shot(page, "12-dark-validation")
       await noticeTable(page, "stops_too_close").scrollIntoViewIfNeeded()
       await s.shot(page, "12-dark-row-preview", undefined, true)
@@ -3563,96 +3647,194 @@ try {
 
   // Each notice of the links feed opens in place (agent/validation-inline; they were Open links to
   // the subject's view): its file's row of the subject marked, with the field at fault.
-  await scenario("29 every notice opens in place with its subject's row marked", async (s) => {
-    const { page, context } = await linksSession()
-    s.entry.data = {}
-    const record = async (key, code, id, file, fields = []) => {
-      const panel = await openPanelWhere(page, code, id)
-      assertWarning(panel, code)
-      assert.equal(new URL(page.url()).pathname, "/validation", `${key}: no navigation`)
-      const table = tableOf(panel, file)
-      s.entry.data[key] = {
-        group: panel.group,
-        file,
-        marked: table.markedText,
-        highlighted: table.highlighted,
-        map: panel.map?.state ?? null,
+  await scenario(
+    "29 every Open link lands on its view with the subject selected and the notice's warning",
+    async (s) => {
+      const { page, context } = await linksSession()
+      s.entry.data = {}
+      const record = async (key, code, name, ready, check) => {
+        const { href, url } = await clickOpen(page, code, name)
+        const landing = await landed(page, ready)
+        const warning = await readLandingWarning(page)
+        assert.equal(warning.title, codeTitleOf(code), `${key}: the notice's warning`)
+        assert.equal(warning.result, "idle", `${key}: Check again offered`)
+        s.entry.data[key] = {
+          href,
+          landed: url.pathname + url.search,
+          warning: warning.title,
+          selectedFlowNodes: landing.selectedFlowNodes,
+          selectedFlowEdges: landing.selectedFlowEdges,
+          text: landing.text.slice(0, 400),
+        }
+        if (check) check(url, landing)
+        await s.shot(page, `29-${key}`)
+        return { url, landing }
       }
-      assert.ok(table.marked.length >= 1, `${key}: a marked row in ${file}`)
-      assert.ok(
-        table.markedText.some((text) => new RegExp(`\\b${id}\\b`).test(text)),
-        `${key}: ${id} among the marked rows of ${file}: ${table.markedText}`,
-      )
-      for (const field of fields) {
-        assert.ok(
-          table.highlighted.includes(field),
-          `${key}: ${field} marked (${table.highlighted})`,
+      const flow = "/stations/pathways/flow/column"
+
+      // Pathways: the station's flow view with the pathway's connection panel open on its id.
+      for (const [code, id] of [
+        ["pathway_loop", "PW_LOOP"],
+        ["bidirectional_exit_gate", "PW_GATE"],
+        ["irrelevant_max_slope_set_for_pathway_mode", "PW_SLOPE"],
+        ["pathway_to_platform_with_boarding_areas", "PW_BA"],
+      ]) {
+        await record(
+          `pathway-${id}`,
+          code,
+          `Open pathway ${id}`,
+          new RegExp(`Pathway ID:? ?${id}\\b`),
+          (url) => {
+            assert.equal(url.pathname, flow)
+            assert.equal(url.searchParams.get("selectedStationId"), "ST1")
+            assert.equal(url.searchParams.get("selectedPathwayId"), id)
+          },
         )
       }
-      await s.shot(page, `29-${key}`)
-      return panel
-    }
 
-    // Pathways: the pathway's pathways.txt row.
-    for (const [code, id, fields] of [
-      ["pathway_loop", "PW_LOOP", []],
-      ["bidirectional_exit_gate", "PW_GATE", ["is_bidirectional"]],
-      ["irrelevant_max_slope_set_for_pathway_mode", "PW_SLOPE", ["max_slope"]],
-      ["pathway_to_platform_with_boarding_areas", "PW_BA", []],
-      ["pathway_to_wrong_location_type", "PW_WRONG", []],
-    ]) {
-      await record(`pathway-${id}`, code, id, "pathways.txt", fields)
-    }
-
-    // Locations of the pathway graph, a boarding area among them: their stops.txt row.
-    for (const [code, id] of [
-      ["pathway_dangling_generic_node", "G2"],
-      ["pathway_unreachable_location", "U1"],
-      ["pathway_unreachable_location", "B1"],
-    ]) {
-      await record(`node-${id}`, code, id, "stops.txt")
-    }
-
-    // A station, a standalone stop, a route, a trip, a service and a shape.
-    for (const id of ["ST1", "S1"]) {
-      const panel = await record(
-        `stop-${id}`,
-        "same_name_and_description_for_stop",
-        id,
-        "stops.txt",
-        ["stop_desc"],
+      // A pathway that ends at a station is drawn by no pathways view: no pathway link, the station keeps its own.
+      await validationPage(page, "?code=pathway_to_wrong_location_type")
+      s.entry.data.wrongLocationType = (await rowLinks(page, "pathway_to_wrong_location_type")).map(
+        (link) => link && [link.name, link.href, link.note],
       )
-      assert.equal(panel.map, null, `${id}: a text problem, no map`)
-    }
-    await record("route-R1", "same_name_and_description_for_route", "R1", "routes.txt", [
-      "route_desc",
-    ])
-    // The trip is the 62nd of 63 sorted by id: far from a first page of the table.
-    await record(
-      "trip-T_zz_headsign",
-      "trip_headsign_matches_intermediate_stop",
-      "T_zz_headsign",
-      "trips.txt",
-      ["trip_headsign"],
-    )
-    {
-      const panel = await record(
+      assert.deepEqual(
+        s.entry.data.wrongLocationType.map((link) => link?.[0]),
+        ["Open pathway PW_WRONG"],
+      )
+      assert.equal(
+        withoutKey(new URL(s.entry.data.wrongLocationType[0][1], "http://x").search),
+        "?selectedStationId=ST1&noticeCode=pathway_to_wrong_location_type&noticeSubject=pathway%3APW_WRONG",
+      )
+      s.entry.data.wrongLocationTypeNote = s.entry.data.wrongLocationType[0][2]
+      assert.match(s.entry.data.wrongLocationTypeNote, /one end is a station/)
+      await s.shot(page, "29-wrong-location-type-row")
+      {
+        const { url } = await clickOpen(
+          page,
+          "pathway_to_wrong_location_type",
+          "Open pathway PW_WRONG",
+        )
+        await landed(page, /Central Station/)
+        assert.equal(url.pathname, flow)
+        assert.equal(url.searchParams.get("selectedPathwayId"), null)
+        s.entry.data.wrongLocationTypeLanded = url.pathname + url.search
+        await s.shot(page, "29-wrong-location-type-landed")
+      }
+
+      // A location of the pathway graph: the flow view with the node selected, its Node Information open.
+      for (const [code, id] of [
+        ["pathway_dangling_generic_node", "G2"],
+        ["pathway_unreachable_location", "U1"],
+      ]) {
+        await record(
+          `node-${id}`,
+          code,
+          `Open stop ${id}`,
+          new RegExp(`Node Information .*Stop ID:? ?${id}\\b`),
+          (url) => {
+            assert.equal(url.pathname, flow)
+            assert.equal(url.searchParams.get("selectedNodeId"), id)
+            // The Node Information panel (the ready pattern) names the node: React Flow's own .selected class is not what this view uses.
+          },
+        )
+      }
+      // A boarding area is no node of the flow view and no child of the station on the parts map: its
+      // notice opens the parts map with its platform (P2) selected and the row says so.
+      await validationPage(page, "?code=pathway_unreachable_location")
+      s.entry.data.boardingAreaNote = (
+        await rowLink(page, "pathway_unreachable_location", "Open stop B1")
+      ).note
+      assert.match(
+        s.entry.data.boardingAreaNote,
+        /Boarding area not shown on this map: its platform is selected/,
+      )
+      await record(
+        "part-B1",
+        "pathway_unreachable_location",
+        "Open stop B1",
+        /Stop Id:? ?P2\b/,
+        (url) => {
+          assert.equal(url.pathname, "/stations/parts/map")
+          assert.equal(url.searchParams.get("selectedNodeId"), "P2")
+        },
+      )
+      // ... and the flow view says why: asked for B1 it selects nothing.
+      await nav(page, `${flow}?selectedStationId=ST1&selectedNodeId=B1`)
+      await page.waitForTimeout(4000)
+      s.entry.data.flowWithBoardingArea = {
+        selected: await page.locator(".react-flow__node.selected").count(),
+        nodeInformation: await page.getByText("Node Information").count(),
+        boardingNode: await page.locator('.react-flow__node[data-id="B1"]').count(),
+      }
+      assert.equal(
+        s.entry.data.flowWithBoardingArea.boardingNode,
+        0,
+        "the flow lists no boarding areas",
+      )
+
+      // A station, a standalone stop, a route, a trip, a service and a shape.
+      await record(
+        "station-ST1",
+        "same_name_and_description_for_stop",
+        "Open stop ST1",
+        /Central Station/,
+        (url) => {
+          assert.match(url.pathname, /^\/stations\/station\/ST1/)
+        },
+      )
+      await record(
+        "stop-S1",
+        "same_name_and_description_for_stop",
+        "Open stop S1",
+        /Stop ID:? ?S1\b/,
+        (url) => {
+          assert.equal(url.pathname, "/stops/map")
+          assert.equal(url.searchParams.get("selectedStopId"), "S1")
+        },
+      )
+      await record(
+        "route-R1",
+        "same_name_and_description_for_route",
+        "Open route R1",
+        /Route ID:? ?R1\b/,
+        (url) => {
+          assert.match(url.pathname, /^\/routes\/(route\/R1|info)/)
+        },
+      )
+      // The trip is the 62nd of 63 sorted by id: far from a first page of the table.
+      await record(
+        "trip-T_zz_headsign",
+        "trip_headsign_matches_intermediate_stop",
+        "Open trip T_zz_headsign",
+        /T_zz_headsign .*Timetable/,
+        (url) => {
+          assert.equal(url.pathname, "/trips/table")
+          assert.equal(url.searchParams.get("selectedTripId"), "T_zz_headsign")
+        },
+      )
+      await record(
         "service-SV_NODAY",
         "service_has_no_active_day_of_the_week",
-        "SV_NODAY",
-        "calendar.txt",
+        "Open service SV_NODAY",
+        /SERVICE SV_NODAY/,
+        (url) => {
+          assert.equal(url.pathname, "/routes/service")
+          assert.equal(url.searchParams.get("selectedServiceId"), "SV_NODAY")
+        },
       )
-      assert.equal(panel.group, "calendar")
-    }
-    {
-      const panel = await openPanelWhere(page, "single_shape_point", "SH_ONE")
-      assertWarning(panel, "single_shape_point")
-      s.entry.data["shape-SH_ONE"] = { group: panel.group, tables: panel.tables, map: panel.map }
-      assert.equal(panel.group, "shape")
-      await s.shot(page, "29-shape-SH_ONE")
-    }
-    await context.close()
-  })
+      await record(
+        "shape-SH_ONE",
+        "single_shape_point",
+        "Open shape SH_ONE",
+        /T_zz_shape .*Timetable/,
+        (url) => {
+          assert.equal(url.pathname, "/trips/table")
+          assert.equal(url.searchParams.get("selectedTripId"), "T_zz_shape")
+        },
+      )
+      await context.close()
+    },
+  )
 
   await scenario(
     "29b a selection's status links open the Validation page on its subject and code",
@@ -3765,7 +3947,7 @@ try {
   // with the left-out files' tables empty, the validation covers only the files imported, and a
   // notice's panel says a file was left out instead of drawing it empty; the others show their rows.
   await scenario(
-    "30 files left out of the import: a panel says a file was left out; the others show their rows",
+    "30 files left out of the import: no link into a view without its data, the others land selected with their warning",
     async (s) => {
       s.entry.data = {}
       const files = linksFeedFiles()
@@ -3858,73 +4040,96 @@ try {
         s.entry.data[`${label}-codes`] = rows.map((cells) => cells.slice(1).join(" "))
         await s.shot(page, `30-${label}-validation`)
 
-        // Every code's first notice opens in place (agent/validation-inline; they were Open links,
-        // none of which could point into a view of an empty table): no link, and a file left out is
-        // said to be left out instead of drawn empty.
-        const panels = {}
+        // Every Open link of every code on the page (each notice's preview): none into a view of an
+        // empty table, and each kind that is left lands with its subject selected and its warning.
+        const links = {}
         for (const cells of rows) {
           const code = cells[1]
           await validationPage(page, `?code=${code}`)
-          const panel = await openPanel(page, code)
-          panels[code] = {
-            group: panel.group,
-            state: panel.state,
-            links: panel.links,
-            tables: panel.tables.map((t) => ({ file: t.file, state: t.state, note: t.note })),
-          }
-          assert.equal(panel.links, 0, `${label}: ${code}: no link in the panel`)
-          assert.notEqual(panel.state, "error", `${label}: ${code}: the panel read its rows`)
-          for (const table of panel.tables) {
-            if (plan.leftOut.includes(table.file)) {
-              assert.equal(table.state, "not-imported", `${label}: ${code}: ${table.file} left out`)
-              assert.match(table.note ?? "", /was left out of the import/)
-            } else {
-              assert.notEqual(
-                table.state,
-                "not-imported",
-                `${label}: ${code}: ${table.file} imported`,
-              )
-            }
+          links[code] = (await rowLinks(page, code))
+            .filter((link) => link !== null)
+            .map((link) => [link.name, link.href])
+        }
+        s.entry.data[`${label}-links`] = links
+        const all = Object.values(links).flat()
+        for (const [name, href] of all) {
+          for (const path of plan.noLinkPath) {
+            assert.ok(!href.startsWith(path), `${label}: ${name} must not open ${path}: ${href}`)
           }
         }
-        s.entry.data[`${label}-panels`] = panels
-        // The kinds whose tables are imported show their rows: a stop and a route notice at least.
-        const markedIn = async (code, id, file) => {
-          const panel = await openPanelWhere(page, code, id)
-          const table = tableOf(panel, file)
-          assert.equal(table.state, "rows", `${label}: ${code} ${id}: ${file} rows`)
-          assert.ok(
-            table.markedText.some((text) => new RegExp(`\\b${id}\\b`).test(text)),
-            `${label}: ${id} marked in ${file}: ${table.markedText}`,
-          )
-          await s.shot(page, `30-${label}-${id}`)
-          return panel
-        }
-        await markedIn("same_name_and_description_for_stop", "S1", "stops.txt")
-        await markedIn("same_name_and_description_for_route", "R1", "routes.txt")
+        // A pathway link needs PathwaysView; the trip, shape and service links need TripsView, which is imported here.
         if (label === "no-pathways") {
-          // The calendar and trips are imported: the service and the shape show.
-          const service = await markedIn(
-            "service_has_no_active_day_of_the_week",
-            "SV_NODAY",
-            "calendar.txt",
-          )
-          assert.equal(service.group, "calendar")
-          const shape = await openPanelWhere(page, "single_shape_point", "SH_ONE")
-          assert.equal(shape.group, "shape")
+          assert.ok(!all.some(([name]) => name.startsWith("Open pathway ")), "no pathway link")
+        }
+        // The kinds whose tables are imported still link: a stop and a route notice at least.
+        const withLink = (re) =>
+          Object.entries(links).find(([, list]) => list.some(([name]) => re.test(name)))
+        const stopCode = withLink(/^Open stop S1$/)
+        const routeCode = withLink(/^Open route R1$/)
+        assert.ok(stopCode, `${label}: the standalone stop S1 keeps its link`)
+        assert.ok(routeCode, `${label}: route R1 keeps its link`)
+        {
+          const { url } = await clickOpen(page, stopCode[0], "Open stop S1")
+          await landed(page, /Stop ID:? ?S1\b/)
+          assert.ok((await readLandingWarning(page)).title, `${label}: the warning`)
+          assert.equal(url.pathname, "/stops/map")
+          assert.equal(url.searchParams.get("selectedStopId"), "S1")
+          await s.shot(page, `30-${label}-stop-S1`)
+        }
+        {
+          const { url } = await clickOpen(page, routeCode[0], "Open route R1")
+          await landed(page, /Route ID:? ?R1\b/)
+          assert.ok((await readLandingWarning(page)).title, `${label}: the warning`)
+          assert.match(url.pathname, /^\/routes\/(route\/R1|info)/)
+          await s.shot(page, `30-${label}-route-R1`)
+        }
+        if (label === "no-pathways") {
+          // The calendar and trips are imported: the service and the shape's trip land selected.
+          {
+            const { url } = await clickOpen(
+              page,
+              "service_has_no_active_day_of_the_week",
+              "Open service SV_NODAY",
+            )
+            await landed(page, /SERVICE SV_NODAY/)
+            assert.ok((await readLandingWarning(page)).title, `${label}: the warning`)
+            assert.equal(url.pathname, "/routes/service")
+            assert.equal(url.searchParams.get("selectedServiceId"), "SV_NODAY")
+            await s.shot(page, `30-${label}-service`)
+          }
+          {
+            const { url } = await clickOpen(page, "single_shape_point", "Open shape SH_ONE")
+            await landed(page, /T_zz_shape .*Timetable/)
+            assert.ok((await readLandingWarning(page)).title, `${label}: the warning`)
+            assert.equal(url.pathname, "/trips/table")
+            await s.shot(page, `30-${label}-shape-trip`)
+          }
           // No pathways in the report at all: the validation covered only the files imported.
           assert.ok(
             !rows.some((cells) => /^pathway_|^bidirectional_exit_gate/.test(cells[1])),
             "no pathway notice when pathways.txt is left out",
           )
         } else {
-          // Pathways are imported: a pathway and a node show. No service notice exists without the
-          // calendar.
-          await markedIn("bidirectional_exit_gate", "PW_GATE", "pathways.txt")
-          await markedIn("pathway_dangling_generic_node", "G2", "stops.txt")
+          // Pathways are imported: a pathway and a node land selected in the flow. No service or trip
+          // notice exists without stop_times and the calendar, and no such link is offered.
+          {
+            const { url } = await clickOpen(page, "bidirectional_exit_gate", "Open pathway PW_GATE")
+            await landed(page, /Pathway ID:? ?PW_GATE\b/)
+            assert.ok((await readLandingWarning(page)).title, `${label}: the warning`)
+            assert.equal(url.pathname, "/stations/pathways/flow/column")
+            assert.equal(url.searchParams.get("selectedPathwayId"), "PW_GATE")
+            await s.shot(page, `30-${label}-pathway`)
+          }
+          {
+            const { url } = await clickOpen(page, "pathway_dangling_generic_node", "Open stop G2")
+            await landed(page, /Node Information .*Stop ID:? ?G2\b/)
+            assert.ok((await readLandingWarning(page)).title, `${label}: the warning`)
+            assert.equal(url.searchParams.get("selectedNodeId"), "G2")
+            await s.shot(page, `30-${label}-node-G2`)
+          }
           assert.ok(
-            !Object.values(panels).some((panel) => panel.group === "calendar"),
-            "no service notice without a calendar",
+            !all.some(([name]) => name.startsWith("Open service ")),
+            "no service link without a calendar",
           )
         }
         assert.equal(result.errors.length, errorsBefore, `${label}: no page error`)
@@ -3935,10 +4140,9 @@ try {
 
   // ---- 31 ------------------------------------------------------------------------------------
   // Paris (the user's feed), cut down to the files the validator can read in the browser (see the
-  // task's derive_paris.py): pathway and stop notices opened in place (agent/validation-inline; they
-  // were Open links) and checked against the DOM: their rows read, the subject's row marked.
+  // task's derive_paris.py): pathway and stop notices, clicked and checked against the DOM.
   await scenario(
-    "31 Paris sub-feed: pathway and stop notices open in place with the subject's row marked",
+    "31 Paris sub-feed: pathway and stop notices land on the subject selected, with the notice's warning",
     async (s) => {
       s.entry.data = {}
       const { page, context } = await openApp()
@@ -3975,25 +4179,44 @@ try {
           : [0, count - 1]
         for (const index of picks.filter((v, i, all) => all.indexOf(v) === i)) {
           if (visited.length >= 14) break
-          const subject = (await inlineSelect(page, code, index).innerText()).trim()
-          const panel = await openPanel(page, code, index)
-          // The subject's id: the last word of its Subject cell ("stop IDFM:123" -> IDFM:123).
-          const id = subject.split(/\s+/).at(-1)
+          await validationPage(page, `?code=${code}`)
+          const preview = await openPreview(page, code, index)
+          assertPreview(preview, code)
+          if (!preview.link) {
+            s.entry.data[code][`noPage${index}`] = preview.noPage
+            continue
+          }
+          const { name: label, href } = preview.link
+          await previewLink(page, code).click()
+          await page.waitForFunction(() => location.pathname !== "/validation", undefined, {
+            timeout: 30_000,
+          })
+          const url = new URL(page.url())
+          const id = label.replace(/^Open \w+ /, "")
+          // The page's text once it shows the subject's id (a big station's flow takes a while to lay out).
+          await page
+            .waitForFunction((value) => document.body.innerText.includes(value), id, {
+              timeout: 90_000,
+            })
+            .catch(() => {})
+          await page.waitForTimeout(1500)
+          const text = await pageText(page)
+          const warning = await readLandingWarning(page, 30_000).catch(() => null)
           const entry = {
             code,
-            subject,
-            group: panel.group,
-            state: panel.state,
-            links: panel.links,
-            tables: panel.tables.map((t) => ({
-              file: t.file,
-              state: t.state,
-              marked: t.marked.length,
-              hasId: t.markedText.some((text) => text.includes(id)),
-              highlighted: t.highlighted,
-            })),
-            map: panel.map?.state ?? null,
-            url: new URL(page.url()).pathname,
+            label,
+            href,
+            landed: url.pathname + url.search,
+            notFound: /Not Found/i.test(text),
+            hasId: text.includes(id),
+            warning: warning?.title ?? null,
+            selectedFlowNodes: await page
+              .locator(".react-flow__node.selected")
+              .evaluateAll((els) => els.map((el) => el.getAttribute("data-id"))),
+            selectedFlowEdges: await page.locator(".react-flow__edge.selected").count(),
+            panel: (text.match(
+              /(Pathway Connections|Node Information|Stop ID:? ?\S+|Stop Id:? ?\S+).{0,160}/,
+            ) ?? [""])[0],
           }
           visited.push(entry)
           await s.shot(page, `31-${String(visited.length).padStart(2, "0")}-${code}`)
@@ -4001,26 +4224,23 @@ try {
       }
       s.entry.data.visited = visited
       await writeFile(join(outDir, "paris-visited.json"), JSON.stringify(visited, null, 2))
-      // The sub-feed's pathway notices (pathway_unreachable_location) are about stops: their panel
-      // shows the stop's stops.txt row.
       assert.ok(
-        visited.filter((v) => /^pathway_|^bidirectional|^irrelevant/.test(v.code)).length >= 3,
-        "three pathway notices opened",
+        visited.filter((v) => v.landed.startsWith("/stations/pathways")).length >= 3,
+        "three pathway notices clicked",
       )
       assert.ok(
-        visited.filter((v) => !/^pathway_|^bidirectional|^irrelevant/.test(v.code)).length >= 2,
-        "two stop notices opened",
+        visited.filter((v) => /^\/(stops|stations\/parts|stations\/station)/.test(v.landed))
+          .length >= 2,
+        "two stop notices clicked",
       )
       for (const v of visited) {
-        const at = `${v.code} ${v.subject}`
-        assert.equal(v.url, "/validation", `${at}: no navigation`)
-        assert.equal(v.state, "ready", `${at}: its rows read`)
-        assert.equal(v.links, 0, `${at}: no link`)
-        assert.ok(
-          v.tables.some((t) => t.state === "rows" && t.marked > 0 && t.hasId),
-          `${at}: the subject's row marked (${JSON.stringify(v.tables)})`,
+        assert.ok(!v.notFound, `${v.label}: Not Found`)
+        assert.ok(v.hasId, `${v.label}: the page shows its id (${v.landed})`)
+        assert.equal(
+          v.warning,
+          codeTitleOf(v.code),
+          `${v.label}: the notice's warning (${v.landed})`,
         )
-        if (v.map !== null) assert.equal(v.map, "ready", `${at}: the map is ready`)
       }
       await context.close()
     },
@@ -4468,7 +4688,7 @@ try {
   )
 
   await scenario(
-    "35 a file GTFS Viz leaves out is validated: its notices are reported, their panel says the file was left out",
+    "35 a file GTFS Viz leaves out is validated: its notices are reported, no Open link into its empty view, and they say why",
     async (s) => {
       const d = (s.entry.data = {})
       const files = linksFeedFiles()
@@ -4525,31 +4745,36 @@ try {
         await page.getByRole("list", { name: "Notices by severity" }).waitFor({ timeout: 120_000 })
         assert.equal(await page.getByTestId("validation-left-out").count(), 0, "all validated")
         await s.shot(page, "35-validation")
-        // Each code's first notice opens in place (agent/validation-inline; they were Open links,
-        // none into the pathways view): a pathways.txt notice says the file was left out of the
-        // import instead of drawing it empty; the others show their rows.
-        const panels = {}
+        // Every notice's preview (they had Open links, none into the pathways view): no link into the
+        // pathways view, which has no data; a pathways.txt notice no page shows says the file was
+        // left out of the import.
+        const links = {}
+        const noPage = {}
         for (const cells of await codeRows(page)) {
           const code = cells[1]
           await validationPage(page, `?code=${code}`)
-          const panel = await openPanel(page, code)
-          panels[code] = panel.tables.map((t) => ({ file: t.file, state: t.state, note: t.note }))
-          assert.equal(panel.links, 0, `${code}: no link`)
-          for (const table of panel.tables.filter((t) => t.file === "pathways.txt")) {
-            assert.equal(table.state, "not-imported", `${code}: pathways.txt left out`)
-            assert.match(table.note ?? "", /pathways\.txt was left out of the import/)
+          await inlineRows(page, code).first().waitFor({ timeout: 60_000 })
+          const count = await inlineRows(page, code).count()
+          for (let n = 0; n < count; n += 1) {
+            const preview = await openPreview(page, code, n)
+            if (preview.link) (links[code] ??= []).push(preview.link.href)
+            else (noPage[code] ??= []).push(preview.noPage)
           }
         }
-        d.panels = panels
-        for (const code of d.pathwayCodes) {
-          assert.ok(
-            panels[code]?.some((t) => t.file === "pathways.txt" && t.state === "not-imported"),
-            `${code}: its panel says pathways.txt was left out`,
-          )
-        }
+        d.links = links
+        d.noPage = noPage
+        const intoPathways = Object.values(links)
+          .flat()
+          .filter((href) => href?.startsWith("/stations/pathways"))
+        assert.deepEqual(intoPathways, [], "no link into the pathways view, which has no data")
+        assert.ok(Object.values(links).flat().length > 0, "the other links are there")
         assert.ok(
-          Object.values(panels).some((tables) => tables.some((t) => t.state === "rows")),
-          "the other notices show their rows",
+          d.pathwayCodes.some((code) =>
+            (noPage[code] ?? []).includes(
+              "pathways.txt was left out of the import: no page in GTFS Viz shows it.",
+            ),
+          ),
+          `a pathways.txt notice says the file was left out: ${JSON.stringify(noPage)}`,
         )
       } finally {
         await context.close()
@@ -4819,74 +5044,114 @@ try {
 
   // agent/validation-inline: a two-trip notice opens in place with both trips side by side (it was
   // an Open link to the trips view comparing them).
-  await scenario("39 two-trip notices open both trips side by side", async (s) => {
-    const { page, context } = await pairsSession("pairs", {})
-    s.entry.data = {}
-    for (const [code, a, b] of [
-      [BLOCK, "tripIdA", "tripIdB"],
-      ["duplicate_trips", "tripId1", "tripId2"],
-    ]) {
-      // Every row: its panel shows the two trips its own fields name.
-      const notices = (await storedNotices(page)).filter((n) => n.code === code)
-      await loadedNotices(page, code)
-      const count = await inlineRows(page, code).count()
-      assert.equal(count, notices.length, `${code}: a row per notice`)
-      s.entry.data[code] = []
-      for (let n = 0; n < count; n++) {
-        const panel = await openPanel(page, code, n)
-        assertWarning(panel, code)
-        assert.equal(panel.group, "trip")
-        const trips = tableOf(panel, "trips.txt")
-        const named = notices.map((x) => [x.fields[a], x.fields[b]])
-        const pair = named.find(([x, y]) => trips.text.includes(x) && trips.text.includes(y))
-        s.entry.data[code].push({ layout: trips.layout, pair, differs: trips.differs })
-        assert.ok(pair, `${code} #${n}: both trips in the panel (${trips.text.slice(0, 200)})`)
-        assert.equal(trips.layout, "pair", `${code} #${n}: side by side`)
-        assert.ok(trips.differs.includes("trip_id"), `${code} #${n}: trip_id differs`)
+  await scenario(
+    "39 two-trip notices open the trips view comparing both trips, with the warning",
+    async (s) => {
+      const { page, context } = await pairsSession("pairs", {})
+      s.entry.data = {}
+      for (const [code, key, name, selected, compared, view, expectedSearch] of [
+        [
+          BLOCK,
+          "block-T1-T2",
+          "Open trips T1 and T2 compared",
+          "T1",
+          ["T2"],
+          "Timeline",
+          "?selectedTripId=T1&compareTripIds=T2&view=timeline",
+        ],
+        [
+          "duplicate_trips",
+          "dup-T10-T11",
+          "Open trips T10 and T11 compared",
+          "T10",
+          ["T11"],
+          "Timetable",
+          "?selectedTripId=T10&compareTripIds=T11",
+        ],
+      ]) {
+        await loadedNotices(page, code)
+        const { url } = await clickOpen(page, code, name)
+        assert.equal(url.pathname, "/trips/table")
+        assert.equal(
+          withoutKey(url.search),
+          `${expectedSearch}&noticeCode=${code}&noticeSubject=trip%3A${selected}`,
+        )
+        s.entry.data[key] = {
+          landed: url.pathname + url.search,
+          ...(await compareLanding(page, selected, compared, view)),
+          warning: (await readLandingWarning(page)).title,
+        }
+        assert.equal(s.entry.data[key].warning, codeTitleOf(code))
+        await s.shot(page, `39-${key}`)
       }
-      await s.shot(page, `39-${code}`)
-    }
-    await context.close()
-  })
+      // Every row of both codes opens a comparison of the two trips its own fields name.
+      for (const code of [BLOCK, "duplicate_trips"]) {
+        await loadedNotices(page, code)
+        const links = (await rowLinks(page, code))
+          .map((link) => link?.name)
+          .filter((name) => /^Open trips /.test(name ?? ""))
+        const fieldNames = code === BLOCK ? ["tripIdA", "tripIdB"] : ["tripId1", "tripId2"]
+        const expected = (await storedNotices(page))
+          .filter((n) => n.code === code)
+          .map(
+            (n) => `Open trips ${n.fields[fieldNames[0]]} and ${n.fields[fieldNames[1]]} compared`,
+          )
+        assert.deepEqual([...links].sort(), [...expected].sort(), code)
+        s.entry.data[`${code}-links`] = links
+      }
+      await context.close()
+    },
+  )
 
-  await scenario("40 a duplicated trip id opens that trip, with its id marked", async (s) => {
-    // A feed with a duplicated trip id does not import (generated-duplicate-key fails by design), so
-    // the page has no such notice: the stored report gets the fixture's own duplicate_trips notice
-    // (tripId1 and tripId2 both T1, csv rows 2 and 2) beside the feed's real ones, then reloads.
-    const { page, context } = await pairsSession("pairs", {})
-    await page.evaluate(() => {
-      const value = JSON.parse(sessionStorage.getItem("gtfs_validation_status"))
-      value.outcome.notices.push({
-        code: "duplicate_trips",
-        severity: "WARNING",
-        filename: null,
-        csvRowNumber: null,
-        notice: JSON.stringify({
-          csvRowNumberTripId1FirstStopTime: 2,
-          csvRowNumberTripId2FirstStopTime: 2,
-          tripId1: "T1",
-          tripId2: "T1",
-        }),
+  await scenario(
+    "40 a duplicated trip id opens that trip alone, with its note and the warning",
+    async (s) => {
+      // A feed with a duplicated trip id does not import (generated-duplicate-key fails by design), so
+      // the page has no such notice to click: the stored report gets the fixture's own duplicate_trips
+      // notice (tripId1 and tripId2 both T1, csv rows 2 and 2) beside the feed's real ones, then reloads.
+      const { page, context } = await pairsSession("pairs", {})
+      await page.evaluate(() => {
+        const value = JSON.parse(sessionStorage.getItem("gtfs_validation_status"))
+        value.outcome.notices.push({
+          code: "duplicate_trips",
+          severity: "WARNING",
+          filename: null,
+          csvRowNumber: null,
+          notice: JSON.stringify({
+            csvRowNumberTripId1FirstStopTime: 2,
+            csvRowNumberTripId2FirstStopTime: 2,
+            tripId1: "T1",
+            tripId2: "T1",
+          }),
+        })
+        const row = value.outcome.summary.find((entry) => entry.code === "duplicate_trips")
+        row.totalNotices += 1
+        value.outcome.counts.warnings += 1
+        sessionStorage.setItem("gtfs_validation_status", JSON.stringify(value))
       })
-      const row = value.outcome.summary.find((entry) => entry.code === "duplicate_trips")
-      row.totalNotices += 1
-      value.outcome.counts.warnings += 1
-      sessionStorage.setItem("gtfs_validation_status", JSON.stringify(value))
-    })
-    await page.reload()
-    await menuButton(page).waitFor({ timeout: 120_000 })
-    await loadedNotices(page, "duplicate_trips")
-    const panel = await openPanelWhere(page, "duplicate_trips", /\bT1\b.*\bT1\b/)
-    s.entry.data.panel = panel
-    assertWarning(panel, "duplicate_trips")
-    assert.equal(panel.state, "ready")
-    const trips = tableOf(panel, "trips.txt")
-    assert.match(trips.text, /\bT1\b/)
-    assert.ok(trips.highlighted.includes("trip_id"), `trip_id marked (${trips.highlighted})`)
-    assert.equal(new URL(page.url()).pathname, "/validation")
-    await s.shot(page, "40-panel")
-    await context.close()
-  })
+      await page.reload()
+      await menuButton(page).waitFor({ timeout: 120_000 })
+      await loadedNotices(page, "duplicate_trips")
+      const { link, note } = await rowLink(page, "duplicate_trips", "Open trip T1")
+      assert.equal(note, "Both notices name trip T1: its id is duplicated")
+      s.entry.data.note = note
+      await s.shot(page, "40-row")
+      await link.click()
+      await page.waitForFunction(() => location.pathname !== "/validation")
+      const url = new URL(page.url())
+      assert.equal(url.pathname, "/trips/table")
+      assert.equal(url.searchParams.get("selectedTripId"), "T1")
+      assert.equal(url.searchParams.get("compareTripIds"), null)
+      await landed(page, /T1 .*Timetable/)
+      assert.equal(await page.locator("[data-compare-trip]").count(), 0)
+      s.entry.data.warning = await readLandingWarning(page)
+      assert.equal(s.entry.data.warning.title, codeTitleOf("duplicate_trips"))
+      assert.equal(s.entry.data.warning.values.tripId1, "T1")
+      s.entry.data.landed = url.pathname + url.search
+      await s.shot(page, "40-landed")
+      await context.close()
+    },
+  )
 
   await scenario(
     "41 the Subject column at the left, its select button on screen: 390 and 1280 px, light and dark; the importer's report has no select button",
@@ -4941,459 +5206,16 @@ try {
         String(headers),
       )
       assert.equal(await dialog.getByTestId("notice-select").count(), 0, "no select button")
-      assert.equal(await dialog.getByTestId("notice-panel").count(), 0, "no panel")
+      assert.equal(await dialog.getByTestId("notice-preview").count(), 0, "no preview")
       await s.shot(failed.page, "41-importer-report")
       await failed.context.close()
     },
   )
 
-  // --- agent/notice-map scenarios ---
-  // The map of a Validation row whose problem is a place, on the small feed of
-  // helpers/map-feed.mjs (rows of the extension's own conformance fixtures). The preview container's
-  // data-highlight-from/-to are the ids the map highlights: a trip section's two stops, two stops or
-  // points, a stop (and the matched point's stop), shape points as <shape>#<shape_pt_sequence>.
-  // agent/validation-inline: the map is in the notice's panel, opened by the row's select button
-  // (there is no separate Map toggle any more).
-  const mapPreviewOf = (page, code) => noticeTable(page, code).getByTestId("notice-map-preview")
-  // The screenshot with the preview scrolled into the middle of the window.
-  const mapShot = async (s, page, code, file) => {
-    await mapPreviewOf(page, code).evaluate((el) => el.scrollIntoView({ block: "center" }))
-    await page.waitForTimeout(1500)
-    await s.shot(page, file, undefined, true)
-  }
-  // The trip section's orange line must end inside the map (both highlighted stops in view): the map's
-  // screenshot has orange pixels, and none in its first and last rows.
-  const assertSectionFitted = async (page, code, label) => {
-    const { PNG } = await import("pngjs")
-    const canvas = mapPreviewOf(page, code).locator("canvas").first()
-    const shotBytes = await canvas.screenshot()
-    await writeFile(join(outDir, `fitted-${label.replace(/\W+/g, "_")}.png`), shotBytes)
-    const png = PNG.sync.read(shotBytes)
-    const orange = (x, y) => {
-      const i = (png.width * y + x) * 4
-      const [r, g, b] = [png.data[i], png.data[i + 1], png.data[i + 2]]
-      return r > 220 && g > 80 && g < 150 && b < 70
-    }
-    const rowCount = (y) => {
-      let n = 0
-      for (let x = 0; x < png.width; x++) if (orange(x, y)) n++
-      return n
-    }
-    let total = 0
-    for (let y = 0; y < png.height; y++) total += rowCount(y)
-    const edge = rowCount(0) + rowCount(1) + rowCount(png.height - 2) + rowCount(png.height - 1)
-    assert.ok(total > 20, `${label}: the section is drawn (${total} orange pixels)`)
-    assert.equal(
-      edge,
-      0,
-      `${label}: the section ends inside the map (${edge} orange pixels on its top/bottom edge)`,
-    )
-    return { total, edge }
-  }
-  const readMapPreview = async (page, code) => {
-    const preview = mapPreviewOf(page, code)
-    await preview.waitFor({ timeout: 60_000 })
-    await page.waitForFunction(
-      (el) => el.getAttribute("data-preview-state") !== "loading",
-      await preview.elementHandle(),
-      { timeout: 60_000 },
-    )
-    return {
-      kind: await preview.getAttribute("data-preview-kind"),
-      state: await preview.getAttribute("data-preview-state"),
-      from: await preview.getAttribute("data-highlight-from"),
-      to: await preview.getAttribute("data-highlight-to"),
-      summary: await preview.getByTestId("notice-map-summary").textContent(),
-      notes: await preview.getByTestId("notice-map-note").allTextContents(),
-      legend: await preview
-        .getByTestId("notice-map-legend")
-        .textContent()
-        .catch(() => null),
-      canvases: await preview.locator("canvas").count(),
-    }
-  }
-  // Opens the code's n-th notice (its panel, with the map) and returns what the map shows. The
-  // returned toggle is the row's select button: clicking it again closes the panel.
-  const openMap = async (page, code, n = 0) => {
-    await validationPage(page, `?code=${code}`)
-    await noticeTable(page, code).waitFor({ timeout: 60_000 })
-    const toggle = inlineSelect(page, code, n)
-    await toggle.waitFor({ timeout: 60_000 })
-    assert.equal(await toggle.getAttribute("aria-expanded"), "false", `${code}: closed at first`)
-    await toggle.click()
-    assert.equal(await toggle.getAttribute("aria-expanded"), "true")
-    return { toggle, preview: await readMapPreview(page, code) }
-  }
-
-  let mapShared
-  const mapSession = async (viewport) => {
-    if (mapShared) {
-      current = mapShared.page
-      return mapShared
-    }
-    const zip = join(outDir, "map-feed.zip")
-    await writeFile(zip, await mapFeedZip())
-    mapShared = await openApp(viewport)
-    await upload(mapShared.page, zip)
-    await waitForApp(mapShared.page)
-    return mapShared
-  }
-
-  await scenario(
-    "42 a trip section's panel: fast_travel_between_far_stops's map highlights the section between its two stops",
-    async (s) => {
-      const { page } = await mapSession()
-      s.entry.data = {}
-      await validationPage(page)
-      await page.getByRole("list", { name: "Notices by severity" }).waitFor({ timeout: 120_000 })
-      const codes = (await codeRows(page)).map((row) => row[1])
-      s.entry.data.codes = codes
-      for (const code of [
-        "fast_travel_between_far_stops",
-        "stops_too_close",
-        "stop_too_far_from_shape",
-        "stops_match_shape_out_of_order",
-        "decreasing_shape_distance",
-        "point_near_origin",
-        "stop_without_stop_time",
-        "unused_shape",
-      ]) {
-        assert.ok(codes.includes(code), `the feed's report has ${code}`)
-      }
-      const { toggle, preview } = await openMap(page, "fast_travel_between_far_stops")
-      s.entry.data.far = preview
-      // The select button is the trip's Subject; it controls the panel holding the map.
-      s.entry.data.name = (await toggle.innerText()).trim()
-      assert.match(s.entry.data.name, /\bTF\b/)
-      const controls = await toggle.getAttribute("aria-controls")
-      assert.ok(controls)
-      assert.equal(
-        await page.locator(`[id="${controls}"]`).count(),
-        1,
-        "aria-controls names the panel",
-      )
-      assert.equal(
-        await page.locator(`[id="${controls}"] [data-testid=notice-map-preview]`).count(),
-        1,
-        "the map is in the panel",
-      )
-      assert.equal(preview.kind, "trip-section")
-      assert.equal(preview.state, "ready")
-      assert.equal(preview.from, "F1")
-      assert.equal(preview.to, "F2")
-      assert.match(
-        preview.summary,
-        /^First Stop \(08:00\) → Second Stop \(08:10\), 84\.5 km at 461 km\/h$/,
-      )
-      assert.match(preview.legend, /Trip/)
-      assert.match(preview.legend, /Section with this notice/)
-      assert.ok(preview.canvases >= 1, "the map is drawn")
-      // The panel is a full-width row right under the notice's row.
-      const placement = await page.evaluate((id) => {
-        const panel = document.getElementById(id)
-        const row = panel.closest("tr")
-        const noticeRow = row.previousElementSibling
-        return {
-          cells: row.cells.length,
-          span: row.cells[0].colSpan,
-          noticeCells: noticeRow.cells.length,
-          below:
-            noticeRow
-              .querySelector("[data-testid=notice-select]")
-              ?.getAttribute("aria-expanded") === "true",
-        }
-      }, controls)
-      s.entry.data.placement = placement
-      assert.equal(placement.cells, 1)
-      assert.equal(placement.span, placement.noticeCells)
-      assert.ok(placement.below, "the toggle is in the row above the preview")
-      await page.waitForTimeout(2500)
-      s.entry.data.fitted = await assertSectionFitted(page, "fast_travel_between_far_stops", "42")
-      await mapShot(s, page, "fast_travel_between_far_stops", "42-far-open")
-      // Clicking again closes the panel and its map.
-      await toggle.click()
-      assert.equal(await toggle.getAttribute("aria-expanded"), "false")
-      assert.equal(await mapPreviewOf(page, "fast_travel_between_far_stops").count(), 0)
-    },
-  )
-
-  await scenario(
-    "43 maps of stops, a stop and its shape, and shape points in their panels: the highlighted ids are the notice's own",
-    async (s) => {
-      const { page } = await mapSession()
-      s.entry.data = {}
-      const expected = [
-        // code, row, kind, from, to
-        ["stops_too_close", 0, "stops", "C1", "C2"],
-        ["stop_too_far_from_shape", 0, "stop-shape", "G3", "G3"],
-        ["stops_match_shape_out_of_order", 0, "stop-shape", "G1", "G4"],
-        ["decreasing_shape_distance", 0, "shape-points", "SHD#1", "SHD#2"],
-        ["point_near_origin", 0, "stops", "PO", "PO"],
-      ]
-      for (const [code, n, kind, from, to] of expected) {
-        const { toggle, preview } = await openMap(page, code, n)
-        s.entry.data[code] = preview
-        assert.equal(preview.kind, kind, code)
-        assert.equal(preview.state, "ready", code)
-        assert.equal(preview.from, from, `${code} from`)
-        assert.equal(preview.to, to, `${code} to`)
-        assert.ok(preview.canvases >= 1, `${code}: the map is drawn`)
-        if (kind === "stop-shape") assert.match(preview.legend, /Shape/)
-        await page.waitForTimeout(2500)
-        await mapShot(s, page, code, `43-${code}`)
-        await toggle.click()
-        assert.equal(await mapPreviewOf(page, code).count(), 0)
-      }
-    },
-  )
-
-  await scenario(
-    "44 one panel open per table at a time; no map in the panel of a notice without a place",
-    async (s) => {
-      const { page } = await mapSession()
-      s.entry.data = {}
-      const code = "stop_too_far_from_shape"
-      await validationPage(page, `?code=${code}`)
-      await noticeTable(page, code).waitFor({ timeout: 60_000 })
-      const toggles = noticeTable(page, code).getByTestId("notice-select")
-      await toggles.nth(1).waitFor({ timeout: 60_000 })
-      assert.equal(await toggles.count(), 3, "TA1 (G3 against SA) and TB1 (G1, G2 against SB)")
-      await toggles.nth(0).click()
-      await readMapPreview(page, code)
-      assert.equal(await toggles.nth(0).getAttribute("aria-expanded"), "true")
-      await toggles.nth(1).click()
-      await readMapPreview(page, code)
-      s.entry.data.afterSecond = {
-        first: await toggles.nth(0).getAttribute("aria-expanded"),
-        second: await toggles.nth(1).getAttribute("aria-expanded"),
-        previews: await mapPreviewOf(page, code).count(),
-        canvases: await noticeTable(page, code).locator("canvas").count(),
-      }
-      assert.deepEqual(
-        [s.entry.data.afterSecond.first, s.entry.data.afterSecond.second],
-        ["false", "true"],
-      )
-      assert.equal(s.entry.data.afterSecond.previews, 1, "one preview open")
-      // The open panel sits under the second row, not the first.
-      const under = await page.evaluate(() => {
-        const panel = document.querySelector("[data-testid=notice-map-preview]")
-        const rows = [...panel.closest("tbody").rows]
-        const at = rows.indexOf(panel.closest("tr"))
-        return rows[at - 1]
-          .querySelector("[data-testid=notice-select]")
-          .getAttribute("aria-expanded")
-      })
-      assert.equal(under, "true")
-      assert.equal(
-        await toggles.nth(1).evaluate((el) => el.closest("tr").getAttribute("data-testid")),
-        "notice-row",
-      )
-      // A code without a place opens a panel with no map.
-      for (const noPlace of ["stop_without_stop_time", "unused_shape"]) {
-        await validationPage(page, `?code=${noPlace}`)
-        if (!(await noticeTable(page, noPlace).count())) continue
-        const panel = await openPanel(page, noPlace)
-        s.entry.data[`${noPlace}Map`] = panel.map
-        assert.equal(panel.map, null, `${noPlace}: no map`)
-        assert.ok(
-          panel.tables.length > 0 || panel.about,
-          `${noPlace}: the panel says what it is about`,
-        )
-      }
-    },
-  )
-
-  await scenario(
-    "45 stop_times.txt left out: a trip section is a straight line between its two stops with a note; a stop-time-row notice has no map",
-    async (s) => {
-      s.entry.data = {}
-      const files = mapFeedFiles()
-      const multiplier = {
-        "stops.txt": 4,
-        "routes.txt": 3,
-        "trips.txt": 4,
-        "stop_times.txt": 5,
-        "shapes.txt": 4,
-        "calendar.txt": 3,
-      }
-      const weight = (name) => Buffer.byteLength(files[name]) * multiplier[name]
-      const zipPath = join(outDir, "map-feed-45.zip")
-      await writeFile(zipPath, await mapFeedZip())
-      const total =
-        (await readFile(zipPath)).length +
-        Object.keys(multiplier).reduce((sum, name) => sum + weight(name), 0)
-      // The budget fits everything but stop_times.txt: the prompt starts at the recommended set.
-      const { context, page } = await openLimitedApp(total - weight("stop_times.txt"))
-      await upload(page, zipPath)
-      await promptHeading(page).waitFor({ timeout: 120_000 })
-      s.entry.data.ticked = await ticked(page)
-      assert.ok(!s.entry.data.ticked.includes("stop_times.txt"), "stop_times.txt starts left out")
-      await page.getByTestId("import-prompt-start").click()
-      await waitForStoredReport(page)
-      await waitForAppOrFailure(page)
-      await page.waitForTimeout(2000)
-      const full = await storedFull(page)
-      assert.deepEqual(full.leftOut, ["stop_times.txt"])
-      assert.ok(
-        !(full.notValidated ?? []).includes("stop_times.txt"),
-        "stop_times.txt is validated, not imported",
-      )
-      // The Validation column starts with every file that fits the validation budget, so
-      // stop_times.txt is validated though it is not imported, and the report has the real notice.
-      // An older report without it (stop_times.txt not validated) gets one added the way a
-      // validation that covers stop_times.txt would, so the preview's fallback has a notice to read.
-      s.entry.data.noticeFrom = await page.evaluate(async () => {
-        const status = await import("/lib/gtfs-validation/status.ts")
-        const stored = status.getValidationStatus()
-        if (stored.outcome.notices.some((n) => n.code === "fast_travel_between_far_stops")) {
-          return "validation"
-        }
-        const notice = {
-          code: "fast_travel_between_far_stops",
-          severity: "WARNING",
-          filename: null,
-          csvRowNumber: null,
-          notice: JSON.stringify({
-            arrivalTime2: "08:10:00",
-            csvRowNumber1: 2,
-            csvRowNumber2: 3,
-            departureTime1: "08:00:00",
-            distanceKm: 84.48646162037338,
-            routeId: "R1",
-            speedKph: 460.8352452020366,
-            stopId1: "F1",
-            stopId2: "F2",
-            stopName1: "First Stop",
-            stopName2: "Second Stop",
-            stopSequence1: 1,
-            stopSequence2: 10,
-            tripCsvRowNumber: 2,
-            tripId: "TF",
-          }),
-        }
-        const outcome = stored.outcome
-        status.setValidationStatus({
-          ...stored,
-          outcome: {
-            ...outcome,
-            notices: [...outcome.notices, notice],
-            summary: [
-              ...outcome.summary,
-              { severity: "WARNING", code: notice.code, totalNotices: 1 },
-            ],
-            counts: { ...outcome.counts, warnings: outcome.counts.warnings + 1 },
-          },
-        })
-        return "added by the test"
-      })
-      current = page
-      const { toggle, preview } = await openMap(page, "fast_travel_between_far_stops")
-      s.entry.data.fallback = preview
-      assert.equal(preview.state, "ready")
-      assert.equal(preview.kind, "trip-section")
-      assert.equal(preview.from, "F1")
-      assert.equal(preview.to, "F2")
-      assert.deepEqual(preview.notes, ["Trip path not shown: stop_times.txt was not imported"])
-      await page.waitForTimeout(2500)
-      s.entry.data.fitted = await assertSectionFitted(page, "fast_travel_between_far_stops", "45")
-      await mapShot(s, page, "fast_travel_between_far_stops", "45-fallback")
-      await toggle.click()
-      // Other places are still there: stops from stops.txt and the shape from shapes.txt.
-      const { toggle: closeToggle, preview: stopsPreview } = await openMap(page, "stops_too_close")
-      assert.equal(stopsPreview.from, "C1")
-      assert.equal(stopsPreview.to, "C2")
-      await closeToggle.click()
-      // A notice that names rows of stop_times.txt cannot be drawn without it: no toggle.
-      await page.evaluate(async () => {
-        const status = await import("/lib/gtfs-validation/status.ts")
-        const stored = status.getValidationStatus()
-        const notice = {
-          code: "stop_time_with_arrival_before_previous_departure_time",
-          severity: "ERROR",
-          filename: "stop_times.txt",
-          csvRowNumber: 4,
-          notice: JSON.stringify({
-            arrivalTime: "08:20:00",
-            csvRowNumber: 4,
-            departureTime: "08:30:00",
-            prevCsvRowNumber: 5,
-            tripId: "TF",
-          }),
-        }
-        const outcome = stored.outcome
-        status.setValidationStatus({
-          ...stored,
-          outcome: {
-            ...outcome,
-            notices: [...outcome.notices, notice],
-            summary: [
-              ...outcome.summary,
-              { severity: "ERROR", code: notice.code, totalNotices: 1 },
-            ],
-            counts: { ...outcome.counts, errors: outcome.counts.errors + 1 },
-          },
-        })
-      })
-      const rowsCode = "stop_time_with_arrival_before_previous_departure_time"
-      await validationPage(page, `?code=${rowsCode}`)
-      const rowsPanel = await openPanel(page, rowsCode)
-      s.entry.data.rowsPanel = { map: rowsPanel.map, tables: rowsPanel.tables }
-      assert.equal(rowsPanel.map, null, "no map without stop_times.txt")
-      // Its stop times are said to be left out instead of drawn empty.
-      assert.ok(
-        rowsPanel.tables.some((t) => t.file === "stop_times.txt" && t.state === "not-imported"),
-        `stop_times.txt left out (${JSON.stringify(rowsPanel.tables)})`,
-      )
-      await context.close()
-    },
-  )
-
-  await scenario("46 previews at 390x844 and in the dark theme", async (s) => {
-    const { page, context } = await openApp({ width: 390, height: 844 })
-    s.entry.data = {}
-    const zip = join(outDir, "map-feed-46.zip")
-    await writeFile(zip, await mapFeedZip())
-    await upload(page, zip)
-    await waitForApp(page)
-    const overflow = () =>
-      page.evaluate(() => ({
-        page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-        panel: (() => {
-          const panel = document.querySelector("[data-testid=notice-map-preview]")
-          if (!panel) return null
-          const box = panel.getBoundingClientRect()
-          return { left: Math.round(box.left), right: Math.round(box.right) }
-        })(),
-      }))
-    for (const [theme, dark] of [
-      ["light", false],
-      ["dark", true],
-    ]) {
-      await validationPage(page, "?code=fast_travel_between_far_stops")
-      await setTheme(page, dark)
-      const { toggle, preview } = await openMap(page, "fast_travel_between_far_stops")
-      assert.equal(preview.state, "ready")
-      assert.equal(preview.from, "F1")
-      await page.waitForTimeout(2500)
-      const box = await overflow()
-      s.entry.data[`far-${theme}`] = { ...preview, ...box }
-      assert.ok(box.panel.right <= 390 && box.panel.left >= 0, `the ${theme} preview fits 390 px`)
-      s.entry.data[`fitted-${theme}`] = await assertSectionFitted(
-        page,
-        "fast_travel_between_far_stops",
-        `46 ${theme}`,
-      )
-      await mapShot(s, page, "fast_travel_between_far_stops", `46-far-${theme}`)
-      await toggle.click()
-      const second = await openMap(page, "stop_too_far_from_shape")
-      assert.equal(second.preview.from, "G3")
-      await page.waitForTimeout(2500)
-      await mapShot(s, page, "stop_too_far_from_shape", `46-shape-${theme}`)
-      await second.toggle.click()
-    }
-    await setTheme(page, false)
-    await context.close()
-  })
+  // --- agent/notice-map scenarios (42-46): removed by agent/notice-landing ---
+  // They drew a notice's map on the Validation page (in its row, then in its panel). The Validation
+  // page now shows a short preview with an Open link (85-89); the pages it opens draw the subject on
+  // their own maps, with the stop at fault marked (76).
 
   // TripMap is shared with the Trips page and the Edits compare view: its change (a cancelled fit is
   // tried again; an optional fitTo) must leave their maps as they were.
@@ -5590,12 +5412,11 @@ try {
   )
 
   await scenario(
-    "52 without stop_times.txt a two-trip notice still opens both trips side by side",
+    "52 without stop_times.txt a two-trip notice opens the first trip alone, with its note and the warning",
     async (s) => {
-      // agent/validation-inline: the panel compares the two trips' trips.txt rows, which do not need
-      // stop_times.txt (the Open link went to the compare view, which did, so it opened the first trip
-      // alone with a note). The stored report gets a duplicate_trips notice (as scenario 40 does): a
-      // feed without stop times has none of its own.
+      // The compare view shows how two trips' stop times differ: with stop_times.txt left out it would
+      // show nothing, so the link opens the first trip and says why. The stored report gets a
+      // duplicate_trips notice (as scenario 40 does): a feed without stop times has none of its own.
       const { page, context } = await pairsSession("pairs-no-stop-times", { noStopTimes: true })
       await page.evaluate(() => {
         const value = JSON.parse(sessionStorage.getItem("gtfs_validation_status"))
@@ -5625,18 +5446,24 @@ try {
       await page.reload()
       await menuButton(page).waitFor({ timeout: 120_000 })
       await loadedNotices(page, "duplicate_trips")
-      const panel = await openPanelWhere(page, "duplicate_trips", /\bT1\b.*\bT2\b/)
-      s.entry.data = { panel }
-      assertWarning(panel, "duplicate_trips")
-      assert.equal(panel.state, "ready")
-      assert.equal(panel.links, 0, "no link")
-      const trips = tableOf(panel, "trips.txt")
-      assert.equal(trips.layout, "pair", "side by side")
-      assert.match(trips.text, /\bT1\b/)
-      assert.match(trips.text, /\bT2\b/)
-      assert.ok(trips.differs.includes("trip_id"), `trip_id differs (${trips.differs})`)
-      assert.equal(new URL(page.url()).pathname, "/validation", "no navigation")
-      await s.shot(page, "52-panel")
+      const { link, note } = await rowLink(page, "duplicate_trips", "Open trip T1")
+      assert.equal(
+        note,
+        "Stop times not imported: trips cannot be compared, so only trip T1 is opened",
+      )
+      s.entry.data = { note }
+      await s.shot(page, "52-row")
+      await link.click()
+      await page.waitForFunction(() => location.pathname !== "/validation")
+      const url = new URL(page.url())
+      assert.equal(url.pathname, "/trips/table")
+      assert.equal(url.searchParams.get("selectedTripId"), "T1")
+      assert.equal(url.searchParams.get("compareTripIds"), null)
+      assert.equal(await page.locator("[data-compare-trip]").count(), 0)
+      s.entry.data.landed = url.pathname + url.search
+      s.entry.data.warning = await readLandingWarning(page)
+      assert.equal(s.entry.data.warning.title, codeTitleOf("duplicate_trips"))
+      await s.shot(page, "52-landed")
       await context.close()
     },
   )
@@ -8029,24 +7856,29 @@ try {
   )
 
   await scenario(
-    "81 a calendar notice on a service no trip uses opens that service's calendar.txt row",
+    "81 a calendar notice on a service no trip uses links to the service alone, which shows the warning",
     async (s) => {
-      // agent/validation-inline: in place (it was an Open link to the service without a route).
       const { page } = await stationMarkSession()
       const code = "expired_calendar"
       const d = (s.entry.data = {})
-      d.panel = await openPanelWhere(page, code, "SV_OLD")
-      assertWarning(d.panel, code)
-      assert.equal(d.panel.group, "calendar")
-      assert.equal(d.panel.links, 0, "no link")
-      const calendar = tableOf(d.panel, "calendar.txt")
-      assert.equal(calendar.state, "rows")
-      assert.ok(
-        calendar.markedText.some((text) => /\bSV_OLD\b/.test(text)),
-        `SV_OLD marked (${calendar.markedText})`,
-      )
-      assert.ok(calendar.highlighted.includes("end_date"), `end_date (${calendar.highlighted})`)
-      await s.shot(page, "81-service-panel")
+      await validationPage(page, `?code=${code}`)
+      const { link, href } = await rowLink(page, code, "Open service SV_OLD")
+      d.href = href
+      const url = new URL(d.href, "http://localhost")
+      assert.equal(url.pathname, "/routes/service")
+      assert.match(url.searchParams.get("noticeKey") ?? "", /^[0-9a-z]{1,7}$/)
+      url.searchParams.delete("noticeKey")
+      assert.deepEqual(Object.fromEntries(url.searchParams), {
+        selectedServiceId: "SV_OLD",
+        noticeCode: code,
+        noticeSubject: "service:SV_OLD",
+      })
+      await s.shot(page, "81-service-link")
+      await link.click()
+      await page.waitForURL((u) => u.pathname === "/routes/service", { timeout: 60_000 })
+      d.warning = await readLandingWarning(page)
+      assert.equal(d.warning.title, codeTitleOf(code))
+      await s.shot(page, "81-service-landed")
     },
   )
   // --- end agent/notice-views ---
@@ -10077,350 +9909,250 @@ try {
     },
   )
   // --- end agent/file-menu ---
-  // --- agent/validation-inline scenarios ---
-  // 85-89 (round 9): the Validation page's notices open in place. Selecting a notice row (its Subject
-  // button, or the row) expands a panel under it: the warning (severity, title, description, the
-  // notice's fields), the feed rows at fault with the field marked ([data-notice-highlight]) and a map
-  // when the notice has a place. One panel per table; nothing in the table or the panel links to
-  // another page. The other pages' status links open /validation with the notice's row expanded.
-  //   85 map feed: selection by mouse and keyboard, one open per table, no Open column, no links in
-  //      a panel and no navigation; stop times (B), shapes (C) and stops with their maps
-  //   86 trip pairs feed: two trips side by side (D) and a row notice (missing_recommended_field)
-  //   87 calendar feed: calendar notices with the strip (A) and route fields (E)
-  //   88 BART: a notice about no row (unknown_column) and the links in from a platform's status
-  //   89 the panel at 390 and 1280 px, light and dark; hover keeps the marks' colours; focus visible
+  // --- agent/notice-landing scenarios ---
+  // 85-89 (round 10): the Validation page is a reference. Selecting a notice row (its Subject
+  // button, or the row) opens a short preview under it: the warning (severity, title, one-line
+  // description) and an Open link to the page that shows the notice, or why no page does; no feed
+  // rows and no map. The page the link opens shows the notice's warning in the selection's status
+  // with its values and Check again, which validates the notice's subjects again after an edit.
+  //   85 BART: the preview by mouse and keyboard, one per table, short, no navigation until Open
+  //   86 BART: Open lands on the platform with the warning; Check again says still found; an edit
+  //      that fixes it says fixed
+  //   87 BART: notices no page shows say why (a column of a file, a shape no trip uses)
+  //   88 BART: a platform's status link opens its notice's preview, in view and focused
+  //   89 the preview and the landing warning at 390 and 1280 px, light and dark
   await scenario(
-    "85 a selected notice opens in place: mouse and keyboard, one per table, no Open column and no navigation; stop times, shapes and stops with their maps",
-    async (s) => {
-      const d = (s.entry.data = {})
-      const { page } = await mapSession()
-      await validationPage(page)
-      await page.getByRole("list", { name: "Notices by severity" }).waitFor({ timeout: 120_000 })
-      const codes = (await codeRows(page)).map((row) => row[1])
-      for (const code of codes) await expandCode(page, code)
-      d.tables = await noOpenColumn(page)
-      assert.ok(d.tables >= 8, `every code's table checked (${d.tables})`)
-
-      // B: two stops too far apart for the time between them.
-      const far = "fast_travel_between_far_stops"
-      await validationPage(page, `?code=${far}`)
-      const before = page.url()
-      const select = inlineSelect(page, far, 0)
-      await select.waitFor({ timeout: 60_000 })
-      assert.equal(await select.getAttribute("aria-expanded"), "false", "closed at first")
-      assert.equal(await select.evaluate((el) => el.tagName), "BUTTON")
-      d.far = await openPanel(page, far)
-      assertWarning(d.far, far)
-      assert.equal(d.far.group, "stop-times")
-      const farRows = tableOf(d.far, "stop_times.txt")
-      assert.ok(farRows.marked.length >= 2, `both stop times marked (${farRows.marked})`)
-      assert.ok(farRows.rows > farRows.marked.length, "with a row around them")
-      assert.ok(farRows.highlighted.length > 0, "the fields at fault marked")
-      assertMap(d.far, far)
-      assert.ok(d.far.map.from && d.far.map.to, "the map marks the section's two stops")
-      assert.equal(
-        await inlineRows(page, far).nth(0).getAttribute("data-selected"),
-        "true",
-        "the row is selected",
-      )
-      // Clicking inside the panel (a table cell, the map) goes nowhere.
-      const panel = noticeTable(page, far).getByTestId("notice-panel")
-      await panel.locator("[data-testid=notice-feed-table] td").first().click()
-      await panel.getByTestId("notice-map-preview").click({ position: { x: 20, y: 20 } })
-      await page.waitForTimeout(300)
-      assert.equal(page.url(), before, "the URL stays")
-      await s.shot(page, "85-stop-times")
-
-      // Selecting it again closes it; the keyboard opens and closes it too.
-      await select.click()
-      assert.equal(await select.getAttribute("aria-expanded"), "false")
-      assert.equal(await noticeTable(page, far).getByTestId("notice-panel").count(), 0)
-      await select.focus()
-      await page.keyboard.press("Enter")
-      await noticeTable(page, far).getByTestId("notice-panel").waitFor()
-      assert.equal(await select.getAttribute("aria-expanded"), "true", "Enter opens")
-      await select.focus()
-      await page.keyboard.press(" ")
-      await page.waitForTimeout(200)
-      assert.equal(await select.getAttribute("aria-expanded"), "false", "Space closes")
-      // The row itself selects too.
-      await inlineRows(page, far).nth(0).locator("td").nth(1).click()
-      assert.equal(await select.getAttribute("aria-expanded"), "true", "a click on the row opens")
-
-      // C: a shape alone, and a stop off its trip's shape.
-      for (const code of ["decreasing_shape_distance", "stop_too_far_from_shape"]) {
-        const p = (d[code] = await openPanel(page, code))
-        assertWarning(p, code)
-        assert.equal(p.group, "shape", `${code}: the shape group`)
-        assert.ok(
-          p.tables.some((t) => t.marked.length > 0),
-          `${code}: a row at fault marked (${JSON.stringify(p.tables)})`,
-        )
-        assertMap(p, code)
-      }
-
-      // Stops: two stops too close, both marked, on a map.
-      const close = "stops_too_close"
-      d.close = await openPanel(page, close)
-      assertWarning(d.close, close)
-      assert.equal(d.close.group, "stop")
-      assert.equal(tableOf(d.close, "stops.txt").marked.length, 2, "both stops marked")
-      assertMap(d.close, close)
-      // One panel per table: opening the second notice closes the first.
-      if ((await inlineRows(page, close).count()) > 1) {
-        await openPanel(page, close, 1)
-        assert.equal(await inlineSelect(page, close, 0).getAttribute("aria-expanded"), "false")
-        assert.equal(await noticeTable(page, close).getByTestId("notice-panel").count(), 1)
-      }
-      d.openPanels = await openPanels(page)
-      assert.equal(new Set(d.openPanels).size, d.openPanels.length, "at most one per table")
-
-      // A notice with no place has no map; one about an unused shape names it.
-      d.noStop = await openPanel(page, "stop_without_stop_time")
-      assertWarning(d.noStop, "stop_without_stop_time")
-      assert.ok(tableOf(d.noStop, "stops.txt").marked.length >= 1)
-      d.unused = await openPanel(page, "unused_shape")
-      assertWarning(d.unused, "unused_shape")
-      assert.equal(new URL(page.url()).pathname, "/validation", "still on the Validation page")
-      await s.shot(page, "85-unused-shape")
-    },
-  )
-
-  await scenario(
-    "86 two-trip notices show both trips side by side with the differing columns marked; a row notice shows its file's row with the field marked",
-    async (s) => {
-      const d = (s.entry.data = {})
-      const { page, context } = await pairsSession("pairs-inline", {})
-      try {
-        await validationPage(page)
-        await page.getByRole("list", { name: "Notices by severity" }).waitFor({ timeout: 120_000 })
-        d.duplicate = await openPanel(page, "duplicate_trips")
-        assertWarning(d.duplicate, "duplicate_trips")
-        assert.equal(d.duplicate.group, "trip")
-        const pair = tableOf(d.duplicate, "trips.txt")
-        assert.ok(pair.rows > 0, "both trips' columns")
-        d.duplicateDiffers = pair.differs
-        await s.shot(page, "86-duplicate-trips")
-
-        d.block = await openPanel(page, "block_trips_with_overlapping_stop_times")
-        assertWarning(d.block, "block_trips_with_overlapping_stop_times")
-        assert.ok(
-          d.block.tables.some((t) => t.file === "trips.txt" || t.file === "stop_times.txt"),
-          "the trips or their stop times",
-        )
-        assert.ok(
-          d.block.tables.some((t) => t.highlighted.length > 0 || t.differs.length > 0),
-          "the fields at fault marked",
-        )
-
-        const row = "missing_recommended_field"
-        d.row = await openPanel(page, row)
-        assertWarning(d.row, row)
-        const notice = (await storedNotices(page)).find((n) => n.code === row)
-        const file = notice.filename ?? notice.fields.filename
-        const table = tableOf(d.row, file)
-        assert.deepEqual(table.marked, [String(notice.row ?? notice.fields.csvRowNumber)])
-        assert.ok(
-          table.highlighted.includes(notice.fields.fieldName),
-          `${notice.fields.fieldName} marked (${table.highlighted})`,
-        )
-        await s.shot(page, "86-row-notice")
-        await noOpenColumn(page)
-      } finally {
-        await context.close()
-      }
-    },
-  )
-
-  await scenario(
-    "87 calendar notices show the service's calendar strip and rows with the date at fault marked; route notices the routes.txt row with the field marked",
-    async (s) => {
-      const d = (s.entry.data = {})
-      const { page, context } = await calendarSession()
-      try {
-        await validationPage(page)
-        await page.getByRole("list", { name: "Notices by severity" }).waitFor({ timeout: 120_000 })
-        const expired = "expired_calendar"
-        const count = await (async () => {
-          await validationPage(page, `?code=${expired}`)
-          await noticeTable(page, expired).waitFor({ timeout: 60_000 })
-          return inlineRows(page, expired).count()
-        })()
-        d.expired = []
-        for (let n = 0; n < count; n++) {
-          const p = await openPanel(page, expired, n)
-          assertWarning(p, expired)
-          assert.equal(p.group, "calendar")
-          d.expired.push({
-            strip: p.strip,
-            stripMarks: p.stripMarks,
-            tables: p.tables.map((t) => [t.file, t.marked, t.highlighted]),
-          })
-          assert.ok(p.strip, `${expired} #${n}: the calendar strip`)
-          assert.ok(
-            p.stripMarks > 0 || p.tables.some((t) => t.highlighted.length > 0),
-            `${expired} #${n}: the date at fault marked`,
-          )
-        }
-        // SV_OLD's calendar.txt row with its end date marked.
-        assert.ok(
-          d.expired.some((e) =>
-            e.tables.some(([file, , cols]) => file === "calendar.txt" && cols.includes("end_date")),
-          ),
-          "SV_OLD's end_date marked",
-        )
-        await s.shot(page, "87-expired-calendar")
-        d.gap = await openPanel(page, "big_gap_in_service")
-        assertWarning(d.gap, "big_gap_in_service")
-        assert.ok(d.gap.strip, "the gap's calendar strip")
-        d.enum = await openPanel(page, "unexpected_enum_value")
-        assert.ok(
-          d.enum.tables.some((t) => t.highlighted.includes("monday")),
-          `monday marked (${JSON.stringify(d.enum.tables)})`,
-        )
-
-        for (const [code, field] of [
-          ["invalid_color", "route_color"],
-          ["route_short_name_too_long", "route_short_name"],
-        ]) {
-          const p = (d[code] = await openPanel(page, code))
-          assertWarning(p, code)
-          const routes = tableOf(p, "routes.txt")
-          assert.equal(routes.marked.length, 1, `${code}: one route row`)
-          assert.ok(routes.highlighted.includes(field), `${code}: ${field} marked`)
-        }
-        await s.shot(page, "87-route-field")
-        d.contrast = await openPanel(page, "route_color_contrast")
-        assert.ok(tableOf(d.contrast, "routes.txt").highlighted.length > 0)
-        await noOpenColumn(page)
-      } finally {
-        await context.close()
-      }
-    },
-  )
-
-  await scenario(
-    "88 a notice about no row says what it is about with no rows or map; a platform's status opens its notice expanded, in view and focused",
+    "85 a selected notice shows a short preview: the warning and an Open link; mouse and keyboard, one per table, nothing navigates until Open",
     async (s) => {
       const d = (s.entry.data = {})
       const { page } = await bartSession()
-      d.unknown = await openPanel(page, "unknown_column")
-      assertWarning(d.unknown, "unknown_column")
-      assert.equal(d.unknown.group, "none")
-      assert.ok(d.unknown.about, "one line on what it is about")
-      assert.equal(d.unknown.tables.length, 0, "no feed rows")
-      assert.equal(d.unknown.map, null, "no map")
+      await validationPage(page, "?code=stops_too_close")
+      await noticeTable(page, "stops_too_close").waitFor({ timeout: 60_000 })
+      d.tables = await noOpenColumn(page)
+      assert.ok(d.tables >= 1, `the code's table checked (${d.tables})`)
 
-      // In from the platform K10-1's status: its stops_too_close notice opens expanded.
+      d.platform = await openPreviewWhere(page, "stops_too_close", "K10-1")
+      assertPreview(d.platform, "stops_too_close")
+      assert.equal(d.platform.state, "link")
+      assert.ok(d.platform.description, "a one-line description")
+      assert.equal(d.platform.link.name, "Open stop K10-1")
+      const href = new URL(d.platform.link.href, "http://app.invalid")
+      assert.equal(href.pathname, "/stations/parts/map")
+      assert.equal(href.searchParams.get("selectedNodeId"), "K10-1")
+      assert.equal(href.searchParams.get("noticeCode"), "stops_too_close")
+      assert.equal(href.searchParams.get("noticeSubject"), "stop:K10-1")
+      assert.match(href.searchParams.get("noticeKey") ?? "", /^[0-9a-z]{1,7}$/)
+      assert.ok(d.platform.height <= 200, `short: ${d.platform.height} px`)
+      assert.equal(new URL(page.url()).pathname, "/validation", "no navigation")
+      d.tablesOpen = await noOpenColumn(page)
+      await s.shot(page, "85-preview")
+
+      // The keyboard: another row's button opens its preview and closes the first (one per table).
+      const second = inlineSelect(page, "stops_too_close", 1)
+      await second.focus()
+      await page.keyboard.press("Enter")
+      assert.equal(await second.getAttribute("aria-expanded"), "true")
+      d.second = await readPreview(page, "stops_too_close")
+      assertPreview(d.second, "stops_too_close")
+      d.open = await openPreviews(page)
+      assert.equal(
+        d.open.filter((table) => table === "notices-stops_too_close").length,
+        1,
+        `one preview per table: ${d.open}`,
+      )
+      await page.keyboard.press("Enter")
+      assert.equal(await second.getAttribute("aria-expanded"), "false")
+      assert.equal(
+        await noticeTable(page, "stops_too_close").getByTestId("notice-preview").count(),
+        0,
+      )
+      // The row selects too.
+      await inlineRows(page, "stops_too_close").nth(2).locator("td").nth(1).click()
+      assert.equal(
+        await inlineSelect(page, "stops_too_close", 2).getAttribute("aria-expanded"),
+        "true",
+      )
+      assert.equal(new URL(page.url()).pathname, "/validation", "still no navigation")
+    },
+  )
+
+  await scenario(
+    "86 Open lands on the platform with the notice's warning in its status; Check again says still found, and an edit that fixes the notice says fixed",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const { page, context } = await openApp()
+      try {
+        await upload(page, feed("bart-ok.zip"))
+        await waitForApp(page)
+        await validationPage(page, "?code=stops_too_close")
+        d.opened = await openFromPreview(page, "stops_too_close", "K10-1")
+        const url = new URL(page.url())
+        d.url = url.pathname + url.search
+        assert.equal(url.pathname, "/stations/parts/map")
+        assert.match(url.searchParams.get("noticeKey") ?? "", /^[0-9a-z]{1,7}$/)
+        d.warning = await readLandingWarning(page)
+        assert.equal(d.warning.title, "Stops too close")
+        assert.match(d.warning.severity, /^(Error|Warning|Info)$/)
+        assert.ok(d.warning.description, "the description")
+        assert.ok(d.warning.fields.length >= 2, `the notice's values: ${d.warning.fields}`)
+        assert.equal(d.warning.result, "idle")
+        assert.deepEqual(d.warning.button, { text: "Check again", disabled: false })
+        assert.match(d.warning.back ?? "", /notice=[0-9a-z]{1,7}/)
+        assert.ok(d.warning.inView, "the warning is in view")
+        // The warning scrolls with the platform's fields (MapClickPopup details): they keep their room.
+        d.popup = await landingWarning(page).evaluate((el) => {
+          const box = el.closest(".overflow-y-auto").getBoundingClientRect()
+          return { height: Math.round(box.height), top: Math.round(box.top) }
+        })
+        assert.ok(d.popup.height >= 200, `the fields' area keeps its height: ${d.popup.height}`)
+        await s.shot(page, "86-landed")
+
+        // Check again with no edit: the notice is still found.
+        await landingWarning(page).getByRole("button", { name: "Check again" }).click()
+        d.still = await landingResult(page, "still")
+        assert.match(d.still.resultText, /^Still found/)
+        await s.shot(page, "86-still")
+
+        // An edit on the same page that fixes it: K10-1 moves about 110 m north of K10-2. The save
+        // rechecks K10-1 by itself, and the warning says the notice is no longer found.
+        await page.getByRole("button", { name: "Edit", exact: true }).first().click()
+        const dialog = page.getByRole("dialog")
+        await dialog.waitFor()
+        const lat = dialog.getByPlaceholder("eg. 48.865")
+        d.lat = await lat.inputValue()
+        assert.match(d.lat, /^-?\d+\.\d+$/)
+        await lat.fill((Number(d.lat) + 0.001).toFixed(6))
+        await dialog.getByRole("button", { name: "Edit", exact: true }).click()
+        await dialog.waitFor({ state: "detached", timeout: 120_000 })
+        // The save's recheck first: no stops_too_close about K10-1 is stored any more.
+        const aboutK10 = async () =>
+          (await storedNotices(page)).filter(
+            (notice) =>
+              notice.code === "stops_too_close" &&
+              [notice.fields.stopId1, notice.fields.stopId2].includes("K10-1"),
+          )
+        const until = Date.now() + 120_000
+        while ((await aboutK10()).length > 0 && Date.now() < until) await page.waitForTimeout(500)
+        d.left = await aboutK10()
+        d.afterSave = {
+          url: new URL(page.url()).search,
+          warnings: await landingWarning(page).count(),
+          status: (await statusLines(page)).map((line) => line.text.slice(0, 200)),
+        }
+        await s.shot(page, "86-after-save")
+        assert.equal(d.left.length, 0, `no stops_too_close about K10-1: ${JSON.stringify(d.left)}`)
+        d.fixed = await landingResult(page, "fixed", 15_000)
+        assert.equal(d.fixed.title, "Stops too close", "the warning stays, as it was")
+        assert.equal(d.fixed.resultText, "Fixed: validation no longer finds this notice.")
+        assert.equal(d.fixed.button, null, "nothing left to check")
+        assert.equal(new URL(page.url()).searchParams.get("noticeCode"), "stops_too_close")
+        await s.shot(page, "86-fixed")
+      } finally {
+        await context.close()
+      }
+    },
+  )
+
+  await scenario(
+    "87 a notice no page shows says why in its preview: a column of a file, a shape no trip uses",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const { page } = await bartSession()
+      d.unknown = await openPreview(page, "unknown_column")
+      assertPreview(d.unknown, "unknown_column")
+      assert.equal(d.unknown.state, "none")
+      assert.equal(d.unknown.link, null)
+      assert.match(d.unknown.noPage ?? "", /^About the column /)
+      await noticeTable(page, "unknown_column").scrollIntoViewIfNeeded()
+      await s.shot(page, "87-unknown-column", undefined, true)
+      d.unusedShape = await openPreview(page, "unused_shape")
+      assertPreview(d.unusedShape, "unused_shape")
+      assert.equal(d.unusedShape.state, "none")
+      assert.equal(d.unusedShape.noPage, "No page in GTFS Viz shows it.")
+      await noticeTable(page, "unused_shape").scrollIntoViewIfNeeded()
+      await s.shot(page, "87-unused-shape", undefined, true)
+    },
+  )
+
+  await scenario(
+    "88 a platform's status link opens its notice's preview, in view and focused; a stale key opens none",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const { page } = await bartSession()
       await partsTable(page, "12TH", "K10-1")
       await statusText(page, /^Validation: 1 warning$/)
       const line = statusLine(page)
       await line.getByRole("button").click()
-      // Where the focus goes on the way in (kept in the data: a lost focus says where it went).
-      await page.evaluate(() => {
-        window.__focusLog = []
-        for (const type of ["focusin", "focusout"]) {
-          document.addEventListener(
-            type,
-            (event) => {
-              const el = event.target
-              const entry = [
-                type,
-                el?.getAttribute?.("data-testid") ?? el?.tagName,
-                Math.round(performance.now()),
-              ]
-              window.__focusLog.push(entry)
-              setTimeout(() => entry.push(el?.isConnected ? "connected" : "removed"), 0)
-            },
-            true,
-          )
-        }
-      })
       await line.getByRole("link", { name: "Stops too close" }).click()
       await page.waitForURL((url) => url.pathname === "/validation", { timeout: 60_000 })
       const url = new URL(page.url())
       d.url = url.pathname + url.search
       assert.equal(url.searchParams.get("code"), "stops_too_close")
       assert.match(url.searchParams.get("notice") ?? "", /^[0-9a-z]{1,7}$/)
-      const panel = noticeTable(page, "stops_too_close").getByTestId("notice-panel")
-      await panel.waitFor({ timeout: 60_000 })
+      d.landed = await readPreview(page, "stops_too_close")
       await page.waitForTimeout(500)
-      d.landed = await readPanel(page, "stops_too_close")
-      assert.ok(d.landed.inView, "the panel is in view")
+      d.landed = await readPreview(page, "stops_too_close")
+      assert.ok(d.landed.inView, "the preview is in view")
       d.focused = await page.evaluate(
         () =>
           document.activeElement?.getAttribute("data-testid") ?? document.activeElement?.tagName,
       )
-      d.focusLog = await page.evaluate(() => window.__focusLog.slice(-16))
-      assert.equal(d.focused, "notice-panel", "the panel has focus")
+      assert.equal(d.focused, "notice-preview", "the preview has focus")
       const selected = noticeTable(page, "stops_too_close").locator("[data-selected=true]")
       assert.equal(await selected.count(), 1)
       assert.match(await selected.innerText(), /K10-1/)
-      assert.equal(tableOf(d.landed, "stops.txt").marked.length, 2)
+      assert.equal(d.landed.link?.name, "Open stop K10-1")
       await s.shot(page, "88-in-from-status")
-      // "See on the Validation page" still lists the subject's notices, none opened.
+      // "See on the Validation page" lists the subject's notices, none opened.
       await partsTable(page, "12TH", "K10-1")
       await statusText(page, /^Validation: 1 warning$/)
       await statusLine(page).getByRole("button").click()
       await statusLine(page).getByRole("link", { name: "See on the Validation page" }).click()
       await page.waitForURL((u) => u.pathname === "/validation", { timeout: 60_000 })
       assert.equal(new URL(page.url()).searchParams.get("subject"), "stop:K10-1")
+      assert.equal(await page.locator("[data-testid=notice-preview]").count(), 0)
       // A stale notice key selects nothing and throws nothing.
       await validationPage(page, "?code=stops_too_close&notice=zzzzzzz")
       await noticeTable(page, "stops_too_close").waitFor({ timeout: 60_000 })
-      assert.equal(await page.locator("[data-testid=notice-panel]").count(), 0)
+      assert.equal(
+        await noticeTable(page, "stops_too_close").getByTestId("notice-preview").count(),
+        0,
+      )
       d.errors = result.errors.length
     },
   )
 
   await scenario(
-    "89 the panel at 390 and 1280 px, light and dark: inside the screen, readable, focus visible; hover keeps the marks' colours",
+    "89 the preview and the landing warning at 390 and 1280 px, light and dark: inside the screen, focus visible",
     async (s) => {
       const d = (s.entry.data = {})
       for (const width of [1280, 390]) {
-        const { page, context } = await (async () => {
-          const zip = join(outDir, `map-inline-${width}.zip`)
-          await writeFile(zip, await mapFeedZip())
-          const opened = await openApp({ width, height: width === 390 ? 844 : 900 })
-          await upload(opened.page, zip)
-          await waitForApp(opened.page)
-          return opened
-        })()
+        const { page, context } = await openApp({ width, height: width === 390 ? 844 : 900 })
         try {
+          await upload(page, feed("bart-ok.zip"))
+          await waitForApp(page)
           for (const dark of [false, true]) {
             const key = `${width}-${dark ? "dark" : "light"}`
-            await validationPage(page, "?code=fast_travel_between_far_stops")
+            await validationPage(page, "?code=stops_too_close")
             await setTheme(page, dark)
-            const p = await openPanel(page, "fast_travel_between_far_stops")
+            const p = await openPreviewWhere(page, "stops_too_close", "K10-1")
             const geometry = await page.evaluate(() => ({
               scrollX: document.documentElement.scrollWidth - innerWidth,
-              panel: (() => {
+              preview: (() => {
                 const r = document
-                  .querySelector("[data-testid=notice-panel]")
+                  .querySelector("[data-testid=notice-preview]")
                   .getBoundingClientRect()
                 return { left: Math.round(r.left), right: Math.round(r.right) }
               })(),
             }))
-            d[key] = { width: p.width, ...geometry, map: p.map?.state }
+            d[key] = { preview: { width: p.width, height: p.height, ...geometry } }
             assert.ok(geometry.scrollX <= 1, `${key}: the page does not scroll sideways`)
-            assert.ok(geometry.panel.left >= 0 && geometry.panel.right <= width, `${key}: inside`)
-            assertMap(p, "fast_travel_between_far_stops")
-            // Hover keeps a mark's colours.
-            const mark = noticeTable(page, "fast_travel_between_far_stops")
-              .getByTestId("notice-panel")
-              .locator("[data-notice-highlight]")
-              .first()
-            const colours = () =>
-              mark.evaluate((el) => {
-                const c = getComputedStyle(el)
-                return [c.backgroundColor, c.boxShadow, c.color, c.borderColor].join("|")
-              })
-            const still = await colours()
-            await mark.hover()
-            await page.waitForTimeout(250)
-            assert.equal(await colours(), still, `${key}: hover keeps the mark's colours`)
+            assert.ok(
+              geometry.preview.left >= 0 && geometry.preview.right <= width,
+              `${key}: the preview is inside`,
+            )
             // Keyboard focus on the select button is visible.
-            const select = inlineSelect(page, "fast_travel_between_far_stops", 0)
+            const select = inlineSelect(page, "stops_too_close", 0)
             await select.focus()
             await page.keyboard.press("Shift+Tab")
             await page.keyboard.press("Tab")
@@ -10437,7 +10169,18 @@ try {
               ring.focus && (ring.shadow !== "none" || ring.outline !== "none"),
               `${key}: visible focus (${JSON.stringify(ring)})`,
             )
-            await s.shot(page, `89-${key}`)
+            await s.shot(page, `89-${key}-preview`)
+            // The landing warning fits the screen too.
+            await validationPage(page, "?code=stops_too_close")
+            await openFromPreview(page, "stops_too_close", "K10-1")
+            const w = await readLandingWarning(page)
+            const scrollX = await page.evaluate(
+              () => document.documentElement.scrollWidth - innerWidth,
+            )
+            d[key].landing = { width: w.width, right: w.right, scrollX }
+            assert.ok(scrollX <= 1, `${key}: the landing page does not scroll sideways`)
+            assert.ok(w.right <= width, `${key}: the warning is inside (${w.right})`)
+            await s.shot(page, `89-${key}-landing`)
           }
         } finally {
           await context.close()
@@ -10445,7 +10188,7 @@ try {
       }
     },
   )
-  // --- end agent/validation-inline ---
+  // --- end agent/notice-landing ---
 } catch (error) {
   result.failure = String(error?.stack || error)
 } finally {
