@@ -1,12 +1,12 @@
-// A notice's details: under its warning in a page's validation section (SubjectStatus) when the
-// notice is open there, and in the Validation page's preview of a selected notice (NoticePreview,
-// without the values the row shows): the notice's values, the feed rows it is about with the fields at fault
-// marked (a ring, an edge bar and a severity icon, as the pages mark them), and a map when the notice
-// has a place. The rows are read when the details open (fetchValidationPanel.ts). Its marks carry
-// data-notice-panel-mark, not the page's data-notice-highlight, so a landing's scroll to its first
-// mark (NoticeMarks.tsx) finds the page's own data.
-import { useMemo, type ReactNode } from "react"
+// What a notice is about, in the Validation page's preview of a selected notice (NoticePreview): one
+// view at a time, switched by tabs. Table: the feed rows it is about with the fields at fault marked
+// (a ring, an edge bar and a severity icon, as the pages mark them). Calendar: a calendar notice's
+// service as its page's strip shows it, the field at fault marked. Map: the notice's place. The rows
+// are read when the preview opens (fetchValidationPanel.ts). Its table marks carry
+// data-notice-panel-mark, not the pages' data-notice-highlight.
+import { useMemo, useState, type ReactNode } from "react"
 import { useQuery } from "@tanstack/react-query"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { cn } from "@/lib/utils"
 import { useDuckDB } from "@/context/duckdb.client"
 import { fetchPreviewAvailability } from "@/lib/duckdb/DataFetching/fetchNoticeGeometry"
@@ -236,47 +236,40 @@ function FeedTableView({
   )
 }
 
+// A view of the panel; titled when it is the only one (tabs name them otherwise).
 function Section({
   title,
   children,
   testId,
 }: {
-  title: string
+  title?: string
   children: ReactNode
   testId: string
 }) {
   return (
     <section className="space-y-2" data-testid={testId}>
-      <h5 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-        {title}
-      </h5>
+      {title && (
+        <h5 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+          {title}
+        </h5>
+      )}
       {children}
     </section>
   )
 }
+
+type PanelView = "table" | "calendar" | "map"
+
+const VIEW_LABELS: Record<PanelView, string> = { table: "Table", calendar: "Calendar", map: "Map" }
 
 type NoticePanelProps = {
   id: string
   notice: NoticeRow
   // The files left out of the import: their rows are not in GTFS Viz.
   leftOut: readonly string[]
-  // Whether the notice's values are listed (the Validation page's row shows them already).
-  values?: boolean
-  // Whether a calendar notice shows its service's calendar strip: a page's validation section sits
-  // under the page's own strip, so it leaves it out.
-  calendarStrip?: boolean
-  // What follows the details (Check again).
-  children?: ReactNode
 }
 
-export default function NoticePanel({
-  id,
-  notice,
-  leftOut,
-  values = true,
-  calendarStrip = true,
-  children,
-}: NoticePanelProps) {
+export default function NoticePanel({ id, notice, leftOut }: NoticePanelProps) {
   const duckDB = useDuckDB()
   const conn = duckDB?.conn
   const ready = !!conn && (duckDB?.initialized ?? false)
@@ -287,7 +280,7 @@ export default function NoticePanel({
     queryKey: ["noticePanel", key, notice.notice, leftKey],
     queryFn: () => fetchValidationPanel(conn, plan, leftOut),
     enabled: ready && plan.parts.length > 0,
-    // The rows change with edits: read them again each time the details open.
+    // The rows change with edits: read them again each time the preview opens.
     gcTime: 0,
   })
   const { data: imported } = useQuery({
@@ -296,7 +289,60 @@ export default function NoticePanel({
     enabled: ready && plan.geometry !== null,
   })
   const showMap = !!plan.geometry && !!imported && canPreview(plan.geometry, imported)
+  const showCalendar = plan.group === "calendar" && !!data?.service
   const state = plan.parts.length === 0 ? "ready" : isError ? "error" : data ? "ready" : "loading"
+  const marked = useMemo(() => [notice], [notice])
+
+  // The views it has, the table first; the one chosen, or the first when that one is gone. A notice
+  // about no row has only its map, or says what it is about.
+  const views: PanelView[] = [
+    ...(plan.parts.length > 0 ? (["table"] as const) : []),
+    ...(showCalendar ? (["calendar"] as const) : []),
+    ...(showMap ? (["map"] as const) : []),
+  ]
+  const [chosen, setChosen] = useState<PanelView>("table")
+  const view = views.includes(chosen) ? chosen : (views[0] ?? "table")
+  const tabs = views.length > 1
+
+  const table = (
+    <Section title={tabs ? undefined : "In the feed"} testId="notice-in-feed">
+      {plan.parts.length === 0 ? (
+        <p className="text-xs" data-testid="notice-about">
+          {plan.about}
+        </p>
+      ) : isError ? (
+        <p className="text-xs text-destructive">{`Could not read the rows: ${(error as Error)?.message ?? error}`}</p>
+      ) : !data ? (
+        <div className="h-16 animate-pulse rounded border" aria-hidden="true" />
+      ) : (
+        <div className="space-y-3">
+          {data.tables.map((table, index) => (
+            <FeedTableView
+              key={`${table.file}-${index}`}
+              table={table}
+              plan={plan}
+              stopNames={data.stopNames}
+            />
+          ))}
+        </div>
+      )}
+    </Section>
+  )
+  const calendar = showCalendar && data?.service && (
+    <Section testId="notice-calendar-strip">
+      <ServiceCalendarStrip service={data.service as Record<string, any>} notices={marked} />
+    </Section>
+  )
+  const map = showMap && plan.geometry && (
+    <Section title={tabs ? undefined : "Map"} testId="notice-map">
+      <NoticeMapPanel
+        id={`${id}-map`}
+        geometry={plan.geometry}
+        cacheKey={`${plan.code}|${key}|${notice.notice}`}
+        fill
+      />
+    </Section>
+  )
 
   return (
     <div
@@ -305,66 +351,32 @@ export default function NoticePanel({
       data-testid="notice-panel"
       data-group={plan.group}
       data-state={state}
+      data-view={view}
       data-loaded-at={data ? dataUpdatedAt : undefined}
     >
-      {values && plan.fields.length > 0 && (
-        <dl
-          className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-xs"
-          data-testid="notice-fields"
-        >
-          {plan.fields.map((field) => (
-            <div key={field.name} className="contents" data-field={field.name}>
-              <dt className="text-muted-foreground" title={field.name}>
-                {field.label}
-              </dt>
-              <dd className="whitespace-pre-wrap break-all font-mono">{field.value}</dd>
-            </div>
-          ))}
-        </dl>
-      )}
-
-      <Section title="In the feed" testId="notice-in-feed">
-        {plan.parts.length === 0 ? (
-          <p className="text-xs" data-testid="notice-about">
-            {plan.about}
-          </p>
-        ) : isError ? (
-          <p className="text-xs text-destructive">{`Could not read the rows: ${(error as Error)?.message ?? error}`}</p>
-        ) : !data ? (
-          <div className="h-16 animate-pulse rounded border" aria-hidden="true" />
-        ) : (
-          <div className="space-y-3">
-            {calendarStrip && plan.group === "calendar" && data.service && (
-              <div data-testid="notice-calendar-strip">
-                <ServiceCalendarStrip
-                  service={data.service as Record<string, any>}
-                  marked={false}
-                />
-              </div>
-            )}
-            {data.tables.map((table, index) => (
-              <FeedTableView
-                key={`${table.file}-${index}`}
-                table={table}
-                plan={plan}
-                stopNames={data.stopNames}
-              />
+      {tabs ? (
+        <Tabs value={view} onValueChange={(value) => setChosen(value as PanelView)}>
+          <TabsList className="h-8" aria-label="View of the notice">
+            {views.map((value) => (
+              <TabsTrigger
+                key={value}
+                value={value}
+                className="px-3 py-1 text-xs"
+                data-testid={`notice-view-${value}`}
+              >
+                {VIEW_LABELS[value]}
+              </TabsTrigger>
             ))}
-          </div>
-        )}
-      </Section>
-
-      {showMap && plan.geometry && (
-        <Section title="Map" testId="notice-map">
-          <NoticeMapPanel
-            id={`${id}-map`}
-            geometry={plan.geometry}
-            cacheKey={`${plan.code}|${key}|${notice.notice}`}
-            fill
-          />
-        </Section>
+          </TabsList>
+          <TabsContent value="table">{table}</TabsContent>
+          {calendar && <TabsContent value="calendar">{calendar}</TabsContent>}
+          {map && <TabsContent value="map">{map}</TabsContent>}
+        </Tabs>
+      ) : view === "map" ? (
+        map
+      ) : (
+        table
       )}
-      {children}
     </div>
   )
 }

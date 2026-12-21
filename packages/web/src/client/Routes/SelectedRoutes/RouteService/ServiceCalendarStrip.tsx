@@ -30,6 +30,7 @@ import {
   useNoticesAtFault,
   useScrollToMark,
 } from "@/client/Routes/noticeMarks"
+import type { NoticeRow } from "@/lib/gtfs-validation/report"
 
 // A date as "4 Jan 2026", its GTFS value in the title and its ISO date in <time datetime>; a value
 // that is no date as written. `written`: the value as the feed has it, shown as is (a marked value
@@ -155,17 +156,17 @@ const ExceptionDates = ({
 
 export default function ServiceCalendarStrip({
   service,
-  marked = true,
+  notices,
 }: {
   service: Record<string, any>
-  // Whether the strip marks what a linked notice names and scrolls to it: the page's own strip
-  // does; a notice's details in the validation section (NoticePanel) show the service plainly.
-  marked?: boolean
+  // The notices whose fields it marks: by default the notice the page was opened for (a calendar
+  // notice's Open link); the Validation page's preview passes the notice it shows.
+  notices?: readonly NoticeRow[]
 }) {
   const serviceId = String(service.service_id)
   const calendar = serviceCalendar(service)
-  const atFault = useNoticesAtFault({ kind: "service", id: serviceId })
-  const marks = marked ? calendarMarks(atFault) : null
+  const linked = useNoticesAtFault({ kind: "service", id: serviceId })
+  const marks = calendarMarks(notices ?? linked)
   const asWritten = calendarAsWritten(calendar, marks)
   const firstLast = datesOnlyMarked(calendar, marks)
   const ref = useRef<HTMLElement>(null)
