@@ -7420,9 +7420,11 @@ try {
         )
         await landed(page, /SERVICE SV_NODAY/)
         await statusListing(page, code, "service:SV_NODAY")
+        // One notice: its own "See on the Validation page" ("See all" only comes with several).
         const links = page.locator("[data-validation-status][data-notice-focus]:visible a[href]")
         const count = await links.count()
-        assert.ok(count >= 2, `links in the status: ${count}`)
+        assert.ok(count >= 1, `links in the status: ${count}`)
+        assert.equal((await links.first().innerText()).trim(), "See on the Validation page")
         const read = (link) =>
           link.evaluate((el) => {
             const style = getComputedStyle(el)
