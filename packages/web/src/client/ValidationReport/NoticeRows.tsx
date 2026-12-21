@@ -1,6 +1,7 @@
 // The troubled rows of one notice code: each notice with the entity it is about and its fields. On
-// the Validation page each row is selectable: selecting it opens a short preview under it (the
-// warning and an Open link to the page that shows the notice; NoticePreview.tsx), one per table at
+// the Validation page each row is selectable: selecting it opens a preview under it (the
+// warning, an Open link to the page that shows the notice, its feed rows and map; NoticePreview.tsx),
+// one per table at
 // a time. `selected` (the page's notice= parameter) opens that notice's row, brings it into view
 // and focuses its preview.
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react"

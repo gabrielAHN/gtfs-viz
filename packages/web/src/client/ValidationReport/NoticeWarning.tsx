@@ -1,6 +1,7 @@
 // A notice's warning: its severity, title and code, the one-line description and, with `fields`,
 // the notice's values as the notice has them. The Validation page's preview of a selected notice
-// shows it without the values; the page an Open link lands on shows it with them (SubjectStatus).
+// shows it without the values. `compact` puts it on one line (the severity icon, the title, the
+// description; the code on the title's hover), for a page's validation section (SubjectStatus).
 import type { ReactNode } from "react"
 import { cn } from "@/lib/utils"
 import { codeTitle, noticeFields } from "@/lib/gtfs-validation/entities"
@@ -22,12 +23,15 @@ export const severityOf = (value: string): Severity =>
 export default function NoticeWarning({
   notice,
   fields = false,
+  compact = false,
   className,
   children,
 }: {
   notice: NoticeRow
   // Whether the notice's values are listed under the description.
   fields?: boolean
+  // One line: the icon (named by severity and title), the title and the description.
+  compact?: boolean
   className?: string
   // What follows the warning (its links and buttons).
   children?: ReactNode
@@ -35,8 +39,41 @@ export default function NoticeWarning({
   const severity = severityOf(notice.severity)
   const description = noticeDescription(notice.code)
   const values = fields ? Object.entries(noticeFields(notice)) : []
+  if (compact) {
+    return (
+      <section
+        className={cn("min-w-0 space-y-1", className)}
+        data-testid="notice-warning"
+        data-severity={SEVERITY_LABELS[severity]}
+      >
+        <p className="text-xs leading-5">
+          <span className="mr-1.5 inline-flex align-[-3px]">
+            <MarkIcon code={notice.code} severity={severity} />
+          </span>
+          <span className="font-semibold" data-testid="notice-title" title={notice.code}>
+            {codeTitle(notice.code)}
+          </span>
+          {description && (
+            <>
+              <span className="text-muted-foreground" aria-hidden="true">
+                {" · "}
+              </span>
+              <span className="text-muted-foreground" data-testid="notice-description">
+                {description}
+              </span>
+            </>
+          )}
+        </p>
+        {children}
+      </section>
+    )
+  }
   return (
-    <section className={cn("space-y-2", className)} data-testid="notice-warning">
+    <section
+      className={cn("space-y-2", className)}
+      data-testid="notice-warning"
+      data-severity={SEVERITY_LABELS[severity]}
+    >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <MarkIcon code={notice.code} severity={severity} />
         <span className="text-xs font-medium" data-testid="notice-severity">

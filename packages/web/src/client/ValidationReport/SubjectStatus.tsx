@@ -110,12 +110,10 @@ type CheckState = "idle" | "checking" | "done"
 function NoticeCheck({
   notice,
   found,
-  subject,
 }: {
   notice: NoticeRow
   // Whether the stored validation still has the notice.
   found: boolean
-  subject: EntityRef
 }) {
   const { conn } = useDuckDB() ?? {}
   const stored = useValidationStatus()
@@ -169,14 +167,6 @@ function NoticeCheck({
                 ? "After an edit, check again to see whether it is fixed."
                 : null}
       </p>
-      <ValidationLink
-        subject={subject}
-        code={notice.code}
-        notice={found ? noticeKey(notice) : undefined}
-        className="text-xs font-medium"
-      >
-        See on the Validation page
-      </ValidationLink>
     </div>
   )
 }
@@ -210,48 +200,51 @@ function NoticeItem({
   return (
     <li
       ref={box}
-      className="scroll-my-2 rounded-md border border-l-4 border-l-primary/60 bg-background p-3"
+      className="scroll-my-2 border-l-4 border-l-primary/60 py-0.5 pl-2"
       data-notice-item={notice.code}
       data-notice-subject={entityKey(subject)}
       data-open={open}
       data-fixed={found ? undefined : true}
       data-notice-landing={linked ? true : undefined}
     >
-      <NoticeWarning notice={notice}>
-        {(other || notice.origin === "edit") && (
-          <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            {other && <span>{other}</span>}
-            {notice.origin === "edit" && (
-              <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
-                Edited
-              </Badge>
-            )}
-          </p>
-        )}
-        {!found && !open && (
-          <p className="text-xs" data-testid="notice-fixed">
-            Fixed: validation no longer finds this notice.
-          </p>
-        )}
-        <button
-          type="button"
-          className="inline-flex items-center gap-1 text-xs font-medium underline underline-offset-2 hover:decoration-2"
-          aria-expanded={open}
-          aria-controls={open ? id : undefined}
-          data-testid="notice-details-toggle"
-          onClick={onToggle}
-        >
-          {open ? "Hide details" : "Show details"}
-          {open ? (
-            <BiChevronUp className="h-4 w-4 shrink-0" aria-hidden="true" />
-          ) : (
-            <BiChevronDown className="h-4 w-4 shrink-0" aria-hidden="true" />
+      <NoticeWarning notice={notice} compact>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          {other && <span className="text-muted-foreground">{other}</span>}
+          {notice.origin === "edit" && (
+            <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+              Edited
+            </Badge>
           )}
-        </button>
+          {!found && !open && <span data-testid="notice-fixed">Fixed</span>}
+          <button
+            type="button"
+            className="inline-flex items-center gap-0.5 font-medium underline underline-offset-2 hover:decoration-2"
+            aria-expanded={open}
+            aria-controls={open ? id : undefined}
+            data-testid="notice-details-toggle"
+            onClick={onToggle}
+          >
+            {open ? "Hide details" : "Show details"}
+            {open ? (
+              <BiChevronUp className="h-4 w-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <BiChevronDown className="h-4 w-4 shrink-0" aria-hidden="true" />
+            )}
+          </button>
+          <ValidationLink
+            subject={subject}
+            code={notice.code}
+            notice={found ? noticeKey(notice) : undefined}
+          >
+            See on the Validation page
+          </ValidationLink>
+        </div>
         {open && (
-          <NoticePanel id={id} notice={notice} leftOut={leftOut}>
-            <NoticeCheck notice={notice} found={found} subject={subject} />
-          </NoticePanel>
+          <div className="pt-1">
+            <NoticePanel id={id} notice={notice} leftOut={leftOut} calendarStrip={false}>
+              <NoticeCheck notice={notice} found={found} />
+            </NoticePanel>
+          </div>
         )}
       </NoticeWarning>
     </li>
@@ -401,16 +394,16 @@ export default function SubjectStatus({
         )}
       </button>
       {open && (
-        <div className="mt-2 space-y-3">
+        <div className="mt-1.5 space-y-2">
           {fixed.length > 0 && (
-            <ul className="space-y-2">
+            <ul className="space-y-1.5">
               {fixed.map((r, index) => item(r.notice, r.pin.subject, false, index))}
             </ul>
           )}
           {sections.map((section) => (
             <div key={`${section.ref.kind}:${section.ref.id}`} className="space-y-2">
               {grouped && <div className="font-medium">{labelOf(section.ref)}</div>}
-              <ul className="space-y-2">
+              <ul className="space-y-1.5">
                 {section.shown.map((notice, index) => item(notice, section.ref, true, index))}
               </ul>
             </div>
@@ -420,9 +413,12 @@ export default function SubjectStatus({
               and {(total - listed).toLocaleString("en-US")} more
             </p>
           )}
-          <ValidationLink subject={primary} className="inline-block font-medium">
-            See on the Validation page
-          </ValidationLink>
+          {/* Each notice links to itself; several also link to all of them together. */}
+          {total + fixed.length > 1 && (
+            <ValidationLink subject={primary} className="inline-block font-medium">
+              See all on the Validation page
+            </ValidationLink>
+          )}
         </div>
       )}
     </div>
