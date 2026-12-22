@@ -66,9 +66,14 @@ test(
       (await build({ bundle: true, format: "esm", platform: "browser", write: false, ...options }))
         .outputFiles[0].contents
     const duckdbModule = await bundle({ entryPoints: [join(wasmDist, "duckdb-browser.mjs")] })
+    // import.meta.env as a production build has it (the client reads import.meta.env.DEV), as
+    // copy-csv-wasm and gtfs-recheck-wasm do.
     const clientModule = await bundle({
       entryPoints: [join(webRoot, "src/lib/gtfs-validation/index.ts")],
       alias: { "@": join(webRoot, "src") },
+      define: {
+        "import.meta.env": JSON.stringify({ DEV: false, PROD: true, MODE: "test", BASE_URL: "/" }),
+      },
     })
     const date = env.GTFS_VALIDATION_DATE || "2026-11-25"
     const variant = env.GTFS_VALIDATION_VARIANT || "eh"
