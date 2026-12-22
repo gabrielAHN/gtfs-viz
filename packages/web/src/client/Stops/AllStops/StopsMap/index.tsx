@@ -19,6 +19,7 @@ import { useThemeContext } from "@/context/theme.client"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import { EditIndicator } from "@/components/ui/EditIndicator"
 import { RouteChipsForStop } from "@/components/routes/RouteChips"
+import { StopStatus } from "@/client/ValidationReport/SubjectStatus"
 
 import MapSection from "./Components/MapSection"
 import MapClickPopup from "@/components/maps/MapClickPopup"
@@ -187,6 +188,7 @@ function StopsMap({
               "Location Type",
               "Wheelchair",
             ]}
+            details={<StopStatus stopId={String(clickData.stop_id)} />}
             actions={
               <TooltipProvider delayDuration={300}>
                 <div className="space-y-2">

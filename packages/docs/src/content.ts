@@ -1,3 +1,5 @@
+import { functions, internalCount } from "./functions"
+
 export const repos = {
   viz: "https://github.com/gabrielAHN/gtfs-viz",
   tools: "https://github.com/gabrielAHN/gtfs-tools",
@@ -207,7 +209,7 @@ export const parts: Part[] = [
             blocks: [
               {
                 type: "text",
-                text: "Open the web app and choose **Upload GTFS Zip File**, or pick one from **Example Datasets**. The feed is loaded into DuckDB-WASM and saved in the browser's private storage when it is available, so a reload reopens it.",
+                text: "Open the web app and click **Choose file**, or paste a link to a zip in the field and press **Load URL** (the same button: it reads **Load URL** once the field holds a link). You can also drop a zip anywhere on the page or pick a feed from **Examples**. The field grows to show the whole link. A link only works when its server allows downloads from other sites; otherwise download the zip and use **Choose file**. A link with a user name or password, or an http link on the https site, is refused before anything is downloaded, and a download stops at 1 GB: import a larger feed with gtfs-tools. The feed is loaded into DuckDB-WASM and saved in the browser's private storage when it is available, so a reload reopens it.",
               },
               {
                 type: "cards",
@@ -218,9 +220,57 @@ export const parts: Part[] = [
             ],
           },
           {
+            id: "validate-a-feed",
+            title: "Validation",
+            blocks: [
+              {
+                type: "text",
+                text: "By default, every feed you upload or open from the examples is validated before it is imported. GTFS DuckDB runs the MobilityData GTFS validator's rules in DuckDB-WASM, so the feed never leaves your machine. One progress bar covers both steps: validation takes a few seconds for a small feed and up to a minute for a large one, then the import runs. **Skip validation** imports the feed without a report, and **Cancel** stops both. Above the upload area, a switch chooses **Import + validate** (the default), **Import** or **Validate** for the next feed; it goes back to **Import + validate** when the page is opened again. **Validate** shows the report without importing the feed.",
+              },
+              {
+                type: "text",
+                text: "The header's file button shows the loaded feed's name; its menu holds **Import**, **Export** and **Validation**. The Validation item shows the error count, the warning count, or OK. The Validation page counts errors, warnings and infos and lists the notices by code. Open a code to see its rows, 25 at a time; the columns use the names of GTFS Viz's own tables, such as Stop ID 1, Trip ID A and Speed (km/h), with the validator's field name on hover. Select a row for a preview under it: the warning, with its severity, title and a one-line description, an **Open** link to the page that shows the notice, such as the station's parts map with the stop selected, or the trips view comparing the two trips of `duplicate_trips`, and what the notice is about, one view at a time behind tabs: **Table**, the feed rows with the fields at fault marked; **Calendar**, a calendar notice's service; **Map**, when it has a place. A notice no page shows says why: what a notice about no row is about (such as an unknown column), a file left out of the import, or no page at all. Each notice table shows one preview at a time, by mouse or keyboard. The page the link opens marks what the notice is about; its validation section stays closed, with that notice listed first and **See on the Validation page**, which goes back to it. **Download report (JSON)** saves the same report `gtfs-tools validate --format json` writes, and **Download notices (CSV)** saves one row per notice. A reload keeps the report.",
+              },
+              {
+                type: "text",
+                text: "A selected stop, station, trip or route shows its own result: **Validation: no issues**, or its counts, collapsed, with the notices about it one line each (severity, title and description) and a link to each that opens the Validation page's whole report at that notice's row, scrolled into view, its preview showing the feed rows at fault, its calendar or its map. The page itself marks what a notice is about. A station also lists the notices about its parts and pathways.",
+              },
+              {
+                type: "text",
+                text: "Saving an edit rechecks the parts of the feed the edit can change, such as a moved stop's neighbours and the trips that serve it, and updates the report; the save shows **Checking…** meanwhile. New or changed notices found this way are marked **Edited** and have no row number, because their rows are your edited data, not the imported file. Notices the recheck finds again unchanged keep their row numbers. Notices about a trip's stop times, a shape's points or a service's dates are matched by the row's stop sequence and stop, point sequence or date. The exception is notices that name their trip, shape or service in their own fields and differ only in their row numbers, such as two stop times of one trip with the same pickup and drop-off window: when an edit changes how many there are, all of them are marked **Edited**, and when an edit moves one of them, or a single such notice, to another row, that notice stays as it was, with its old row number. A recheck that cannot run never blocks the save. The report then says it may be out of date, and **Validate again** on the Validation page validates the whole edited feed.",
+              },
+              {
+                type: "text",
+                text: "When a zip fails to import (the import or table creation fails, the browser runs out of memory, there is no `stops.txt`, or the feed has no stations, stops or routes), the validation report opens with the reason, so you can see which GTFS problems broke it. **View validation report** opens it again.",
+              },
+              {
+                type: "list",
+                items: [
+                  "It checks the eight files GTFS Viz imports: `stops.txt`, `pathways.txt`, `routes.txt`, `trips.txt`, `stop_times.txt`, `shapes.txt`, `calendar.txt` and `calendar_dates.txt`. Rules about other files are not run.",
+                  "Rules that depend on the date, such as `expired_calendar`, use today's date in your time zone.",
+                  "Validation runs in a DuckDB database of its own, which is closed before the import starts, so it never changes your tables and the memory it used is freed.",
+                  "If the browser tab stops while validating, which happens when it runs out of memory, the page that opens next shows that in the report and names gtfs-tools.",
+                  "When the work you chose may not fit the browser's memory, such as with the Paris example, the **Browser memory limit** prompt comes first. It has two columns of files: **GTFS Viz** (imported) and **Validation** (validated), and each gives an estimate of whether its files fit. You can validate files the viewer leaves out; an empty column means no import or no validation. **Recommended** ticks the files that fit; in the Validation column it leaves out `stop_times.txt` first, then `shapes.txt`, `trips.txt` and so on, until the estimate fits. After an edit, notices that need a file that was validated but not imported stay in the report, marked as possibly out of date, because they cannot be rechecked. The report and the Validation page list the files left out of the validation as not validated, and notices that only say they are missing are not shown.",
+                  "Whether the browser can validate a feed comes from an estimate measured on real feeds, from the sizes of its files (`stop_times.txt` and `shapes.txt` count most); a device that reports less memory lowers it. A feed over it is not validated in the browser, and the Validation page names gtfs-tools instead; so does a validation that runs out of browser memory.",
+                  "It needs GTFS DuckDB 1.1.0 or later. With an older build the Validation page says validation is not available, and the feed still imports.",
+                  "The gtfs-tools dashboard does not validate: run `gtfs-tools validate` there.",
+                ],
+              },
+              {
+                type: "code",
+                lang: "bash",
+                code: "gtfs-tools validate feed.zip --format json > report.json",
+              },
+            ],
+          },
+          {
             id: "pages",
             title: "Pages",
             blocks: [
+              {
+                type: "text",
+                text: "The header's tabs open the pages. From 768 to 1023 px wide the tabs show only their icons, with tooltips; below 768 px the ☰ button opens a side sheet with the same pages and the GitHub, Docs and theme buttons, and the file button stays beside it.",
+              },
               {
                 type: "table",
                 head: ["Page", "Views", "What you can do"],
@@ -246,9 +296,14 @@ export const parts: Part[] = [
                     "Standalone stops with the routes that serve them; edit stops",
                   ],
                   [
-                    "Export",
-                    "By category",
-                    "**Edits & Export**: review every pending change and download the edited GTFS files",
+                    "Edits",
+                    "By category, By table",
+                    "**Edits & Export**: review every pending change and download the edited GTFS files. The tab shows once the feed has edits",
+                  ],
+                  [
+                    "Validation",
+                    "Report",
+                    "The validation report of the imported feed: counts by severity, notices by code, each with a preview of its rows and map and a link to the page that shows it, JSON and CSV downloads",
                   ],
                 ],
               },
@@ -262,8 +317,11 @@ export const parts: Part[] = [
                 type: "list",
                 items: [
                   "Edits are validated as you type and marked as new, edited or deleted.",
+                  "Saving an edit rechecks the parts of the feed it can change against the GTFS rules and updates the validation report.",
+                  "Once the feed has edits, an **Edits** tab appears next to **Stops** (in the ☰ sheet below 768 px, with **Export edited feed**) and the file button shows **Edited**. The tab opens **Edits & Export**, and its download button saves the whole edited feed as one zip, `gtfs-edited.zip`.",
+                  "The file menu's **Export** saves the loaded feed as one zip, `gtfs.zip`, when it has no edits, and opens **Edits & Export** when it has. Both zips are rebuilt from the app's tables and hold the files it imports: `stops.txt`, `routes.txt`, `trips.txt` and `stop_times.txt`, plus `pathways.txt`, `calendar.txt`, `calendar_dates.txt` and `shapes.txt` when they have rows. The feed's other files, such as `agency.txt`, are not in them.",
                   "**Edits & Export** groups changes by file, compares original and edited trips, and shows reroutes on a map.",
-                  "**Export** writes the merged GTFS files; untouched files are kept as they were.",
+                  "On **Edits & Export**, **Export Edit Files** saves `edited_gtfs.zip`: an `edited_gtfs` folder with a CSV for each file that has edits (`stops.csv`, `trips.csv` and so on), each holding the file's imported rows with the edits merged in. A file's ✓ button leaves it out. Files without edits are not in it; the **Edits** tab's download saves the whole feed.",
                 ],
               },
             ],
@@ -283,6 +341,7 @@ export const parts: Part[] = [
       "Imports a GTFS zip from a path, an `https://` URL or an `s3://` or `r2://` object",
       "Lists and filters stations, stops, routes, trips and calendars, with JSON output",
       "Edits trips, stop times, calendars, stations and pathways, and exports the feed",
+      "Validates a feed against the MobilityData GTFS rules",
       "Opens the GTFS Viz dashboard on the imported feed, bundled for offline use",
       "Teaches AI agents the same commands through the `gtfs-tools` agent skill",
     ],
@@ -299,7 +358,7 @@ export const parts: Part[] = [
             blocks: [
               {
                 type: "text",
-                text: "Needs Node 22 and the DuckDB CLI with the `spatial` extension. The CLI is developed in gabrielAHN/gtfs-tools and published as `@gabrielahn/gtfs-tools` (command `gtfs-tools`).",
+                text: "Needs Node.js 18 or later and the DuckDB CLI 2.0.0. Until the DuckDB community repository serves GTFS DuckDB 1.1.0, gtfs-tools downloads the unsigned 1.1.0 build from its GitHub release, checks it against a pinned SHA-256 and loads it with `duckdb -unsigned`; `GTFS_EXTENSION_REPOSITORY=community` uses the signed community build. The CLI is developed in gabrielAHN/gtfs-tools and published as `@gabrielahn/gtfs-tools` (command `gtfs-tools`).",
               },
               {
                 type: "code",
@@ -320,6 +379,21 @@ export const parts: Part[] = [
               {
                 type: "text",
                 text: "A new import replaces the current dataset. Data lives in `~/.gtfs-viz-cli/current` and expires after 7 days.",
+              },
+            ],
+          },
+          {
+            id: "validate",
+            title: "Validate",
+            blocks: [
+              {
+                type: "text",
+                text: "`gtfs-tools validate` checks a zip, a folder, an `https://` URL or an `s3://` or `r2://` object against the MobilityData GTFS validator's rules for the eight files GTFS DuckDB imports: stops, pathways, routes, trips, stop_times, shapes, calendar and calendar_dates. It prints a summary by rule; `--format json` writes a report shaped like the validator's `report.json`, and `--format csv` one row per notice. `--date` sets the date the feed is validated for (default: today). It exits 0 without ERROR notices, 1 with at least one, and 2 when validation could not run. It never changes the imported dataset, and it needs the gtfs extension 1.1.0 or later.",
+              },
+              {
+                type: "code",
+                lang: "bash",
+                code: "gtfs-tools validate ./feed.zip\ngtfs-tools validate ./feed/ --date 2026-06-01\ngtfs-tools validate https://example.com/gtfs/feed.zip --format json > report.json\ngtfs-tools validate s3://my-bucket/gtfs/feed.zip --format csv > notices.csv",
               },
             ],
           },
@@ -428,6 +502,7 @@ export const parts: Part[] = [
       "Builds station, stop, route and trip tables",
       "Answers questions about stations, pathways, routes and trips in SQL",
       "Finds paths through a station's pathways",
+      "Validates a feed against the MobilityData GTFS validator's rules",
       "Runs anywhere DuckDB runs: browser, laptop or cloud",
     ],
     pages: [
@@ -442,7 +517,7 @@ export const parts: Part[] = [
             blocks: [
               {
                 type: "text",
-                text: "A DuckDB extension, `gtfs`, built from the DuckDB extension template. `LOAD gtfs` registers its functions; loading never creates or resets tables, the import and lifecycle pragmas do. These docs cover the 63 functions for working with GTFS data. The other 33 are internal: GTFS Viz's maps, such as route-band caches, map bounds and filter menus, and the colour helpers behind `gtfs_hex_to_hue`.",
+                text: `A DuckDB extension, \`gtfs\`, built from the DuckDB extension template. \`LOAD gtfs\` registers its functions; loading never creates or resets tables, the import and lifecycle pragmas do. These docs cover the ${functions.length} functions for working with GTFS data. The other ${internalCount} are internal: GTFS Viz's maps, such as route-band caches, map bounds and filter menus, the colour helpers behind \`gtfs_hex_to_hue\`, and the validator's internal steps (the \`gtfs_validate_rules_*\`, \`gtfs_vc_*\`, \`gtfs_vr_*\` and other \`gtfs_validation_*\` macros).`,
               },
               {
                 type: "table",
@@ -460,7 +535,7 @@ export const parts: Part[] = [
             blocks: [
               {
                 type: "text",
-                text: "Native builds install from the DuckDB community repository and need DuckDB 2.0.0. The `spatial` extension is required. The browser build for DuckDB-WASM 1.4.3 installs from a repository URL, such as the `/extensions/` path GTFS Viz serves.",
+                text: "Native builds install from the DuckDB community repository and need DuckDB 2.0.0. The `spatial` extension is required. The community repository serves 1.0.2; until it serves 1.1.0, the 1.1.0 native builds are on the gtfs-duckdb GitHub release, unsigned, so DuckDB loads them only with `-unsigned`. The browser build for DuckDB-WASM 1.4.3 installs from a repository URL, such as the `/extensions/` path GTFS Viz serves.",
               },
               {
                 type: "code",
@@ -526,6 +601,10 @@ export const parts: Part[] = [
                     "Route bands",
                     "`RouteShapeLanesTable`, `RouteShapeBandsTable`, `RouteShapeMacroVersion`, built by GTFS Viz for its route maps",
                   ],
+                  [
+                    "Validation",
+                    "`gtfs_validation_notices`, a temporary table written by `gtfs_validate` (1.1.0 or later); validation does not import the feed or change the dataset",
+                  ],
                 ],
               },
             ],
@@ -562,7 +641,7 @@ export const parts: Part[] = [
         slug: "functions",
         title: "Functions",
         summary:
-          "Every function for working with GTFS data, in five groups, each with an example that runs on the MBTA subway feed.",
+          "Every function for working with GTFS data, in six groups, each with an example that runs on the MBTA subway feed.",
         sections: [],
       },
     ],
@@ -607,7 +686,7 @@ export const agentPage: DocPage = {
       blocks: [
         {
           type: "text",
-          text: "`SKILL.md` loads when a task mentions GTFS data. It groups the CLI into five categories.",
+          text: "`SKILL.md` loads when a task mentions GTFS data. It groups the CLI into six categories.",
         },
       ],
       sub: [
@@ -628,6 +707,39 @@ export const agentPage: DocPage = {
                 ["Check the loaded feed", "`gtfs-tools status`"],
                 ["Update the CLI", "`gtfs-tools update`"],
                 ["Help for one command", "`gtfs-tools h <command>`"],
+              ],
+            },
+          ],
+        },
+        {
+          id: "check",
+          title: "Validate",
+          blocks: [
+            {
+              type: "text",
+              text: "Check a feed against the MobilityData GTFS rules, then show the data each notice is about: the agent imports the feed and opens the view the notice's fields point to.",
+            },
+            {
+              type: "table",
+              head: ["Task", "Command"],
+              rows: [
+                ["Validate a feed", "`gtfs-tools validate /abs/path/feed.zip`"],
+                ["Every notice as JSON", "`gtfs-tools validate feed.zip --format json`"],
+                ["Every notice code and its fields", "`gtfs-tools validate --rules --format json`"],
+                ["A calendar notice", "`gtfs-tools calendar <serviceId> --data`"],
+                ["A stop-time notice", "`gtfs-tools trip <tripId> --data`"],
+                ["A stop off its trip's shape", "`gtfs-tools trip <tripId> --view map --url-only`"],
+                ["A shape notice", "`gtfs-tools shapes <shapeId> --data`"],
+                ["A route notice", "`gtfs-tools routes --id <routeId> --data`"],
+                [
+                  "A stop notice",
+                  "`gtfs-tools query --sql \"SELECT * FROM stops WHERE stop_id = '<stopId>'\"`",
+                ],
+                [
+                  "A pathway notice",
+                  "`gtfs-tools query --sql \"SELECT * FROM pathways WHERE pathway_id = '<pathwayId>'\"`",
+                ],
+                ["Two duplicate trips", "`gtfs-tools trip <tripId1> --compare <tripId2> --data`"],
               ],
             },
           ],
@@ -769,6 +881,29 @@ export type Release = {
 export const releases: Release[] = [
   {
     repo: "gtfs-duckdb",
+    version: "1.1.0",
+    title: "Validation",
+    date: "2026-12-22",
+    status: "Released",
+    pr: 9,
+    highlights: [
+      {
+        area: "Extension",
+        text: "`gtfs_validate` checks a feed with the MobilityData GTFS validator's rules, ported to SQL",
+      },
+      {
+        area: "Extension",
+        text: "Same codes, severities and fields as the official validator for the 8 files `gtfs_import` reads",
+      },
+      {
+        area: "Extension",
+        text: "`gtfs_validate_sql` returns its statements to run one by one, so large feeds fit in memory",
+      },
+      { area: "Extension", text: "`gtfs_validation_rules()` lists the rules it checks" },
+    ],
+  },
+  {
+    repo: "gtfs-duckdb",
     version: "1.0.2",
     title: "Community extension",
     date: "2026-11-02",
@@ -825,6 +960,30 @@ export const releases: Release[] = [
         text: "Explicit `gtfs_prepare`, `gtfs_init` and `gtfs_refresh` lifecycle",
       },
       { area: "Build", text: "Native DuckDB 1.5.4 and DuckDB-WASM 1.4.3 binaries" },
+    ],
+  },
+  {
+    repo: "gtfs-tools",
+    version: "1.6.0",
+    title: "Validate",
+    date: "2026-12-22",
+    status: "Released",
+    pr: 4,
+    highlights: [
+      {
+        area: "Added",
+        text: "`validate` checks a zip, folder, URL or bucket object with the MobilityData GTFS rules",
+      },
+      { area: "Added", text: "`--format json` and `--format csv` reports, and `--date`" },
+      {
+        area: "Added",
+        text: "`validate --rules` lists the notice codes; `--format json` adds their fields",
+      },
+      {
+        area: "Added",
+        text: "Exits 0 without errors, 1 with errors and 2 when validation could not run",
+      },
+      { area: "Fixed", text: "`import` reads a zip whose name has `*`, `?` or `[` itself" },
     ],
   },
   {

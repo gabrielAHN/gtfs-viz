@@ -9,6 +9,7 @@ import { EditButton, DeleteButton } from "@/components/ui/ActionButtons"
 import EntityForm from "@/components/forms/EntityForm"
 import PopupTable from "@/components/table/PopupTable"
 import { RouteChipsForStop } from "@/components/routes/RouteChips"
+import { StationStatus } from "@/client/ValidationReport/SubjectStatus"
 
 function StationInfo({ Data }) {
   const router = useRouter()
@@ -56,6 +57,7 @@ function StationInfo({ Data }) {
           />
         </div>
       </div>
+      <StationStatus stationId={String(Data.stop_id)} className="mb-2" />
       <PopupTable
         Data={Data}
         ColumnsData={[

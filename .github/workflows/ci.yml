@@ -99,6 +99,26 @@ jobs:
       - name: Tests with the downloaded extension
         run: yarn test
 
+      - name: Import with validation in DuckDB-WASM, when the extension build has validation
+        run: |
+          has=$("$DUCKDB_BIN" -unsigned -noheader -list :memory: -c "LOAD '$GTFS_EXTENSION'; SELECT (count(*) > 0)::INTEGER FROM duckdb_functions() WHERE function_name = 'gtfs_validate_sql';")
+          if [ "$has" != "1" ]; then
+            echo "::notice::The $EXTENSION_BRANCH build of gtfs has no gtfs_validate_sql yet: skipped the DuckDB-WASM validation test."
+            exit 0
+          fi
+          feed="$RUNNER_TEMP/validation-feed"
+          mkdir -p "$feed"
+          printf 'stop_id,stop_name,stop_lat,stop_lon\nS1,One,40.0,-73.0\nS2,Two,40.01,-73.01\n' > "$feed/stops.txt"
+          printf 'route_id,route_short_name,route_long_name,route_type\nR1,1,Main,3\n' > "$feed/routes.txt"
+          printf 'route_id,service_id,trip_id\nR1,WK,T1\n' > "$feed/trips.txt"
+          printf 'trip_id,arrival_time,departure_time,stop_id,stop_sequence\nT1,08:00:00,08:00:00,S1,1\nT1,08:10:00,08:10:00,S2,2\n' > "$feed/stop_times.txt"
+          printf 'service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\nWK,1,1,1,1,1,0,0,20260101,20261231\n' > "$feed/calendar.txt"
+          for variant in eh mvp; do
+            GTFS_VALIDATION_REPOSITORY="$GTFS_STAGED_REPOSITORY" GTFS_VALIDATION_FEED="$feed" \
+              GTFS_VALIDATION_MODE=statements GTFS_VALIDATION_VARIANT="$variant" \
+              node --test packages/web/tests/gtfs-validation-wasm.test.mjs
+          done
+
       - name: Native client (unsigned development loading)
         run: node packages/duckdb-client/tests/integration/consumer-native.mjs
 

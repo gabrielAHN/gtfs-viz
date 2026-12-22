@@ -5,6 +5,7 @@ import EntityForm from "@/components/forms/EntityForm"
 import { getStopColor } from "@/components/style"
 import { EditIndicator } from "@/components/ui/EditIndicator"
 import { Button } from "@/components/ui/button"
+import { StopStatus } from "@/client/ValidationReport/SubjectStatus"
 
 import { FlowPopupPanel } from "../core/shared"
 
@@ -206,6 +207,8 @@ export function PathwayFlowNodeInfoPanel({
             </>
           )}
         </div>
+
+        {freshNodeData.stop_id ? <StopStatus stopId={String(freshNodeData.stop_id)} /> : null}
 
         <div className="border-t pt-3 space-y-3">
           <div className="flex items-center justify-between gap-2">

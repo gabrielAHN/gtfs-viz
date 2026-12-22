@@ -84,7 +84,7 @@ export function functionMarkdown(fn: GtfsFunction) {
     "",
     ...fence(fn.example, "sql"),
     "",
-    ...(fn.kind === "table"
+    ...(fn.kind !== "scalar" && fn.returns.length > 0
       ? [`Returns: ${fn.returns.map((column) => `\`${column}\``).join(", ")}`, ""]
       : []),
     ...(fn.kind === "scalar" ? [`Example result: \`${fn.returns[0]}\``, ""] : []),
@@ -101,7 +101,7 @@ function functionsMarkdown() {
         `- [${group.title}](${docsBase}${groupFile(group.id)}): ${group.body} (${functions.filter((fn) => fn.group === group.id).length} functions)`,
     ),
     "",
-    `${internalCount} more functions are internal (caches, map bounds and filter menus for GTFS Viz's maps, and helpers behind other functions) and are not covered here.`,
+    `${internalCount} more functions are internal (caches, map bounds and filter menus for GTFS Viz's maps, helpers behind other functions, and the validator's internal steps: the \`gtfs_validate_rules_*\`, \`gtfs_vc_*\`, \`gtfs_vr_*\` and other \`gtfs_validation_*\` macros) and are not covered here.`,
     "",
   ]
 }

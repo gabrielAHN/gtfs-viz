@@ -3,6 +3,8 @@ export interface DuckDBContextType {
   conn: any
   loading: boolean
   isCliLaunch: boolean
+  // In a gtfs-tools launch, the file name of the feed it imported (its /dataset `fileName`), once read.
+  cliFeedName: string | null
   initialized: boolean
   setInitialized: (value: boolean) => void
   hasStations: boolean

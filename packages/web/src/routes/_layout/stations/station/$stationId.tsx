@@ -66,18 +66,22 @@ function StationLayout() {
     return <div className="p-4">No station information available.</div>
   }
 
+  // The parts and pathways views are the station-wide pages (/stations/parts, /stations/pathways)
+  // showing the station in `selectedStationId`; this page has no routes of its own for them.
   const ToggleTabs = [
     {
       value: "info",
       label: "Info",
       icon: <BiInfoCircle />,
       path: `/stations/station/${stationId}/info`,
+      selectedStationId: search.selectedStationId,
     },
     {
       value: "parts",
       label: "Parts",
       icon: <BiGridAlt />,
-      path: `/stations/station/${stationId}/parts`,
+      path: "/stations/parts/map",
+      selectedStationId: stationId,
     },
   ]
 
@@ -86,7 +90,8 @@ function StationLayout() {
       value: "pathways",
       label: "Pathways",
       icon: <BiMap />,
-      path: `/stations/station/${stationId}/pathways`,
+      path: "/stations/pathways/map/directional",
+      selectedStationId: stationId,
     })
   }
 
@@ -114,7 +119,7 @@ function StationLayout() {
               to={tab.path}
               search={(prev) => ({
                 ...prev,
-                selectedStationId: search.selectedStationId,
+                selectedStationId: tab.selectedStationId,
               })}
               className={`flex items-center gap-2 px-4 py-2 rounded-t-md transition-colors hover:bg-accent ${
                 isActive

@@ -1,0 +1,447 @@
+// The validation section of a selection (a trip with its shape, a stop with the stops under it, a
+// station with its parts and pathways, a route, a service, a pathway): "Validation: no issues" or its
+// counts, collapsed, opening on the notices about it, one line each (the severity icon, the title and
+// the one-line description; NoticeWarning) with a link to the notice on the Validation page, which
+// shows its feed rows and map. The page itself marks what a notice is about (its rows, its calendar,
+// its place), so the section shows only the notice. Shows nothing when the dataset was not validated.
+// Arriving from a notice's Open link on the Validation page (noticeCode, noticeSubject, noticeKey in
+// the URL), the section stays closed and lists that notice first; once an edit's save no longer
+// finds it, it stays listed, marked fixed.
+import { useMemo, useState } from "react"
+import { Link, useRouterState } from "@tanstack/react-router"
+import { useQuery } from "@tanstack/react-query"
+import { BiChevronDown, BiChevronUp } from "react-icons/bi"
+import { Badge } from "@/components/ui/badge"
+import { useDuckDB } from "@/context/duckdb.client"
+import { isCliSession } from "@/lib/cli/isCliSession"
+import { cn } from "@/lib/utils"
+import { entityKey, subjectLabel, type EntityRef, type NoticeRow } from "@/lib/gtfs-validation"
+import { useRecheckState } from "@/lib/gtfs-validation/recheckState"
+import { noticeKey } from "@/lib/gtfs-validation/noticeKey"
+import { focusedStopTimeRows } from "@/lib/gtfs-validation/tripNoticeMarks"
+import { useValidationStatus } from "@/lib/gtfs-validation/status"
+import {
+  MAX_LISTED_NOTICES,
+  focusedNotice,
+  groupSubjectNotices,
+  listedSections,
+  otherSubjectText,
+  parseNoticeFocus,
+  stopStatusSubjects,
+  subjectNotices,
+  subjectState,
+  subjectStatusText,
+  tripStatusSubjects,
+  useSubjectNotices,
+  validationPageSearch,
+  type NoticeFocus,
+} from "@/lib/gtfs-validation/subjectStatus"
+import NoticeWarning from "./NoticeWarning"
+
+// An entity of the selection, with the name the notices are listed under when there are several.
+export type StatusSubject = EntityRef & { label?: string }
+
+const VALIDATION_PAGE = "/validation" as any
+
+function ValidationLink({
+  subject,
+  code,
+  notice,
+  children,
+  className,
+}: {
+  subject: EntityRef
+  code?: string
+  notice?: string
+  children: React.ReactNode
+  className?: string
+}) {
+  return (
+    <Link
+      to={VALIDATION_PAGE}
+      search={validationPageSearch(subject, code, notice) as any}
+      // Hover thickens the underline; the text colour stays (hover never changes a colour).
+      className={cn("underline underline-offset-2 hover:decoration-2", className)}
+    >
+      {children}
+    </Link>
+  )
+}
+
+// The notice the current view was opened for (an Open link on the Validation page), or null.
+const useNoticeFocus = (): NoticeFocus | null => {
+  const code = useRouterState({ select: (state) => (state.location.search as any)?.noticeCode })
+  const subject = useRouterState({
+    select: (state) => (state.location.search as any)?.noticeSubject,
+  })
+  const key = useRouterState({ select: (state) => (state.location.search as any)?.noticeKey })
+  return useMemo(
+    () => parseNoticeFocus({ noticeCode: code, noticeSubject: subject, noticeKey: key }),
+    [code, subject, key],
+  )
+}
+
+// The linked notice as the view first showed it, so once an edit's save no longer finds it the
+// section still lists it, marked fixed. Kept here, not in the component: a save reloads the view.
+// Keyed by the dataset's label too, so another feed's notice never stands for it.
+const seenNotices = new Map<string, NoticeRow>()
+
+const focusId = (label: string, focus: NoticeFocus): string =>
+  [label, focus.code, entityKey(focus.subject), focus.key ?? ""].join("\u0000")
+
+// One notice in the section: its warning on one line (severity icon, title, description), what
+// else it is about, and its link to the Validation page.
+function NoticeItem({
+  notice,
+  subject,
+  found,
+  linked,
+}: {
+  notice: NoticeRow
+  subject: EntityRef
+  found: boolean
+  linked: boolean
+}) {
+  const other = otherSubjectText(notice, subject)
+  return (
+    <li
+      className="border-l-4 border-l-primary/60 py-0.5 pl-2"
+      data-notice-item={notice.code}
+      data-notice-subject={entityKey(subject)}
+      data-fixed={found ? undefined : true}
+      data-notice-landing={linked ? true : undefined}
+    >
+      <NoticeWarning notice={notice} compact>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          {other && <span className="text-muted-foreground">{other}</span>}
+          {notice.origin === "edit" && (
+            <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+              Edited
+            </Badge>
+          )}
+          {!found && <span data-testid="notice-fixed">Fixed</span>}
+          <ValidationLink
+            subject={subject}
+            code={notice.code}
+            notice={found ? noticeKey(notice) : undefined}
+          >
+            See on the Validation page
+          </ValidationLink>
+        </div>
+      </NoticeWarning>
+    </li>
+  )
+}
+
+// The selection's validation section: "Validation: N warnings", collapsed, listing the notices about
+// it one line each. Opened from a notice's Open link, it stays closed and lists that notice first.
+export default function SubjectStatus({
+  subjects,
+  className,
+}: {
+  subjects: StatusSubject[]
+  className?: string
+}) {
+  const refs = subjects.map(({ kind, id }) => ({ kind, id }))
+  const found = useSubjectNotices(refs)
+  const stored = useValidationStatus()
+  const { running } = useRecheckState()
+  const focus = useNoticeFocus()
+  const label = stored?.label ?? ""
+  const [open, setOpen] = useState(false)
+  const grouped = subjects.length > 1
+  const key = refs.map((ref) => `${ref.kind}:${ref.id}`).join("\n")
+  const groups = useMemo(
+    () => (grouped && found.state === "issues" ? groupSubjectNotices(stored, refs) : []),
+    [grouped, found.state, stored, key],
+  )
+
+  const allSections = useMemo(
+    () =>
+      grouped
+        ? groups
+        : found.state === "issues"
+          ? [{ ref: { kind: refs[0].kind, id: refs[0].id }, notices: found.notices }]
+          : [],
+    [grouped, groups, found, key],
+  )
+
+  // The linked notice as it is now or, once it is no longer found, as the view first showed it.
+  const seenId = focus ? focusId(label, focus) : null
+  const current = focus ? focusedNotice(allSections, focus) : null
+  if (current && seenId && !seenNotices.has(seenId)) seenNotices.set(seenId, current)
+  const fixed = focus && seenId && !current ? (seenNotices.get(seenId) ?? null) : null
+  const linkedNotice = current ?? fixed
+
+  const text = subjectStatusText(found)
+  if (!text) return null
+  const primary = refs[0]
+  const checking =
+    running > 0 ? (
+      <span className="ml-1 text-muted-foreground">Checking…</span>
+    ) : stored?.outdated ? (
+      <span className="ml-1 text-muted-foreground">(may be out of date)</span>
+    ) : null
+  const base = cn("rounded-md border px-3 py-2 text-xs", className)
+
+  if (found.state !== "issues" && !fixed) {
+    return (
+      <div className={base} data-validation-status data-state={found.state}>
+        <span className="text-muted-foreground">{text}</span>
+        {checking}
+      </div>
+    )
+  }
+
+  // Up to ten notices in all, under the name of the part they are about when there are several;
+  // the linked notice first, so it is never behind "and N more".
+  const { sections, listed, total } = listedSections(allSections, focus, MAX_LISTED_NOTICES)
+  const labelOf = (ref: EntityRef) =>
+    subjects.find((s) => s.kind === ref.kind && s.id === ref.id)?.label ?? subjectLabel(ref)
+
+  return (
+    <div
+      className={base}
+      data-validation-status
+      data-state={found.state}
+      data-notice-focus={linkedNotice && focus ? focus.code : undefined}
+    >
+      <button
+        type="button"
+        className="flex w-full items-center justify-between gap-2 text-left font-medium"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <span>
+          {text}
+          {checking}
+        </span>
+        {open ? (
+          <BiChevronUp className="h-4 w-4 shrink-0" />
+        ) : (
+          <BiChevronDown className="h-4 w-4 shrink-0" />
+        )}
+      </button>
+      {open && (
+        <div className="mt-1.5 space-y-2">
+          {fixed && focus && (
+            <ul className="space-y-1.5">
+              <NoticeItem notice={fixed} subject={focus.subject} found={false} linked />
+            </ul>
+          )}
+          {sections.map((section) => (
+            <div key={`${section.ref.kind}:${section.ref.id}`} className="space-y-2">
+              {grouped && <div className="font-medium">{labelOf(section.ref)}</div>}
+              <ul className="space-y-1.5">
+                {section.shown.map((notice, index) => (
+                  <NoticeItem
+                    key={index}
+                    notice={notice}
+                    subject={section.ref}
+                    found
+                    linked={notice === linkedNotice}
+                  />
+                ))}
+              </ul>
+            </div>
+          ))}
+          {total > listed && (
+            <p className="text-muted-foreground">
+              and {(total - listed).toLocaleString("en-US")} more
+            </p>
+          )}
+          {/* Each notice links to itself; several also link to all of them together. */}
+          {total + (fixed ? 1 : 0) > 1 && (
+            <ValidationLink subject={primary} className="inline-block font-medium">
+              See all on the Validation page
+            </ValidationLink>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+type StopRow = { id: string; name: string }
+type StationParts = { stops: StopRow[]; pathways: string[] }
+
+const sqlText = (value: string) => `'${value.replace(/'/g, "''")}'`
+
+const queryRows = async (conn: any, sql: string): Promise<Record<string, unknown>[]> => {
+  const result = await conn.query(sql)
+  return result.toArray().map((row: any) => row.toJSON())
+}
+
+// A stop and the stops under it (children, grandchildren), from the app's current data (StopsView
+// holds the edits).
+const stopTreeSql = (stopId: string) => `
+  WITH RECURSIVE parts(stop_id, stop_name) AS (
+    SELECT stop_id, stop_name FROM StopsView WHERE stop_id = ${sqlText(stopId)}
+    UNION
+    SELECT s.stop_id, s.stop_name FROM StopsView s JOIN parts p ON s.parent_station = p.stop_id
+  )
+  SELECT DISTINCT stop_id, stop_name FROM parts
+`
+
+const stopRows = (rows: Record<string, unknown>[]): StopRow[] =>
+  rows.map((row) => ({ id: String(row.stop_id), name: String(row.stop_name ?? row.stop_id) }))
+
+// A station's parts (its child stops, and their children) and every pathway with an end among
+// them: also one whose other end is not a stop of the feed, or is the station itself, which the
+// pathways views do not draw (pathway_network leaves such pathways out).
+const fetchStationParts = async (conn: any, stationId: string): Promise<StationParts> => {
+  const stops = stopRows(await queryRows(conn, stopTreeSql(stationId)))
+  const pathways = new Set<string>()
+  const ids = stops.map((stop) => sqlText(stop.id)).join(", ") || sqlText(stationId)
+  const queries = [
+    `SELECT DISTINCT pathway_id FROM PathwaysView
+     WHERE from_stop_id IN (${ids}) OR to_stop_id IN (${ids})`,
+    `SELECT DISTINCT pathway_id FROM pathway_network
+     WHERE from_parent_station = ${sqlText(stationId)} OR to_parent_station = ${sqlText(stationId)}`,
+  ]
+  for (const sql of queries) {
+    try {
+      for (const row of await queryRows(conn, sql)) pathways.add(String(row.pathway_id))
+    } catch {
+      // The app has no pathways (no pathways.txt): nothing to add.
+    }
+  }
+  return { stops, pathways: [...pathways].sort() }
+}
+
+const useValidated = () => {
+  const stored = useValidationStatus()
+  return subjectState(stored, isCliSession()) !== "not-validated"
+}
+
+// The entities shown through a selection that have notices of their own (the others would only
+// add empty names to its list).
+const useWithNotices = (refs: readonly StatusSubject[]): StatusSubject[] => {
+  const stored = useValidationStatus()
+  const cli = isCliSession()
+  const key = refs.map((ref) => `${ref.kind}:${ref.id}`).join("\n")
+  return useMemo(
+    () => refs.filter((ref) => subjectNotices(stored, [ref], cli).state === "issues"),
+    [stored, key, cli],
+  )
+}
+
+// The station itself, then its parts and pathways, each part's notices under its name.
+export function StationStatus({ stationId, className }: { stationId: string; className?: string }) {
+  const { conn, initialized } = useDuckDB() ?? {}
+  const validated = useValidated()
+  const { data } = useQuery({
+    queryKey: ["validationStationParts", stationId],
+    queryFn: () => fetchStationParts(conn, stationId),
+    enabled: Boolean(conn && initialized && stationId && validated),
+    retry: false,
+  })
+  const subjects = useMemo<StatusSubject[]>(() => {
+    const station = data?.stops.find((stop) => stop.id === stationId)
+    return [
+      ...stopStatusSubjects(
+        { id: stationId, name: station?.name },
+        (data?.stops ?? []).filter((stop) => stop.id !== stationId),
+      ),
+      ...(data?.pathways ?? []).map<StatusSubject>((pathway) => ({
+        kind: "pathway",
+        id: pathway,
+        label: `Pathway ${pathway}`,
+      })),
+    ]
+  }, [data, stationId])
+  return <SubjectStatus subjects={subjects} className={className} />
+}
+
+// A stop (a platform, an entrance, a node, a stop) with the stops under it, each under its name: a
+// view that shows a stop but not its children (a platform's boarding areas on the parts map) lists
+// their notices here.
+export function StopStatus({ stopId, className }: { stopId: string; className?: string }) {
+  const { conn, initialized } = useDuckDB() ?? {}
+  const validated = useValidated()
+  const { data } = useQuery({
+    queryKey: ["validationStopTree", stopId],
+    queryFn: async () => stopRows(await queryRows(conn, stopTreeSql(stopId))),
+    enabled: Boolean(conn && initialized && stopId && validated),
+    retry: false,
+  })
+  const [self, ...children] = useMemo<StatusSubject[]>(() => {
+    const stop = data?.find((row) => row.id === stopId)
+    return stopStatusSubjects(
+      { id: stopId, name: stop?.name },
+      (data ?? []).filter((row) => row.id !== stopId),
+    )
+  }, [data, stopId])
+  const shown = useWithNotices(children)
+  // Alone, the stop's notices are listed without a name, as before.
+  const subjects = useMemo<StatusSubject[]>(
+    () => (shown.length === 0 ? [{ kind: "stop", id: stopId }] : [self, ...shown]),
+    [self, shown, stopId],
+  )
+  return <SubjectStatus subjects={subjects} className={className} />
+}
+
+// A trip with its shape, the shape's notices under its name (the trips view has no shape page).
+export function TripStatus({ tripId, className }: { tripId: string; className?: string }) {
+  const { conn, initialized } = useDuckDB() ?? {}
+  const validated = useValidated()
+  const { data: shapeId } = useQuery({
+    queryKey: ["validationTripShape", tripId],
+    queryFn: async () => {
+      try {
+        const rows = await queryRows(
+          conn,
+          `SELECT shape_id FROM TripsView WHERE trip_id = ${sqlText(tripId)} LIMIT 1`,
+        )
+        const value = rows[0]?.shape_id
+        return value === null || value === undefined || value === "" ? null : String(value)
+      } catch {
+        return null
+      }
+    },
+    enabled: Boolean(conn && initialized && tripId && validated),
+    retry: false,
+  })
+  const [trip, ...shape] = useMemo(() => tripStatusSubjects(tripId, shapeId), [tripId, shapeId])
+  const shown = useWithNotices(shape)
+  // Arriving from a notice about a stop time at a station (location_with_unexpected_stop_time, whose
+  // subject is the stop), the stop's notices are listed too when the notice's row is this trip's.
+  const focus = useNoticeFocus()
+  const stored = useValidationStatus()
+  const cli = isCliSession()
+  const stopRows = useMemo(
+    () =>
+      focus?.subject.kind === "stop"
+        ? focusedStopTimeRows(focus, subjectNotices(stored, [focus.subject], cli).notices)
+        : [],
+    [focus, stored, cli],
+  )
+  const { data: stopInTrip = false } = useQuery({
+    queryKey: ["validationTripStopRows", tripId, stopRows.join(",")],
+    queryFn: async () => {
+      try {
+        const rows = await queryRows(
+          conn,
+          `SELECT 1 AS found FROM stop_times WHERE trip_id = ${sqlText(tripId)}
+           AND row_id IN (${stopRows.map((row) => row - 1).join(", ")}) LIMIT 1`,
+        )
+        return rows.length > 0
+      } catch {
+        return false
+      }
+    },
+    enabled: Boolean(conn && initialized && tripId && validated && stopRows.length > 0),
+    retry: false,
+  })
+  const stopId = stopInTrip && focus ? focus.subject.id : null
+  // Without shape notices, the trip's notices are listed without a name, as before.
+  const subjects = useMemo<StatusSubject[]>(() => {
+    const stop: StatusSubject[] = stopId
+      ? [{ kind: "stop", id: stopId, label: `Stop ${stopId}` }]
+      : []
+    return shown.length === 0 && stop.length === 0
+      ? [{ kind: "trip", id: tripId }]
+      : [trip, ...shown, ...stop]
+  }, [trip, shown, tripId, stopId])
+  return <SubjectStatus subjects={subjects} className={className} />
+}

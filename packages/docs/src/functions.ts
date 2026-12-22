@@ -22,9 +22,8 @@ export type FunctionGroup = {
   categories: FunctionCategory[]
 }
 
-export const registeredCount = 96
-
-export const internalCount = 33
+// Functions `LOAD gtfs` registers (GTFS DuckDB 1.1.0: the 96 of 1.0.2, plus 216 for validation).
+export const registeredCount = 312
 
 export const functionGroups: FunctionGroup[] = [
   {
@@ -46,6 +45,18 @@ export const functionGroups: FunctionGroup[] = [
         id: "steps",
         title: "Step by step",
         body: "The steps `gtfs_import` runs, for feeds that come from somewhere other than a folder, such as a database or object storage.",
+      },
+    ],
+  },
+  {
+    id: "validate",
+    title: "Validation",
+    body: "Check a feed against the MobilityData GTFS validator's rules without importing it. Needs GTFS DuckDB 1.1.0 or later.",
+    categories: [
+      {
+        id: "validate",
+        title: "Validate a feed",
+        body: "The rules of the MobilityData GTFS validator, ported to SQL, for the eight files `gtfs_import` reads: `stops.txt`, `pathways.txt`, `routes.txt`, `trips.txt`, `stop_times.txt`, `shapes.txt`, `calendar.txt` and `calendar_dates.txt`. Validation does not import the feed or change the dataset or pending edits. The other `gtfs_validation_*` macros and the `gtfs_validate_rules_*`, `gtfs_vc_*` and `gtfs_vr_*` macros are its internal steps.",
       },
     ],
   },
@@ -125,6 +136,53 @@ export const functionGroups: FunctionGroup[] = [
 ]
 
 export const functions: GtfsFunction[] = [
+  {
+    name: "gtfs_validate",
+    signature: "gtfs_validate(directory[, date])",
+    kind: "pragma",
+    group: "validate",
+    category: "validate",
+    description:
+      "Validate the GTFS files `gtfs_import` reads (stops, pathways, routes, trips, stop_times, shapes, calendar and calendar_dates) in a directory. It returns one row per notice code, errors first, and keeps every notice in the temporary `gtfs_validation_notices` table (`code`, `severity`, `filename`, `csv_row_number`, `notice`), where `notice` is the JSON object the official validator writes. `date` (`YYYY-MM-DD`, today by default) is the date that rules about expired or future service check against.",
+    example:
+      "PRAGMA gtfs_validate('feed', '2026-12-01');\nSELECT code, filename, csv_row_number, notice\n  FROM gtfs_validation_notices WHERE severity = 'ERROR';",
+    returns: ["severity", "code", "total_notices"],
+    usedByViz: false,
+    note: "DuckDB 2.0 runs a pragma's statements as one transaction, so a large feed can run out of memory; `gtfs_validate_sql` runs the same validation one statement at a time.",
+  },
+  {
+    name: "gtfs_validate_sql",
+    signature: "gtfs_validate_sql(directory[, date])",
+    kind: "table",
+    group: "validate",
+    category: "validate",
+    description:
+      "The statements `PRAGMA gtfs_validate` runs, one row each, without running them. Run them in `step` order on one connection, each as its own query: every statement commits on its own, so memory stays bounded. The last one returns the pragma's result, and `gtfs_validation_notices` then holds every notice. GTFS Viz validates browser imports this way.",
+    example:
+      "SELECT step, section, file, sql\n  FROM gtfs_validate_sql('feed', '2026-12-01') ORDER BY step;",
+    returns: ["step", "section", "file", "sql"],
+    usedByViz: true,
+  },
+  {
+    name: "gtfs_validation_rules",
+    signature: "gtfs_validation_rules()",
+    kind: "table",
+    group: "validate",
+    category: "validate",
+    description:
+      "Every rule `gtfs_validate` checks: its notice code and severity, the internal steps that check it (`owners`), whether it can fire on these eight files (`reachable`), its notice fields and their types, and a summary.",
+    example: "SELECT code, severity, summary FROM gtfs_validation_rules() ORDER BY code;",
+    returns: [
+      "code",
+      "severity",
+      "owners",
+      "reachable",
+      "notice_fields",
+      "notice_field_types",
+      "summary",
+    ],
+    usedByViz: false,
+  },
   {
     name: "gtfs_import",
     signature: "gtfs_import(directory)",
@@ -1245,3 +1303,7 @@ export const functions: GtfsFunction[] = [
     usedByViz: false,
   },
 ]
+
+// Registered functions these docs leave out: GTFS Viz's map helpers and the validator's internal
+// steps. Only `registeredCount` needs editing when the extension adds functions.
+export const internalCount = registeredCount - functions.length

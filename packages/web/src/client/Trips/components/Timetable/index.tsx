@@ -1,6 +1,7 @@
 import type { TripStopTime, EditableStop, RouteStopOption } from "@/lib/tripUtils"
 import { TripStopSequence, TripStopPanel } from "./ReadOnlyTimetable"
 import { EditableTimetable } from "./EditableTimetable"
+import type { Mark } from "@/client/Trips/AllTrips/NoticeMarks"
 
 export { TripStopPanel }
 
@@ -29,7 +30,8 @@ type EditProps = {
   showOnlyChanged?: boolean
 }
 
-type ReadOnlyProps = BaseProps & { editable?: false }
+// The rows a notice marks, by their index in stopTimes (AllTrips/NoticeMarks.tsx).
+type ReadOnlyProps = BaseProps & { editable?: false; marks?: ReadonlyMap<number, Mark> }
 
 type TimetableProps = ReadOnlyProps | (EditProps & { stopTimes?: never; view?: never })
 
@@ -39,5 +41,5 @@ export function Timetable(props: TimetableProps) {
     return <EditableTimetable {...editProps} />
   }
 
-  return <TripStopSequence stopTimes={props.stopTimes} view={props.view} />
+  return <TripStopSequence stopTimes={props.stopTimes} view={props.view} marks={props.marks} />
 }

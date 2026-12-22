@@ -1,11 +1,17 @@
 import JSZip from "jszip"
 import pako from "pako"
-import { AsyncDuckDB, AsyncDuckDBConnection } from "@duckdb/duckdb-wasm"
+import { AsyncDuckDB, AsyncDuckDBConnection, DuckDBDataProtocol } from "@duckdb/duckdb-wasm"
 import { logger } from "@/lib/logger"
 import { getExtensionRepository } from "@/lib/extensions"
 import { importGtfs } from "@gtfs-viz/duckdb-client"
+import {
+  checkValidationMemory,
+  getValidationMemoryBudgetBytes,
+  recommendedValidationFiles,
+} from "@/lib/gtfs-validation/memory"
 import type { SqlExecutor } from "@gtfs-viz/duckdb-client"
 import { fetchGTFSDataAvailability } from "./availability"
+import { isLikelyDuckDBMemoryError } from "./memory"
 
 export interface GTFSFile {
   name: string
@@ -25,6 +31,8 @@ export interface GTFSZipFileEntry {
 export interface GTFSZipSource {
   entries: GTFSZipFileEntry[]
   getFileBuffer(fileName: string): Promise<ArrayBuffer>
+  // The file as a Blob, which DuckDB-WASM can read in slices (see registerGTFSFiles).
+  getFileBlob?(fileName: string): Promise<Blob>
 }
 
 export interface ValidationResult {
@@ -81,6 +89,17 @@ export interface GTFSImportFilePlan {
   dependents: GTFSImportFileName[]
 }
 
+// The prompt's Validation column: the validation memory check (gtfs-validation/memory.ts).
+export interface GTFSValidationPlan {
+  // Every available file validated: its estimate, and whether it fits the budget.
+  estimatedBytes: number
+  budgetBytes: number
+  shouldLimit: boolean
+  // Every available file, minus the validation removal order until the rest fits.
+  recommendedSelection: GTFSImportSelection
+  recommendedEstimatedBytes: number
+}
+
 export interface GTFSWebImportPlan {
   files: GTFSImportFilePlan[]
   selection: NormalizedGTFSImportSelection
@@ -91,6 +110,7 @@ export interface GTFSWebImportPlan {
   selectedEstimatedBytes: number
   recommendedEstimatedBytes: number
   duckdbWasmLimitBytes: number
+  validation: GTFSValidationPlan
 }
 
 export const GTFS_IMPORT_FILE_LABELS: Record<GTFSImportFileName, string> = {
@@ -141,6 +161,43 @@ const emptyImportSelection = (): NormalizedGTFSImportSelection =>
 export const getGTFSImportDependents = (fileName: GTFSImportFileName): GTFSImportFileName[] =>
   USED_FILES.filter((name) => GTFS_IMPORT_DEPENDENCIES[name].includes(fileName))
 
+// A calendar file needs trips.txt (and so routes.txt) only when the feed has a trips.txt: a feed
+// without one imports its calendar on its own, so its services (and the notices about them) have a
+// service to open.
+const CALENDAR_FILES: ReadonlySet<GTFSImportFileName> = new Set([
+  "calendar.txt",
+  "calendar_dates.txt",
+])
+
+const importDependenciesOf = (
+  fileName: GTFSImportFileName,
+  available: ReadonlySet<GTFSImportFileName>,
+): GTFSImportFileName[] =>
+  CALENDAR_FILES.has(fileName) && !available.has("trips.txt")
+    ? []
+    : GTFS_IMPORT_DEPENDENCIES[fileName]
+
+const importDependentsOf = (
+  fileName: GTFSImportFileName,
+  available: ReadonlySet<GTFSImportFileName>,
+): GTFSImportFileName[] =>
+  USED_FILES.filter((name) => importDependenciesOf(name, available).includes(fileName))
+
+// What the import prompt's Details say a file needs, given the feed's files: not in the feed, the
+// files it requires (those missing marked), required (stops.txt), or optional (a calendar file of a
+// feed without trips.txt, which needs no other file).
+export const importFileNeeds = (fileName: GTFSImportFileName, availableFiles: string[]): string => {
+  const available = new Set(availableFiles.filter(isUsedFile))
+  if (!available.has(fileName)) return "not in this feed"
+  const dependencies = importDependenciesOf(fileName, available)
+  const missing = dependencies.filter((name) => !available.has(name))
+  if (missing.length > 0) return `requires ${missing.join(", ")} (not in this feed)`
+  if (dependencies.length > 0) return `requires ${dependencies.join(", ")}`
+  if (CALENDAR_FILES.has(fileName))
+    return "optional, for the service pages (this feed has no trips.txt)"
+  return "required for GTFS Viz"
+}
+
 export const normalizeGTFSImportSelection = (
   selection?: GTFSImportSelection,
   availableFiles: string[] = [...USED_FILES],
@@ -159,7 +216,7 @@ export const normalizeGTFSImportSelection = (
       if (!normalized[fileName]) {
         continue
       }
-      const dependenciesMet = GTFS_IMPORT_DEPENDENCIES[fileName].every(
+      const dependenciesMet = importDependenciesOf(fileName, available).every(
         (dependency) => normalized[dependency],
       )
       if (!dependenciesMet) {
@@ -186,7 +243,7 @@ export const updateGTFSImportSelection = (
       if (!available.has(name)) {
         return
       }
-      for (const dependency of GTFS_IMPORT_DEPENDENCIES[name]) {
+      for (const dependency of importDependenciesOf(name, available)) {
         enableWithDependencies(dependency)
       }
       next[name] = true
@@ -195,7 +252,7 @@ export const updateGTFSImportSelection = (
   } else {
     const disableWithDependents = (name: GTFSImportFileName) => {
       next[name] = false
-      for (const dependent of getGTFSImportDependents(name)) {
+      for (const dependent of importDependentsOf(name, available)) {
         disableWithDependents(dependent)
       }
     }
@@ -307,6 +364,20 @@ const inflateRawBuffer = async (buffer: ArrayBuffer): Promise<ArrayBuffer> => {
   return inflated.buffer.slice(inflated.byteOffset, inflated.byteOffset + inflated.byteLength)
 }
 
+// A deflated entry as a Blob. The browser's DecompressionStream streams it into the Blob, so the
+// whole file is never one JavaScript buffer; pako is the fallback where deflate-raw is missing.
+const inflateRawBlob = async (compressed: Blob): Promise<Blob> => {
+  if (typeof DecompressionStream !== "undefined") {
+    try {
+      const stream = compressed.stream().pipeThrough(new DecompressionStream("deflate-raw"))
+      return await new Response(stream).blob()
+    } catch (error) {
+      logger.log("DecompressionStream could not inflate the entry; using pako", error)
+    }
+  }
+  return new Blob([await inflateRawBuffer(await compressed.arrayBuffer())])
+}
+
 class BrowserGTFSZipSource implements GTFSZipSource {
   entries: GTFSZipFileEntry[]
   private file: Blob
@@ -322,7 +393,8 @@ class BrowserGTFSZipSource implements GTFSZipSource {
     return new BrowserGTFSZipSource(file, await parseCentralDirectory(file))
   }
 
-  async getFileBuffer(fileName: string): Promise<ArrayBuffer> {
+  // The entry's stored bytes (still compressed) as a slice of the zip, and how they are compressed.
+  private async entryData(fileName: string): Promise<{ data: Blob; compressionMethod: number }> {
     const entry = this.entriesByName.get(fileName)
     if (!entry) {
       throw new Error(`${fileName} not found in ZIP`)
@@ -344,24 +416,43 @@ class BrowserGTFSZipSource implements GTFSZipSource {
     const fileNameLength = headerView.getUint16(26, true)
     const extraFieldLength = headerView.getUint16(28, true)
     const dataOffset = entry.localHeaderOffset + 30 + fileNameLength + extraFieldLength
-    const compressedBuffer = await readBlobSlice(
-      this.file,
-      dataOffset,
-      dataOffset + entry.compressedSizeBytes,
-    )
-
-    if (entry.compressionMethod === 0) {
-      return compressedBuffer
+    if (entry.compressionMethod !== 0 && entry.compressionMethod !== 8) {
+      throw new Error(
+        `Unsupported ZIP compression method ${entry.compressionMethod} for ${fileName}`,
+      )
     }
-    if (entry.compressionMethod === 8) {
-      return await inflateRawBuffer(compressedBuffer)
+    return {
+      data: this.file.slice(dataOffset, dataOffset + entry.compressedSizeBytes),
+      compressionMethod: entry.compressionMethod,
     }
+  }
 
-    throw new Error(`Unsupported ZIP compression method ${entry.compressionMethod} for ${fileName}`)
+  async getFileBuffer(fileName: string): Promise<ArrayBuffer> {
+    const { data, compressionMethod } = await this.entryData(fileName)
+    const compressedBuffer = await data.arrayBuffer()
+    return compressionMethod === 0 ? compressedBuffer : await inflateRawBuffer(compressedBuffer)
+  }
+
+  // A stored entry is a slice of the zip itself; a deflated one is inflated into a new Blob.
+  async getFileBlob(fileName: string): Promise<Blob> {
+    const { data, compressionMethod } = await this.entryData(fileName)
+    return compressionMethod === 0 ? data : await inflateRawBlob(data)
   }
 }
 
-export const getDuckDBWasmImportLimitBytes = (): number => DUCKDB_WASM_IMPORT_LIMIT_BYTES
+// Tests only: a page can LOWER the limit (never raise it) with
+// `window.__GTFS_VIZ_TEST_IMPORT_LIMIT_BYTES__ = <bytes>` before the app starts, so a small feed
+// reaches the "Browser memory limit" prompt. Without it the limit is DUCKDB_WASM_IMPORT_LIMIT_BYTES.
+// Compiled out of production builds (import.meta.env.DEV is false there).
+const testImportLimitBytes = (): number | null => {
+  if (!import.meta.env.DEV) return null
+  const value = (globalThis as { __GTFS_VIZ_TEST_IMPORT_LIMIT_BYTES__?: unknown })
+    .__GTFS_VIZ_TEST_IMPORT_LIMIT_BYTES__
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null
+}
+
+export const getDuckDBWasmImportLimitBytes = (): number =>
+  Math.min(DUCKDB_WASM_IMPORT_LIMIT_BYTES, testImportLimitBytes() ?? DUCKDB_WASM_IMPORT_LIMIT_BYTES)
 
 export const getWebGTFSImportBudgetBytes = getDuckDBWasmImportLimitBytes
 
@@ -445,6 +536,7 @@ export const createGTFSWebImportPlan = (
   }
 
   const selectedSizes = getSelectedSizes(validation.files, selection, sourceSizeBytes)
+  const availableSet = new Set(availableFiles.filter(isUsedFile))
 
   const files = USED_FILES.map((name) => {
     const file = filesByName.get(name)
@@ -458,15 +550,36 @@ export const createGTFSWebImportPlan = (
       recommended: normalizedRecommended[name],
       sizeBytes,
       estimatedBytes: file ? getEstimatedFileImportBytes(file) : 0,
-      dependencies: GTFS_IMPORT_DEPENDENCIES[name],
-      dependents: getGTFSImportDependents(name),
+      dependencies: importDependenciesOf(name, availableSet),
+      dependents: importDependentsOf(name, availableSet),
     }
   })
+
+  // The Validation column: no dependency rules, its own memory check.
+  const validatedFiles = files
+    .filter((file) => file.available)
+    .map((file) => ({ name: file.name, sizeBytes: file.sizeBytes }))
+  const budgetBytes = getValidationMemoryBudgetBytes()
+  const everything = checkValidationMemory(validatedFiles, budgetBytes)
+  const recommendedValidation = new Set(recommendedValidationFiles(validatedFiles, budgetBytes))
+  const validationPlan: GTFSValidationPlan = {
+    estimatedBytes: everything.estimatedBytes,
+    budgetBytes,
+    shouldLimit: !everything.fits,
+    recommendedSelection: Object.fromEntries(
+      files.map((file) => [file.name, recommendedValidation.has(file.name)]),
+    ),
+    recommendedEstimatedBytes: checkValidationMemory(
+      validatedFiles.filter((file) => recommendedValidation.has(file.name)),
+      budgetBytes,
+    ).estimatedBytes,
+  }
 
   return {
     files,
     selection,
     recommendedSelection: normalizedRecommended,
+    validation: validationPlan,
     shouldLimit: selectedSizes.selectedEstimatedBytes > duckdbWasmLimitBytes,
     sourceSizeBytes,
     selectedSizeBytes: selectedSizes.selectedSizeBytes,
@@ -498,11 +611,41 @@ export const prepareGTFSZipForWebImport = async (
   }
 }
 
-export const isLikelyDuckDBMemoryError = (error: unknown): boolean => {
-  const message = error instanceof Error ? error.message : String(error)
-  return /out of memory|memory access out of bounds|allocation failed|cannot enlarge memory|wasm memory|array buffer allocation|maximum call stack|worker.*terminated/i.test(
-    message,
+export { isLikelyDuckDBMemoryError }
+
+// The bytes of one GTFS file from an analysed zip, by its base name, read the way registerGTFSFiles
+// reads them.
+export async function readGTFSZipFile(
+  validation: ValidationResult,
+  fileName: string,
+): Promise<ArrayBuffer> {
+  const zip = validation.zipSource || validation.zip
+  if (!zip) throw new Error("ZIP file not available from validation")
+  if ("getFileBuffer" in zip) return await zip.getFileBuffer(fileName)
+  const entry = Object.values(zip.files).find(
+    (candidate) => !candidate.dir && zipEntryName(candidate.name) === fileName,
   )
+  if (!entry) throw new Error(`${fileName} is not in the ZIP file`)
+  return await entry.async("arraybuffer")
+}
+
+// The same file as a Blob (see registerGTFSFiles).
+export async function readGTFSZipBlob(
+  validation: ValidationResult,
+  fileName: string,
+): Promise<Blob> {
+  const zip = validation.zipSource || validation.zip
+  if (!zip) throw new Error("ZIP file not available from validation")
+  if ("getFileBuffer" in zip) {
+    return zip.getFileBlob
+      ? await zip.getFileBlob(fileName)
+      : new Blob([await zip.getFileBuffer(fileName)])
+  }
+  const entry = Object.values(zip.files).find(
+    (candidate) => !candidate.dir && zipEntryName(candidate.name) === fileName,
+  )
+  if (!entry) throw new Error(`${fileName} is not in the ZIP file`)
+  return await entry.async("blob")
 }
 
 export async function validateGTFSZip(
@@ -696,15 +839,19 @@ export async function registerGTFSFiles(
 
       const zipEntry = zipEntriesByName.get(fileName)
       if (zipEntry && !("dir" in zipEntry && zipEntry.dir)) {
-        const arrayBuffer =
+        // As a Blob that DuckDB reads in slices while it imports (BROWSER_FILEREADER): the file's
+        // bytes stay out of DuckDB-WASM's memory, which then holds only the tables. A registered
+        // buffer is copied into that memory first, and big feeds ran out of it.
+        const blob =
           "getFileBuffer" in zip
-            ? await zip.getFileBuffer(fileName)
-            : await (zipEntry as JSZip.JSZipObject).async("arraybuffer")
-        const uint8Array = new Uint8Array(arrayBuffer)
+            ? zip.getFileBlob
+              ? await zip.getFileBlob(fileName)
+              : new Blob([await zip.getFileBuffer(fileName)])
+            : await (zipEntry as JSZip.JSZipObject).async("blob")
 
-        await db.registerFileBuffer(fileName, uint8Array)
+        await db.registerFileHandle(fileName, blob, DuckDBDataProtocol.BROWSER_FILEREADER, true)
 
-        const sizeMB = (arrayBuffer.byteLength / 1024 / 1024).toFixed(2)
+        const sizeMB = (blob.size / 1024 / 1024).toFixed(2)
         logger.log(`  Registered ${fileName} (${sizeMB} MB)`)
       }
     }
@@ -778,7 +925,8 @@ export async function runIngestion(
       // spatial not available — skip geom columns
     }
 
-    onProgress?.({ percent: 90, message: "Validating data...", step: "complete" })
+    // "Checking", not "Validating": the GTFS validation is a separate step with its own messages.
+    onProgress?.({ percent: 90, message: "Checking data...", step: "complete" })
 
     const availability = await fetchGTFSDataAvailability(conn)
 

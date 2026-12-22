@@ -1,6 +1,7 @@
 import { createContext, useContext, type ReactNode } from "react"
 import { PathwayFlowEditor } from "@/components/pathways/PathwayFlowEditor"
 import type { PathwayFlowEditorProps, ViewMode } from "@/components/pathways/PathwayFlowEditor"
+import { StationStatus } from "@/client/ValidationReport/SubjectStatus"
 
 export type FlowViewBaseProps = Omit<PathwayFlowEditorProps, "viewMode">
 
@@ -40,6 +41,13 @@ export default function FlowView({ pathwayData, viewMode, ...props }: FlowViewPr
           No pathways exist for this station yet. Use the flow editor below to create nodes and
           connections.
         </div>
+      ) : null}
+
+      {/* With nothing selected in the flow, the station's status: its parts and every pathway with an
+          end among them, also one the flow cannot draw (an end that is not a stop of the feed, or is
+          the station). A selected node or pathway has its own status in its panel. */}
+      {props.parentStationId && !props.selectedNodeId && !props.selectedPathwayId ? (
+        <StationStatus stationId={String(props.parentStationId)} />
       ) : null}
 
       <PathwayFlowEditor {...props} pathwayData={pathwayData} viewMode={viewMode} />

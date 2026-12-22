@@ -45,6 +45,12 @@ export interface TripMapProps {
   heightClassName?: string
   highlightedSegmentRange?: { fromStopIdx: number; toStopIdx: number }
   highlightedSegmentColor?: [number, number, number, number]
+  // A view that fits the points, given by the caller: used instead of the macro's fit_zoom, which
+  // fills about 415 px and leaves a tall, narrow trip (an 84 km section) running off a 384 px map.
+  fitTo?: {
+    viewState: { longitude: number; latitude: number; zoom: number; pitch: number; bearing: number }
+    boundBox: [number[], number[]]
+  }
   editable?: boolean
   onDeleteStop?: (stopIdx: number) => void
   onRestoreStop?: (stopIdx: number) => void

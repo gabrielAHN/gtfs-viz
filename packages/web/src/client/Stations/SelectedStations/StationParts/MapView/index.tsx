@@ -21,6 +21,7 @@ import { BiReset } from "react-icons/bi"
 
 import MapSection from "./MapSection"
 import MapClickPopup from "@/components/maps/MapClickPopup"
+import { StopStatus } from "@/client/ValidationReport/SubjectStatus"
 import MapContainer from "@/components/maps/MapContainer"
 import MapLegend from "@/components/maps/MapLegend"
 import { createStationsTable, createStopsView } from "@/lib/extensions"
@@ -129,6 +130,7 @@ function PartsMap({ data, setOpen, ClickInfo, setClickInfo, externalViewState })
       borderColor={rgbToHex(getStopColor(clickData.location_type_name, theme) || [59, 130, 246])}
       columns={["stop_id", "stop_lon", "stop_lat", "location_type_name", "wheelchair_status"]}
       columnNames={["Stop Id", "Stop Lon", "Stop Lat", "Location Type", "Wheelchair Boarding"]}
+      details={<StopStatus stopId={String(clickData.stop_id)} />}
       actions={
         <TooltipProvider delayDuration={300}>
           <div className="space-y-2">

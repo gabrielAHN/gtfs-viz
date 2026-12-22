@@ -1,6 +1,21 @@
 import { Link } from "@tanstack/react-router"
 import { EditIndicator } from "@/components/ui/EditIndicator"
 import type { TripStopTime, TripInfo } from "@/lib/tripUtils"
+import { cn } from "@/lib/utils"
+import { BAR, MarkIcon, RING, markClass, type Mark } from "@/client/Trips/AllTrips/NoticeMarks"
+
+// A row a notice marks: a ring and a left bar in the severity's colour, the icon by its number, and
+// no hover background (hover never changes a marked row's colours).
+const rowMarkProps = (mark: Mark | undefined, sequence: number | string | undefined) =>
+  mark
+    ? {
+        "data-notice-highlight": mark.code,
+        "data-notice-mark": "stop-time",
+        "data-stop-sequence": sequence === undefined ? undefined : String(sequence),
+        className: cn("border-t scroll-mt-24", markClass(mark.severity)),
+        style: RING,
+      }
+    : { className: "border-t hover:bg-muted/50" }
 
 const combinedEditStatus = (
   current?: TripStopTime["edit_status"],
@@ -10,9 +25,11 @@ const combinedEditStatus = (
 export function TripStopSequence({
   stopTimes,
   view = "stops",
+  marks,
 }: {
   stopTimes: TripStopTime[]
   view?: "stops" | "stations"
+  marks?: ReadonlyMap<number, Mark>
 }) {
   if (view === "stations") {
     const grouped: Array<{
@@ -24,8 +41,11 @@ export function TripStopSequence({
       arrival_time: string
       departure_time: string
       edit_status?: TripStopTime["edit_status"]
+      mark?: Mark
+      first_sequence?: number
     }> = []
-    for (const st of stopTimes) {
+    stopTimes.forEach((st, index) => {
+      const mark = marks?.get(index)
       const hasParent =
         st.parent_station && st.parent_station !== "" && st.parent_station !== st.stop_id
       const isStationType = st.location_type_name === "Station"
@@ -36,6 +56,10 @@ export function TripStopSequence({
         last.stop_count++
         last.departure_time = st.departure_time || last.departure_time
         last.edit_status = combinedEditStatus(last.edit_status, st.edit_status)
+        if (mark && !last.mark) {
+          last.mark = mark
+          last.first_sequence = st.stop_sequence
+        }
       } else
         grouped.push({
           station_name: name,
@@ -46,8 +70,10 @@ export function TripStopSequence({
           arrival_time: st.arrival_time || "",
           departure_time: st.departure_time || "",
           edit_status: st.edit_status,
+          mark,
+          first_sequence: mark ? st.stop_sequence : undefined,
         })
-    }
+    })
     return (
       <div className="rounded-md border shadow-sm overflow-hidden">
         <div className="overflow-auto max-h-[60vh]">
@@ -63,9 +89,13 @@ export function TripStopSequence({
             <tbody>
               {grouped.length > 0 ? (
                 grouped.map((g, i) => (
-                  <tr key={i} className="border-t hover:bg-muted/50">
-                    <td className="px-3 py-2 text-muted-foreground">
+                  <tr key={i} {...rowMarkProps(g.mark, g.first_sequence)}>
+                    <td
+                      className="px-3 py-2 text-muted-foreground"
+                      style={g.mark ? BAR : undefined}
+                    >
                       <span className="flex items-center gap-1">
+                        {g.mark && <MarkIcon mark={g.mark} />}
                         <EditIndicator status={g.edit_status} className="h-3.5 w-3.5" />
                         {g.sequence}
                       </span>
@@ -100,7 +130,9 @@ export function TripStopSequence({
                         </span>
                       ) : null}
                     </td>
-                    <td className="px-3 py-2">{g.arrival_time || "\u2014"}</td>
+                    <td className="px-3 py-2" data-notice-text={g.mark ? "" : undefined}>
+                      {g.arrival_time || "\u2014"}
+                    </td>
                     <td className="px-3 py-2">{g.departure_time || "\u2014"}</td>
                   </tr>
                 ))
@@ -139,10 +171,12 @@ export function TripStopSequence({
                 const stationId = hasParent ? st.parent_station : undefined
                 const linkClass =
                   "inline-flex items-center rounded px-1.5 py-0.5 hover:bg-primary/10 text-primary/80 transition-colors"
+                const mark = marks?.get(i)
                 return (
-                  <tr key={i} className="border-t hover:bg-muted/50">
-                    <td className="px-3 py-2 text-muted-foreground">
+                  <tr key={i} {...rowMarkProps(mark, st.stop_sequence ?? i + 1)}>
+                    <td className="px-3 py-2 text-muted-foreground" style={mark ? BAR : undefined}>
                       <span className="flex items-center gap-1">
+                        {mark && <MarkIcon mark={mark} />}
                         <EditIndicator status={st.edit_status} className="h-3.5 w-3.5" />
                         {st.stop_sequence ?? i + 1}
                       </span>
@@ -177,7 +211,9 @@ export function TripStopSequence({
                     <td className="px-3 py-2 text-muted-foreground text-xs">
                       {st.stop_id || "\u2014"}
                     </td>
-                    <td className="px-3 py-2">{st.arrival_time || "\u2014"}</td>
+                    <td className="px-3 py-2" data-notice-text={mark ? "" : undefined}>
+                      {st.arrival_time || "\u2014"}
+                    </td>
                     <td className="px-3 py-2">{st.departure_time || "\u2014"}</td>
                     <td className="px-3 py-2 text-muted-foreground text-xs">
                       {stationId ? (

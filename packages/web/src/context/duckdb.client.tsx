@@ -23,6 +23,7 @@ export const DuckDBProvider: FC<{ children: ReactNode }> = ({ children }) => {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [cliProfile] = useState(() => getCliNativeLaunchProfile())
+  const [cliFeedName, setCliFeedName] = useState<string | null>(null)
   const [dbInstance, setDbInstance] = useState<any>(null)
   const [connInstance, setConnInstance] = useState<any>(null)
   const [loading, setLoading] = useState<boolean>(true)
@@ -83,6 +84,9 @@ export const DuckDBProvider: FC<{ children: ReactNode }> = ({ children }) => {
     setLoading(true)
     if (cliProfile) {
       const dataset = await fetchCliNativeDataset(cliProfile)
+      // gtfs-tools' /dataset names the zip it imported (fileName), which the header shows.
+      const fileName = (dataset as { fileName?: unknown }).fileName
+      setCliFeedName(typeof fileName === "string" ? fileName : null)
       setConnInstance(createCliNativeConnection(cliProfile, dataset.extensionRepository))
       setDbInstance({ __gtfsVizCliNative: true })
       setInitialized(dataset.status === "ready")
@@ -428,6 +432,7 @@ export const DuckDBProvider: FC<{ children: ReactNode }> = ({ children }) => {
         conn: connInstance,
         loading,
         isCliLaunch: Boolean(cliProfile),
+        cliFeedName,
         initialized,
         setInitialized,
         hasStations,

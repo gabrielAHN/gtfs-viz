@@ -8,12 +8,14 @@ import PageFooter from "@/components/PageFooter"
 import { EditIndicator } from "@/components/ui/EditIndicator"
 import { useDuckDB } from "@/context/duckdb.client"
 import RouteService from "@/client/Routes/SelectedRoutes/RouteService"
+import ServicePanel from "@/client/Routes/SelectedRoutes/RouteService/ServicePanel"
 import { getRouteTypeColor } from "@/client/Routes/routeTypeColors"
 import {
   fetchServiceRouteInfoData,
   fetchServiceRouteServicesData,
 } from "@/lib/duckdb/DataFetching/fetchRouteData"
 import { tablePaginationSearch } from "@/lib/tablePagination"
+import { serviceRouteRedirect } from "@/lib/serviceRouteAccess"
 
 type RouteServiceSearchParams = {
   selectedRouteId?: string
@@ -38,13 +40,9 @@ export const Route = createFileRoute("/_layout/routes/service")({
   },
   beforeLoad: ({ search }) => {
     if (isCliSession()) return
-    const hasTrips = sessionStorage.getItem("gtfs_has_trips") === "true"
-    if (!hasTrips) {
-      throw redirect({
-        to: "/routes/info",
-        search: { selectedRouteId: (search as any).selectedRouteId },
-      })
-    }
+    // No trips: Info, except a service on its own (a calendar notice about one of its services).
+    const to = serviceRouteRedirect(search, sessionStorage.getItem("gtfs_has_trips") === "true")
+    if (to) throw redirect(to)
   },
 })
 
@@ -91,6 +89,11 @@ function RouteServicePage() {
     enabled: !!conn && !!routeId && initialized,
     retry: false,
   })
+
+  // A service with no route (a calendar notice about a service no trip uses): its own panel.
+  if (!routeId && search.selectedServiceId) {
+    return <ServicePanel serviceId={search.selectedServiceId} />
+  }
 
   if (!routeId) {
     return (

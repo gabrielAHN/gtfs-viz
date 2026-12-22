@@ -1,0 +1,298 @@
+{
+  "duckdbLimitBytes": 3500000000,
+  "baseBytes": 40000000.0,
+  "multipliers": {
+    "stop_times.txt": 5.4,
+    "shapes.txt": 3.7,
+    "other": 5.0
+  },
+  "shapesWithStopTimes": 36.2,
+  "kRange": [24.14339939868138, 48.17436613894856],
+  "sets": [
+    {
+      "name": "bart",
+      "passed": true,
+      "sizes": {
+        "routes.txt": 1638,
+        "stops.txt": 33879,
+        "trips.txt": 535261,
+        "stop_times.txt": 3818087,
+        "shapes.txt": 1503640,
+        "calendar.txt": 958,
+        "calendar_dates.txt": 993
+      }
+    },
+    {
+      "name": "mbta-no-stop-times",
+      "passed": true,
+      "sizes": {
+        "calendar.txt": 20443,
+        "stops.txt": 1565851,
+        "calendar_dates.txt": 14113,
+        "shapes.txt": 19890809,
+        "routes.txt": 63406,
+        "pathways.txt": 1631967,
+        "trips.txt": 17390384
+      }
+    },
+    {
+      "name": "nyc-subway",
+      "passed": true,
+      "sizes": {
+        "stops.txt": 63365,
+        "routes.txt": 10900,
+        "calendar.txt": 208,
+        "calendar_dates.txt": 219,
+        "trips.txt": 1573410,
+        "shapes.txt": 5055605,
+        "stop_times.txt": 36733358
+      }
+    },
+    {
+      "name": "budapest-no-stop-times",
+      "passed": true,
+      "sizes": {
+        "pathways.txt": 17773,
+        "calendar_dates.txt": 230186,
+        "stops.txt": 368173,
+        "routes.txt": 31197,
+        "trips.txt": 20490838,
+        "shapes.txt": 25153265
+      }
+    },
+    {
+      "name": "paris-no-stop-times-no-shapes",
+      "passed": true,
+      "sizes": {
+        "routes.txt": 104860,
+        "calendar_dates.txt": 41886,
+        "calendar.txt": 39989,
+        "pathways.txt": 635433,
+        "stops.txt": 5093639,
+        "trips.txt": 47486751
+      }
+    },
+    {
+      "name": "cta-no-stop-times",
+      "passed": true,
+      "sizes": {
+        "routes.txt": 10935,
+        "calendar.txt": 5085,
+        "calendar_dates.txt": 1605,
+        "stops.txt": 1283592,
+        "trips.txt": 6079921,
+        "shapes.txt": 52681223
+      }
+    },
+    {
+      "name": "san-diego",
+      "passed": true,
+      "sizes": {
+        "calendar.txt": 8425,
+        "routes.txt": 14193,
+        "stops.txt": 426561,
+        "trips.txt": 3794397,
+        "shapes.txt": 10317471,
+        "calendar_dates.txt": 5262,
+        "stop_times.txt": 69093034
+      }
+    },
+    {
+      "name": "mta-brooklyn-bus",
+      "passed": true,
+      "sizes": {
+        "routes.txt": 29513,
+        "stops.txt": 276542,
+        "calendar.txt": 1835,
+        "calendar_dates.txt": 12211,
+        "shapes.txt": 3041993,
+        "trips.txt": 5693963,
+        "stop_times.txt": 155350633
+      }
+    },
+    {
+      "name": "paris-no-stop-times",
+      "passed": true,
+      "sizes": {
+        "routes.txt": 104860,
+        "pathways.txt": 635433,
+        "calendar.txt": 39989,
+        "calendar_dates.txt": 41886,
+        "stops.txt": 5093639,
+        "trips.txt": 47486751,
+        "shapes.txt": 131575527
+      }
+    },
+    {
+      "name": "mbta",
+      "passed": true,
+      "sizes": {
+        "routes.txt": 63406,
+        "pathways.txt": 1631967,
+        "stops.txt": 1565851,
+        "calendar_dates.txt": 14113,
+        "calendar.txt": 20443,
+        "trips.txt": 17390384,
+        "shapes.txt": 19890809,
+        "stop_times.txt": 251798426
+      }
+    },
+    {
+      "name": "paris-st250-no-shapes",
+      "passed": true,
+      "sizes": {
+        "routes.txt": 104860,
+        "calendar.txt": 39989,
+        "pathways.txt": 635433,
+        "calendar_dates.txt": 41886,
+        "stops.txt": 5093639,
+        "trips.txt": 47486751,
+        "stop_times.txt": 249999987
+      }
+    },
+    {
+      "name": "cta-no-shapes",
+      "passed": true,
+      "sizes": {
+        "routes.txt": 10935,
+        "calendar.txt": 5085,
+        "calendar_dates.txt": 1605,
+        "stops.txt": 1283592,
+        "trips.txt": 6079921,
+        "stop_times.txt": 362272218
+      }
+    },
+    {
+      "name": "budapest-no-shapes",
+      "passed": true,
+      "sizes": {
+        "stops.txt": 368173,
+        "pathways.txt": 17773,
+        "routes.txt": 31197,
+        "calendar_dates.txt": 230186,
+        "trips.txt": 20490838,
+        "stop_times.txt": 379536942
+      }
+    },
+    {
+      "name": "paris-st350-no-shapes",
+      "passed": true,
+      "sizes": {
+        "routes.txt": 104860,
+        "calendar.txt": 39989,
+        "pathways.txt": 635433,
+        "calendar_dates.txt": 41886,
+        "stops.txt": 5093639,
+        "trips.txt": 47486751,
+        "stop_times.txt": 349999886
+      }
+    },
+    {
+      "name": "cta",
+      "passed": false,
+      "sizes": {
+        "routes.txt": 10935,
+        "calendar.txt": 5085,
+        "stops.txt": 1283592,
+        "calendar_dates.txt": 1605,
+        "trips.txt": 6079921,
+        "shapes.txt": 52681223,
+        "stop_times.txt": 362272218
+      }
+    },
+    {
+      "name": "budapest",
+      "passed": true,
+      "sizes": {
+        "routes.txt": 31197,
+        "stops.txt": 368173,
+        "pathways.txt": 17773,
+        "calendar_dates.txt": 230186,
+        "trips.txt": 20490838,
+        "shapes.txt": 25153265,
+        "stop_times.txt": 379536942
+      }
+    },
+    {
+      "name": "paris-st250",
+      "passed": false,
+      "sizes": {
+        "routes.txt": 104860,
+        "pathways.txt": 635433,
+        "calendar.txt": 39989,
+        "calendar_dates.txt": 41886,
+        "stops.txt": 5093639,
+        "trips.txt": 47486751,
+        "shapes.txt": 131575527,
+        "stop_times.txt": 249999987
+      }
+    },
+    {
+      "name": "paris-st450-no-shapes",
+      "passed": true,
+      "sizes": {
+        "routes.txt": 104860,
+        "pathways.txt": 635433,
+        "calendar.txt": 39989,
+        "calendar_dates.txt": 41886,
+        "stops.txt": 5093639,
+        "trips.txt": 47486751,
+        "stop_times.txt": 449999931
+      }
+    },
+    {
+      "name": "paris-st350",
+      "passed": false,
+      "sizes": {
+        "routes.txt": 104860,
+        "pathways.txt": 635433,
+        "calendar.txt": 39989,
+        "calendar_dates.txt": 41886,
+        "stops.txt": 5093639,
+        "trips.txt": 47486751,
+        "shapes.txt": 131575527,
+        "stop_times.txt": 349999886
+      }
+    },
+    {
+      "name": "paris-st450",
+      "passed": false,
+      "sizes": {
+        "routes.txt": 104860,
+        "pathways.txt": 635433,
+        "calendar.txt": 39989,
+        "calendar_dates.txt": 41886,
+        "stops.txt": 5093639,
+        "trips.txt": 47486751,
+        "shapes.txt": 131575527,
+        "stop_times.txt": 449999931
+      }
+    },
+    {
+      "name": "paris",
+      "passed": false,
+      "sizes": {
+        "routes.txt": 104860,
+        "pathways.txt": 635433,
+        "calendar.txt": 39989,
+        "calendar_dates.txt": 41886,
+        "stops.txt": 5093639,
+        "trips.txt": 47486751,
+        "shapes.txt": 131575527,
+        "stop_times.txt": 808935511
+      }
+    }
+  ],
+  "feeds": {
+    "paris": {
+      "stops.txt": 5093639,
+      "pathways.txt": 635433,
+      "routes.txt": 104860,
+      "trips.txt": 47486751,
+      "stop_times.txt": 808935511,
+      "shapes.txt": 131575527,
+      "calendar.txt": 39989,
+      "calendar_dates.txt": 41886
+    }
+  }
+}

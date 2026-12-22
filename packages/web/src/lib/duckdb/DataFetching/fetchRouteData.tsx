@@ -1,14 +1,37 @@
-import { executeQuery, escapeSql } from "@/lib/duckdb/QueryHelper"
+import { executeQuery, escapeSql, formatSqlValue } from "@/lib/duckdb/QueryHelper"
 
 import {
   insertTableRow,
   deleteEditRow,
   refreshMaterializedTable,
 } from "@/lib/duckdb/DataEditing/insertData"
+import {
+  markCalendarDatesDeleted,
+  markStopTimesDeleted,
+} from "@/lib/duckdb/DataEditing/deleteCascade"
 import { logger } from "@/lib/logger"
+import { notifyEditsChanged } from "@/lib/duckdb/DataEditing/editsState"
+import type { RecheckSeeds } from "@/lib/gtfs-validation/recheck"
 import { markPersistedStopTimeEdits } from "@/lib/tripUtils"
 import { queryWithSpatial } from "@/lib/cli/nativeDuckDb"
 import { getPathfindingFunctions } from "./pathways/hybridPathfinding"
+
+// The recheck loads on the first save: the route queries here are also used (and tested) without
+// the validation modules. Every save here writes Edit tables (calendar, trips, stop_times and the
+// delete cascades), so the header reads its has-edits state again as soon as the writes are done,
+// before the recheck.
+const withRecheck = async <T,>(
+  conn: any,
+  seeds: RecheckSeeds,
+  write: () => Promise<T>,
+): Promise<T> =>
+  (await import("@/lib/gtfs-validation/recheck")).withRecheck(conn, seeds, async () => {
+    try {
+      return await write()
+    } finally {
+      notifyEditsChanged()
+    }
+  })
 
 export const fetchRouteData = async (props) => {
   const { conn, StationView } = props
@@ -251,6 +274,62 @@ export const fetchServiceRouteServicesData = async (conn: any, routeId: string) 
   )
 }
 
+// One service by id, whether or not a trip (or a route) uses it: the columns of the services table
+// (fetchServiceRouteServicesData) without a route, and the number of trips and of routes that use it.
+// null when the feed has no such service in calendar.txt or calendar_dates.txt.
+export const fetchServiceByIdData = async (conn: any, serviceId: string) => {
+  try {
+    await ensureServiceTables(conn)
+  } catch {
+    /* tables may already exist */
+  }
+  const rows = await executeQuery(
+    conn,
+    `
+      WITH date_summary AS (
+        SELECT service_id,
+               SUM(CASE WHEN exception_type = 1 THEN 1 ELSE 0 END) AS added_dates,
+               SUM(CASE WHEN exception_type = 2 THEN 1 ELSE 0 END) AS removed_dates,
+               MIN(date) AS first_exception_date,
+               MAX(date) AS last_exception_date,
+               STRING_AGG(date, ',') FILTER (WHERE exception_type = 1) AS added_exception_dates,
+               STRING_AGG(date, ',') FILTER (WHERE exception_type = 2) AS removed_exception_dates
+        FROM calendar_dates
+        WHERE service_id = '${escapeSql(serviceId)}'
+        GROUP BY service_id
+      ),
+      usage AS (
+        SELECT COUNT(DISTINCT trip_id) AS trip_count, COUNT(DISTINCT route_id) AS route_count
+        FROM TripsView
+        WHERE service_id = '${escapeSql(serviceId)}'
+      )
+      SELECT '${escapeSql(serviceId)}' AS service_id,
+             usage.trip_count, usage.route_count,
+             COALESCE(c.monday, 0) AS monday,
+             COALESCE(c.tuesday, 0) AS tuesday,
+             COALESCE(c.wednesday, 0) AS wednesday,
+             COALESCE(c.thursday, 0) AS thursday,
+             COALESCE(c.friday, 0) AS friday,
+             COALESCE(c.saturday, 0) AS saturday,
+             COALESCE(c.sunday, 0) AS sunday,
+             c.start_date, c.end_date,
+             COALESCE(ds.added_dates, 0) AS added_dates,
+             COALESCE(ds.removed_dates, 0) AS removed_dates,
+             ds.first_exception_date,
+             ds.last_exception_date,
+             ds.added_exception_dates,
+             ds.removed_exception_dates,
+             (c.service_id IS NOT NULL OR ds.service_id IS NOT NULL) AS found
+      FROM usage
+      LEFT JOIN CalendarView c ON c.service_id = '${escapeSql(serviceId)}'
+      LEFT JOIN date_summary ds ON ds.service_id = '${escapeSql(serviceId)}'
+      LIMIT 1
+    `,
+  )
+  const row = rows[0]
+  return row && row.found ? row : null
+}
+
 export const fetchServiceRouteTripsForServiceData = async (
   conn: any,
   routeId: string,
@@ -354,7 +433,7 @@ export const fetchAllTripsData = async (conn: any) => {
   return executeQuery(conn, "SELECT * FROM TripsTable")
 }
 
-export const saveCalendarEdit = async (
+const saveCalendarEditWrites = async (
   conn: any,
   data: {
     service_id: string
@@ -397,7 +476,7 @@ export const saveCalendarEdit = async (
   await refreshMaterializedTable(conn, "CalendarTable")
 }
 
-export const deleteCalendar = async (conn: any, serviceId: string) => {
+const deleteCalendarWrites = async (conn: any, serviceId: string) => {
   const id = serviceId.replace(/'/g, "''")
   await conn.query(`DELETE FROM EditCalendarTable WHERE service_id = '${id}'`)
   await conn.query(`INSERT INTO EditCalendarTable (row_id, service_id, monday, tuesday, wednesday, thursday, friday, saturday, sunday, start_date, end_date, status)
@@ -405,7 +484,7 @@ export const deleteCalendar = async (conn: any, serviceId: string) => {
   await refreshMaterializedTable(conn, "CalendarTable")
 }
 
-export const saveTripEdit = async (
+const saveTripEditWrites = async (
   conn: any,
   data: {
     trip_id: string
@@ -419,26 +498,41 @@ export const saveTripEdit = async (
 ) => {
   const tid = data.trip_id.replace(/'/g, "''")
   let status = "new"
+  // The trip form edits the headsign, direction and shape; the trip's other columns are kept as the
+  // trip has them now (its earlier edit, else the imported row), not written as NULL.
+  let kept: Record<string, unknown> = {}
   if (!isNew) {
     const existing = await executeQuery(
       conn,
-      `SELECT status FROM EditTripsTable WHERE trip_id = '${tid}'`,
+      `SELECT status, trip_short_name, block_id, wheelchair_accessible, bikes_allowed
+       FROM EditTripsTable WHERE trip_id = '${tid}'`,
     )
     const prevStatus = existing.length > 0 ? String(existing[0].status) : null
     status = prevStatus === "new" ? "new edit" : "edit"
+    if (existing.length > 0 && prevStatus !== "deleted") {
+      kept = existing[0]
+    } else {
+      const imported = await executeQuery(
+        conn,
+        `SELECT trip_short_name, block_id, wheelchair_accessible, bikes_allowed
+         FROM trips WHERE trip_id = '${tid}'`,
+      )
+      kept = imported[0] ?? {}
+    }
     await conn.query(`DELETE FROM EditTripsTable WHERE trip_id = '${tid}'`)
   }
+  const keep = (column: string) => formatSqlValue(kept[column] ?? null)
   await conn.query(`
     INSERT INTO EditTripsTable (row_id, route_id, service_id, trip_id, trip_headsign, trip_short_name, direction_id, block_id, shape_id, wheelchair_accessible, bikes_allowed, status)
     VALUES ('edit_${tid}', '${data.route_id.replace(/'/g, "''")}', '${data.service_id.replace(/'/g, "''")}', '${tid}',
             ${data.trip_headsign ? `'${data.trip_headsign.replace(/'/g, "''")}'` : "NULL"},
-            NULL, ${data.direction_id != null ? Number(data.direction_id) : "NULL"}, NULL, ${data.shape_id ? `'${data.shape_id.replace(/'/g, "''")}'` : "NULL"},
-            NULL, NULL, '${status}')
+            ${keep("trip_short_name")}, ${data.direction_id != null ? Number(data.direction_id) : "NULL"}, ${keep("block_id")}, ${data.shape_id ? `'${data.shape_id.replace(/'/g, "''")}'` : "NULL"},
+            ${keep("wheelchair_accessible")}, ${keep("bikes_allowed")}, '${status}')
   `)
   await refreshMaterializedTable(conn, "TripsTable")
 }
 
-export const deleteTrip = async (conn: any, tripId: string) => {
+const deleteTripWrites = async (conn: any, tripId: string) => {
   const tid = tripId.replace(/'/g, "''")
   await conn.query(`DELETE FROM EditTripsTable WHERE trip_id = '${tid}'`)
   await conn.query(`INSERT INTO EditTripsTable (row_id, route_id, service_id, trip_id, status)
@@ -453,7 +547,7 @@ export const fetchTripsTimeBounds = async (conn: any) => {
   return { minTime: Number(row.min_time), maxTime: Number(row.max_time) }
 }
 
-export const saveStopTimesEdits = async (
+const saveStopTimesEditsWrites = async (
   conn: any,
   tripId: string,
   stops: Array<{
@@ -1213,7 +1307,7 @@ export const fetchTripsForService = async (conn: any, serviceId: string) => {
   )
 }
 
-export const deleteServiceCascade = async (conn: any, serviceId: string, routeId: string) => {
+const deleteServiceCascadeWrites = async (conn: any, serviceId: string, routeId: string) => {
   const esc = serviceId.replace(/'/g, "''")
   const tripsForService = await executeQuery(
     conn,
@@ -1224,39 +1318,79 @@ export const deleteServiceCascade = async (conn: any, serviceId: string, routeId
     const rid = String(t.route_id || routeId).replace(/'/g, "''")
     const sid = String(t.service_id || serviceId).replace(/'/g, "''")
     // Mark stop times as deleted
-    await conn.query(`DELETE FROM EditStopTimesTable WHERE trip_id = '${tid}'`)
-    try {
-      await conn.query(`
-        INSERT INTO EditStopTimesTable (row_id, trip_id, stop_sequence, stop_id, arrival_time, departure_time, status)
-        SELECT 'del_' || CAST(row_id AS VARCHAR), trip_id, stop_sequence, stop_id, arrival_time, departure_time, 'deleted'
-        FROM stop_times WHERE trip_id = '${tid}'
-      `)
-    } catch {
-      /* stop_times may not exist */
-    }
+    await markStopTimesDeleted(conn, [String(t.trip_id)])
     // Mark trip as deleted
     await conn.query(`DELETE FROM EditTripsTable WHERE trip_id = '${tid}'`)
     await conn.query(
       `INSERT INTO EditTripsTable (row_id, route_id, service_id, trip_id, status) VALUES ('del_${tid}', '${rid}', '${sid}', '${tid}', 'deleted')`,
     )
   }
-  await deleteCalendar(conn, serviceId)
+  await markCalendarDatesDeleted(conn, serviceId)
+  await deleteCalendarWrites(conn, serviceId)
   await refreshMaterializedTable(conn, "TripsTable")
 }
 
-export const deleteTripCascade = async (conn: any, tripId: string) => {
-  const tid = tripId.replace(/'/g, "''")
-  // Remove any existing edit rows for this trip's stop times
-  await conn.query(`DELETE FROM EditStopTimesTable WHERE trip_id = '${tid}'`)
-  // Insert "deleted" markers for all original stop times
-  try {
-    await conn.query(`
-      INSERT INTO EditStopTimesTable (row_id, trip_id, stop_sequence, stop_id, arrival_time, departure_time, status)
-      SELECT 'del_' || CAST(row_id AS VARCHAR), trip_id, stop_sequence, stop_id, arrival_time, departure_time, 'deleted'
-      FROM stop_times WHERE trip_id = '${tid}'
-    `)
-  } catch {
-    /* stop_times table may not exist */
-  }
-  await deleteTrip(conn, tripId)
+const deleteTripCascadeWrites = async (conn: any, tripId: string) => {
+  await markStopTimesDeleted(conn, [tripId])
+  await deleteTripWrites(conn, tripId)
 }
+
+// The saves above, each rechecking the stored validation for what it touched (the trip, its old and
+// new stops, route, service and shape are read before and after the writes in
+// gtfs-validation/recheck.ts).
+export const saveCalendarEdit = (
+  conn: any,
+  data: Parameters<typeof saveCalendarEditWrites>[1],
+  isNew: boolean,
+) =>
+  withRecheck(conn, { services: [data.service_id] }, () =>
+    saveCalendarEditWrites(conn, data, isNew),
+  )
+
+export const deleteCalendar = (conn: any, serviceId: string) =>
+  withRecheck(conn, { services: [serviceId] }, () => deleteCalendarWrites(conn, serviceId))
+
+export const saveTripEdit = (
+  conn: any,
+  data: Parameters<typeof saveTripEditWrites>[1],
+  isNew: boolean,
+) =>
+  withRecheck(
+    conn,
+    {
+      trips: [data.trip_id],
+      routes: [data.route_id],
+      services: [data.service_id],
+      shapes: [data.shape_id],
+    },
+    () => saveTripEditWrites(conn, data, isNew),
+  )
+
+export const deleteTrip = (conn: any, tripId: string) =>
+  withRecheck(conn, { trips: [tripId] }, () => deleteTripCascadeWrites(conn, tripId))
+
+export const saveStopTimesEdits = (
+  conn: any,
+  tripId: string,
+  stops: Parameters<typeof saveStopTimesEditsWrites>[2],
+  rerouteMetadata?: Parameters<typeof saveStopTimesEditsWrites>[3],
+) =>
+  withRecheck(conn, { trips: [tripId], stops: stops.map((stop) => stop.stop_id) }, () =>
+    saveStopTimesEditsWrites(conn, tripId, stops, rerouteMetadata),
+  )
+
+// The service and every trip it had (the cascade deletes them all).
+export const deleteServiceCascade = async (conn: any, serviceId: string, routeId: string) => {
+  let trips: string[] = []
+  try {
+    trips = (await fetchTripsForService(conn, serviceId)).map((row: any) => String(row.trip_id))
+  } catch (error) {
+    logger.warn("Recheck: could not list the service's trips:", error)
+  }
+  return withRecheck(conn, { services: [serviceId], trips }, () =>
+    deleteServiceCascadeWrites(conn, serviceId, routeId),
+  )
+}
+
+export const deleteTripCascade = (conn: any, tripId: string) =>
+  withRecheck(conn, { trips: [tripId] }, () => deleteTripCascadeWrites(conn, tripId))

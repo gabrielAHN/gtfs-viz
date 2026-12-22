@@ -1,12 +1,14 @@
 import { insertTableRow, editTableRow, editNewTableRow, deleteEditRow } from "./insertData"
 import { executeQuery } from "../QueryHelper"
 import { logger } from "@/lib/logger"
+import { withRecheck } from "@/lib/gtfs-validation/recheck"
+import { sqlList } from "./deleteCascade"
 
 /**
  * Insert a new pathway connection
  * Uses EditPathwayTable to track new pathways
  */
-export const insertPathway = async (props: {
+const insertPathwayWrites = async (props: {
   conn: any
   pathway_id: string
   from_stop_id: string
@@ -86,7 +88,7 @@ export const insertPathway = async (props: {
  * Update an existing pathway connection
  * Uses EditPathwayTable to track edits
  */
-export const updatePathway = async (props: {
+const updatePathwayWrites = async (props: {
   conn: any
   SelectPathway: any
   formData: {
@@ -195,7 +197,7 @@ export const updatePathway = async (props: {
  * Delete a pathway connection
  * Uses EditPathwayTable to track deletions
  */
-export const deletePathway = async (props: { conn: any; SelectPathway: any }) => {
+const deletePathwayWrites = async (props: { conn: any; SelectPathway: any }) => {
   const { conn, SelectPathway } = props
 
   try {
@@ -285,6 +287,27 @@ export const deletePathway = async (props: { conn: any; SelectPathway: any }) =>
 }
 
 /**
+ * Delete the pathways that start or end at one of these stops (they are deleted with the stops: a
+ * pathway to a stop that is not in stops.txt is a foreign_key_violation). Each pathway goes the way
+ * deletePathway does it: new ones are removed, imported ones get a 'deleted' Edit row.
+ */
+export const deletePathwaysOfStopsCascade = async (conn: any, stopIds: string[]) => {
+  const ids = [...new Set(stopIds.map((id) => String(id ?? "").trim()).filter(Boolean))]
+  if (ids.length === 0) return
+  const list = sqlList(ids)
+  let pathways: any[] = []
+  try {
+    pathways = await executeQuery(
+      conn,
+      `SELECT * FROM PathwaysView WHERE from_stop_id IN (${list}) OR to_stop_id IN (${list})`,
+    )
+  } catch (error) {
+    logger.warn("Could not list the pathways of the deleted stops:", error)
+  }
+  for (const pathway of pathways) await deletePathwayWrites({ conn, SelectPathway: pathway })
+}
+
+/**
  * Generate a unique pathway ID
  */
 export const generatePathwayId = async (props: { conn: any; prefix?: string }) => {
@@ -309,3 +332,37 @@ export const generatePathwayId = async (props: { conn: any; prefix?: string }) =
     return `${prefix}_${Date.now()}`
   }
 }
+
+// The saves above, each rechecking the stored validation for the pathway and its end stops before
+// and after (gtfs-validation/recheck.ts adds the stations around them).
+export const insertPathway = (props: Parameters<typeof insertPathwayWrites>[0]) =>
+  withRecheck(
+    props.conn,
+    { pathways: [props.pathway_id], stops: [props.from_stop_id, props.to_stop_id] },
+    () => insertPathwayWrites(props),
+  )
+
+export const updatePathway = (props: Parameters<typeof updatePathwayWrites>[0]) =>
+  withRecheck(
+    props.conn,
+    {
+      pathways: [props.SelectPathway?.pathway_id],
+      stops: [
+        props.SelectPathway?.from_stop_id,
+        props.SelectPathway?.to_stop_id,
+        props.formData?.from_stop_id,
+        props.formData?.to_stop_id,
+      ],
+    },
+    () => updatePathwayWrites(props),
+  )
+
+export const deletePathway = (props: { conn: any; SelectPathway: any }) =>
+  withRecheck(
+    props.conn,
+    {
+      pathways: [props.SelectPathway?.pathway_id],
+      stops: [props.SelectPathway?.from_stop_id, props.SelectPathway?.to_stop_id],
+    },
+    () => deletePathwayWrites(props),
+  )

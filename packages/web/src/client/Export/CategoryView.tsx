@@ -4,7 +4,7 @@ import { Link } from "@tanstack/react-router"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { BiGitCompare, BiMap, BiUndo } from "react-icons/bi"
-import { mutationExportFn } from "@/lib/duckdb/DataEditing/editingFn"
+import { revertEditRows } from "@/lib/duckdb/DataEditing/editingFn"
 import { useDuckDB } from "@/context/duckdb.client"
 import { useEditsOverview } from "./hooks/useEditsOverview"
 import TripStopTimesCompare from "./components/TripStopTimesCompare"
@@ -226,15 +226,7 @@ export default function CategoryView({
   const { data, isLoading } = useEditsOverview()
   const revertMutation = useMutation({
     mutationFn: async (request: RevertRequest) => {
-      for (const target of request.targets) {
-        await mutationExportFn({
-          conn,
-          mutateType: "row",
-          selectedRow: { [target.field]: target.value },
-          tableName: target.table,
-          rowIdField: target.field,
-        })
-      }
+      await revertEditRows(conn, request.targets)
     },
     onSuccess: async (_result, request) => {
       await queryClient.invalidateQueries({ queryKey: ["editsOverview"] })

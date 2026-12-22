@@ -1,0 +1,255 @@
+// The troubled rows of one notice code: each notice with the entity it is about and its fields. On
+// the Validation page each row is selectable: selecting it opens a preview under it (the
+// warning, an Open link to the page that shows the notice, its feed rows and map; NoticePreview.tsx),
+// one per table at
+// a time. `selected` (the page's notice= parameter) opens that notice's row, brings it into view
+// and focuses its preview.
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react"
+import { BiChevronDown, BiChevronRight } from "react-icons/bi"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { cn } from "@/lib/utils"
+import { noticeFields, noticeSubjects, subjectLabel } from "@/lib/gtfs-validation/entities"
+import { fieldLabel } from "@/lib/gtfs-validation/fieldLabels"
+import { noticeKey } from "@/lib/gtfs-validation/noticeKey"
+import { valueText } from "@/lib/gtfs-validation/noticePanel"
+import type { NoticeRow } from "@/lib/gtfs-validation/report"
+import NoticePreview from "./NoticePreview"
+
+export const NOTICE_PAGE_SIZE = 25
+
+const MAX_VALUE_CHARS = 60
+
+// The union of the notices' field names, in the order they first appear.
+export const noticeColumns = (rows: readonly NoticeRow[]): string[] => {
+  const columns: string[] = []
+  const seen = new Set<string>()
+  for (const row of rows) {
+    for (const key of Object.keys(noticeFields(row))) {
+      if (!seen.has(key)) {
+        seen.add(key)
+        columns.push(key)
+      }
+    }
+  }
+  return columns
+}
+
+const plural = (count: number) => count.toLocaleString()
+
+const subjectText = (row: NoticeRow, index: number): string => {
+  const subject = noticeSubjects(row)[0]
+  return subject ? subjectLabel(subject) : `Notice ${index + 1}`
+}
+
+type NoticeRowsProps = {
+  id: string
+  code: string
+  rows: readonly NoticeRow[]
+  // Whether the rows open a preview with a link into the imported dataset (the Validation page);
+  // the importer's dialog has none.
+  inFeed: boolean
+  // The files left out of the import (their rows are not in GTFS Viz).
+  leftOut?: readonly string[]
+  // A notice key (noticeKey.ts) whose row opens selected; a key no row has selects nothing.
+  selected?: string | null
+}
+
+export default function NoticeRows({
+  id,
+  code,
+  rows,
+  inFeed,
+  leftOut = [],
+  selected = null,
+}: NoticeRowsProps) {
+  const [shown, setShown] = useState(NOTICE_PAGE_SIZE)
+  const visible = useMemo(() => rows.slice(0, shown), [rows, shown])
+  const columns = useMemo(() => noticeColumns(visible), [visible])
+  const baseId = useId()
+  // The notice whose preview is open (a recheck gives new notice objects, which close it).
+  const [openRow, setOpenRow] = useState<NoticeRow | null>(null)
+  const open = openRow === null ? -1 : visible.indexOf(openRow)
+  const rowRefs = useRef(new Map<number, HTMLTableRowElement>())
+  const panelRef = useRef<HTMLTableRowElement>(null)
+
+  // Arriving with notice=<key>: show enough rows to include it and open it, once per key; the
+  // effect below then brings it into view and focuses its preview.
+  const handled = useRef<string | null>(null)
+  const [focusPending, setFocusPending] = useState(false)
+  const target = useMemo(() => {
+    if (!inFeed || !selected) return -1
+    return rows.findIndex((row) => noticeKey(row) === selected)
+  }, [rows, selected, inFeed])
+  useEffect(() => {
+    if (target < 0 || handled.current === selected) return
+    handled.current = selected
+    if (target >= shown) setShown(Math.ceil((target + 1) / NOTICE_PAGE_SIZE) * NOTICE_PAGE_SIZE)
+    setOpenRow(rows[target])
+    setFocusPending(true)
+  }, [target, selected, rows, shown])
+  // Once the preview is rendered and after the page's own scroll to the code row (one frame), the
+  // notice's row comes into view and its preview gets the focus. The effect depends on the open row
+  // only, not on `rows` (a new array on each of the parent's renders), so its frames are cancelled
+  // only when the open row changes or the table goes, and StrictMode's simulated remount (effects
+  // cleaned up, then run again) schedules them again.
+  useEffect(() => {
+    if (!focusPending || open < 0) return
+    let inner = 0
+    const outer = requestAnimationFrame(() => {
+      inner = requestAnimationFrame(() => {
+        const panel = panelRef.current?.querySelector<HTMLElement>("[data-testid=notice-preview]")
+        if (!panel) return
+        rowRefs.current.get(open)?.scrollIntoView({ block: "start" })
+        panel.focus({ preventScroll: true })
+        setFocusPending(false)
+      })
+    })
+    return () => {
+      cancelAnimationFrame(outer)
+      cancelAnimationFrame(inner)
+    }
+  }, [focusPending, open])
+
+  const panelId = (index: number) => `${baseId}-notice-${index}`
+  // A row the user opens or closes is theirs: no focus is moved for the link any more.
+  const toggle = (row: NoticeRow, isOpen: boolean) => {
+    setFocusPending(false)
+    setOpenRow(isOpen ? null : row)
+  }
+
+  return (
+    <div id={id} className="flex flex-col gap-2 p-2" data-testid={`notices-${code}`}>
+      <div className="max-w-full overflow-x-auto rounded-md border bg-background">
+        <table className="w-max min-w-full text-left text-xs">
+          <caption className="sr-only">{`Notices of ${code}`}</caption>
+          <thead>
+            <tr className="border-b bg-muted/50 text-muted-foreground">
+              <th scope="col" className="px-2 py-1.5 font-medium">
+                Subject
+              </th>
+              {columns.map((column) => (
+                <th
+                  key={column}
+                  scope="col"
+                  title={column}
+                  data-field={column}
+                  className="whitespace-nowrap px-2 py-1.5 font-medium"
+                >
+                  {fieldLabel(column)}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {visible.map((row, index) => {
+              const fields = noticeFields(row)
+              const isOpen = inFeed && open === index
+              const subject = subjectText(row, index)
+              return (
+                <Fragment key={index}>
+                  <tr
+                    ref={(element: HTMLTableRowElement | null) => {
+                      if (element) rowRefs.current.set(index, element)
+                      else rowRefs.current.delete(index)
+                    }}
+                    data-testid="notice-row"
+                    data-notice-key={inFeed ? noticeKey(row) : undefined}
+                    data-selected={isOpen ? "true" : undefined}
+                    // The whole row selects too; the Subject button is the accessible control.
+                    onClick={
+                      inFeed
+                        ? (event) => {
+                            if ((event.target as HTMLElement).closest("button")) return
+                            toggle(row, isOpen)
+                          }
+                        : undefined
+                    }
+                    className={cn(
+                      "scroll-mt-24 border-b last:border-0 align-top",
+                      inFeed && "cursor-pointer",
+                      // Selected: its own background, stronger than hover's.
+                      isOpen ? "bg-muted" : inFeed && "hover:bg-muted/40",
+                    )}
+                  >
+                    <td className="whitespace-nowrap px-2 py-1.5">
+                      {inFeed ? (
+                        <button
+                          type="button"
+                          aria-expanded={isOpen}
+                          aria-controls={panelId(index)}
+                          data-testid="notice-select"
+                          onClick={() => toggle(row, isOpen)}
+                          className="-ml-1 inline-flex items-center gap-1 rounded px-1 py-0.5 text-left font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          {isOpen ? (
+                            <BiChevronDown className="h-4 w-4 shrink-0" aria-hidden="true" />
+                          ) : (
+                            <BiChevronRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                          )}
+                          {subject}
+                        </button>
+                      ) : (
+                        subject
+                      )}
+                      {row.origin === "edit" && (
+                        <Badge variant="secondary" className="ml-2 px-1.5 py-0 text-[10px]">
+                          Edited
+                        </Badge>
+                      )}
+                    </td>
+                    {columns.map((column) => {
+                      const full = valueText(fields[column])
+                      const text =
+                        full.length > MAX_VALUE_CHARS ? `${full.slice(0, MAX_VALUE_CHARS)}…` : full
+                      return (
+                        <td
+                          key={column}
+                          title={full.length > MAX_VALUE_CHARS ? full : undefined}
+                          className="whitespace-nowrap px-2 py-1.5 font-mono"
+                        >
+                          {text}
+                        </td>
+                      )
+                    })}
+                  </tr>
+                  {isOpen && (
+                    <tr
+                      ref={panelRef}
+                      data-testid="notice-preview-row"
+                      className="border-b bg-muted/20"
+                    >
+                      <td colSpan={columns.length + 1} className="p-0">
+                        <NoticePreview
+                          id={panelId(index)}
+                          notice={row}
+                          leftOut={leftOut}
+                          subject={subject}
+                        />
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="text-xs text-muted-foreground" aria-live="polite">
+          {`Showing ${plural(visible.length)} of ${plural(rows.length)}`}
+        </p>
+        {rows.length > visible.length && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-8"
+            onClick={() => setShown((count) => count + NOTICE_PAGE_SIZE)}
+          >
+            {`Show ${NOTICE_PAGE_SIZE} more`}
+          </Button>
+        )}
+      </div>
+    </div>
+  )
+}
