@@ -975,7 +975,10 @@ export const releases: Release[] = [
         text: "`validate` checks a zip, folder, URL or bucket object with the MobilityData GTFS rules",
       },
       { area: "Added", text: "`--format json` and `--format csv` reports, and `--date`" },
-      { area: "Added", text: "`validate --rules` lists the notice codes and their fields" },
+      {
+        area: "Added",
+        text: "`validate --rules` lists the notice codes; `--format json` adds their fields",
+      },
       {
         area: "Added",
         text: "Exits 0 without errors, 1 with errors and 2 when validation could not run",
