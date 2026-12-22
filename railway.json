@@ -4,6 +4,7 @@
     "builder": "RAILPACK",
     "watchPatterns": [
       "packages/**",
+      "deploy/**",
       "scripts/**",
       "package.json",
       "yarn.lock",
@@ -11,10 +12,5 @@
       "railpack.json",
       "Caddyfile"
     ]
-  },
-  "deploy": {
-    "startCommand": "caddy run --config /Caddyfile --adapter caddyfile 2>&1",
-    "restartPolicyType": "ON_FAILURE",
-    "restartPolicyMaxRetries": 10
   }
 }

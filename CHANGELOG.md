@@ -4,6 +4,12 @@ Notable changes to GTFS Viz: the web app, the docs site, `@gtfs-viz/duckdb-clien
 
 [GTFS Tools](https://github.com/gabrielAHN/gtfs-tools) has its own changelog.
 
+## 2026-12-22
+
+### Changed
+
+- The web app and the docs are static files on Railway's CDN, served from the location nearest to you instead of one server in the eastern US. The browser downloads DuckDB compressed and unpacks it.
+
 ## 2026-12-20
 
 ### Added
