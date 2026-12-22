@@ -358,7 +358,7 @@ export const parts: Part[] = [
             blocks: [
               {
                 type: "text",
-                text: "Needs Node 22 and the DuckDB CLI with the `spatial` extension. The CLI is developed in gabrielAHN/gtfs-tools and published as `@gabrielahn/gtfs-tools` (command `gtfs-tools`).",
+                text: "Needs Node.js 18 or later and the DuckDB CLI 2.0.0. Until the DuckDB community repository serves GTFS DuckDB 1.1.0, gtfs-tools downloads the unsigned 1.1.0 build from its GitHub release, checks it against a pinned SHA-256 and loads it with `duckdb -unsigned`; `GTFS_EXTENSION_REPOSITORY=community` uses the signed community build. The CLI is developed in gabrielAHN/gtfs-tools and published as `@gabrielahn/gtfs-tools` (command `gtfs-tools`).",
               },
               {
                 type: "code",
@@ -535,7 +535,7 @@ export const parts: Part[] = [
             blocks: [
               {
                 type: "text",
-                text: "Native builds install from the DuckDB community repository and need DuckDB 2.0.0. The `spatial` extension is required. The browser build for DuckDB-WASM 1.4.3 installs from a repository URL, such as the `/extensions/` path GTFS Viz serves.",
+                text: "Native builds install from the DuckDB community repository and need DuckDB 2.0.0. The `spatial` extension is required. The community repository serves 1.0.2; until it serves 1.1.0, the 1.1.0 native builds are on the gtfs-duckdb GitHub release, unsigned, so DuckDB loads them only with `-unsigned`. The browser build for DuckDB-WASM 1.4.3 installs from a repository URL, such as the `/extensions/` path GTFS Viz serves.",
               },
               {
                 type: "code",
@@ -883,7 +883,7 @@ export const releases: Release[] = [
     repo: "gtfs-duckdb",
     version: "1.1.0",
     title: "Validation",
-    date: "2026-12-02",
+    date: "2026-12-22",
     status: "Released",
     pr: 9,
     highlights: [
@@ -966,7 +966,7 @@ export const releases: Release[] = [
     repo: "gtfs-tools",
     version: "1.6.0",
     title: "Validate",
-    date: "2026-12-02",
+    date: "2026-12-22",
     status: "Released",
     pr: 4,
     highlights: [
