@@ -1,0 +1,5 @@
+/docs            /docs/             301
+/extensions/*    /404.html          404
+/docs/assets/*   /404.html          404
+/docs/*          /docs/index.html   200
+/*               /index.html        200

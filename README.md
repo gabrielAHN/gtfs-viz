@@ -85,7 +85,7 @@ GTFS Viz has no versions and makes no releases: `main` deploys, and [CHANGELOG.m
 
 ## Deploy
 
-Railway runs `yarn build:deploy` ([railpack.json](railpack.json)) and serves `dist/` with the [Caddyfile](Caddyfile) as one service:
+Railway runs `yarn build:deploy` ([railpack.json](railpack.json)) and serves `dist/` from its CDN as a static [Website](https://docs.railway.com/websites), with no server:
 
 | Path | Content |
 | --- | --- |
@@ -95,7 +95,9 @@ Railway runs `yarn build:deploy` ([railpack.json](railpack.json)) and serves `di
 
 `build:deploy` downloads the `main-latest` release of [gtfs-duckdb](https://github.com/gabrielAHN/gtfs-duckdb/releases/tag/main-latest), which its CI republishes on every push to `main`, verifies the checksums and copies the WASM files into `dist/extensions/`. That build is unsigned, so the deploy build enables unsigned extension loading in the browser. Set `GTFS_EXTENSION_SOURCE` to a URL, an archive or an extension checkout to use another build. Redeploy after the extension's `main` changes.
 
-Run the same build locally:
+Routes and headers come from [deploy/_redirects](deploy/_redirects) and [deploy/_headers](deploy/_headers). A start command in `railway.json` would turn the site back into a billed server. Railway refuses files over 25 MiB, so `build:deploy` gzips the two DuckDB `.wasm` files (33 and 38 MiB) and the app unpacks them (`VITE_GTFS_GZIPPED_WASM`).
+
+Run the same build locally, served by Caddy with the [Caddyfile](Caddyfile); keep its routes and headers in step with `deploy/`:
 
 ```bash
 yarn preview:deploy                                   # app, docs and ../gtfs-duckdb at localhost:4000

@@ -3,6 +3,7 @@ import duckdb_wasm from "@duckdb/duckdb-wasm/dist/duckdb-mvp.wasm?url"
 import mvp_worker from "@duckdb/duckdb-wasm/dist/duckdb-browser-mvp.worker.js?url"
 import duckdb_wasm_eh from "@duckdb/duckdb-wasm/dist/duckdb-eh.wasm?url"
 import eh_worker from "@duckdb/duckdb-wasm/dist/duckdb-browser-eh.worker.js?url"
+import { fetchGzippedWasm } from "./gzippedWasm"
 
 export const MANUAL_BUNDLES: duckdb.DuckDBBundles = {
   mvp: {
@@ -226,6 +227,21 @@ const probeWritable = async (conn: Awaited<ReturnType<duckdb.AsyncDuckDB["connec
   }
 }
 
+const gzippedWasm = import.meta.env.VITE_GTFS_GZIPPED_WASM === "true"
+
+async function instantiate(db: duckdb.AsyncDuckDB, bundle: duckdb.DuckDBBundle) {
+  if (!gzippedWasm) {
+    await db.instantiate(bundle.mainModule, bundle.pthreadWorker)
+    return
+  }
+  const url = URL.createObjectURL(await fetchGzippedWasm(`${bundle.mainModule}.gz`))
+  try {
+    await db.instantiate(url, bundle.pthreadWorker)
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
+
 async function spawnInstance(bundle: duckdb.DuckDBBundle, allowReuse: boolean) {
   const worker = new Worker(bundle.mainWorker!)
 
@@ -245,7 +261,7 @@ async function spawnInstance(bundle: duckdb.DuckDBBundle, allowReuse: boolean) {
 
   const logger = new duckdb.VoidLogger()
   const db = new duckdb.AsyncDuckDB(logger, worker)
-  await db.instantiate(bundle.mainModule, bundle.pthreadWorker)
+  await instantiate(db, bundle)
 
   const sessionFile = await openSessionDatabase(db, allowReuse)
   if (!sessionFile && allowUnsignedExtensions) await db.open({ allowUnsignedExtensions })
@@ -358,7 +374,7 @@ export async function openValidationDuckDB(
     worker.terminate()
   }
   try {
-    await db.instantiate(bundle.mainModule, bundle.pthreadWorker)
+    await instantiate(db, bundle)
     if (allowUnsignedExtensions) await db.open({ allowUnsignedExtensions })
     const conn = await db.connect()
     await conn.query(`SET threads = 1;`)
