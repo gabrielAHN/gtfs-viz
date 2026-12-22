@@ -964,6 +964,24 @@ export const releases: Release[] = [
   },
   {
     repo: "gtfs-tools",
+    version: "1.6.1",
+    title: "Shorter README",
+    date: "2026-12-22",
+    status: "Released",
+    pr: 5,
+    highlights: [
+      {
+        area: "Changed",
+        text: "The README and npm page show what the CLI does, how to install it and a quick start",
+      },
+      {
+        area: "Changed",
+        text: "The details it gave are in the bundled command reference and these docs",
+      },
+    ],
+  },
+  {
+    repo: "gtfs-tools",
     version: "1.6.0",
     title: "Validate",
     date: "2026-12-22",
