@@ -22,7 +22,6 @@ import { useRecheckState } from "@/lib/gtfs-validation/recheckState"
 import { stopRechecks } from "@/lib/gtfs-validation/recheck"
 import { downloadFeedZip } from "@/lib/duckdb/DataExporting/feedZip"
 import { useHasEdits } from "@/client/Export/hooks/useHasEdits"
-import { getCliNativeLaunchProfile } from "@/lib/cli/nativeDuckDb"
 import { feedName, fileButtonName } from "./fileMenu"
 
 // The Validation count's colours. The theme's badge foregrounds are too light on its amber and red
@@ -288,8 +287,7 @@ function Header() {
   const badge = statusBadge(validation)
   const rechecking = useRecheckState().running > 0
   const hasEdits = useHasEdits()
-  const [cliSource] = useState(() => getCliNativeLaunchProfile()?.source ?? null)
-  const name = feedName(validation?.label, cliSource)
+  const name = feedName(validation?.label, duckDB?.cliFeedName)
 
   const handleImport = useCallback(async () => {
     if (isResetting || !duckDB) return

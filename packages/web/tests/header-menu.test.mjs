@@ -553,15 +553,28 @@ test("a failed COPY drops its file (the COPY is inside the try) and rejects", as
 // ---------------------------------------------------------------------------------------------
 // The file button's name
 
-test("the feed's name: the stored label, else the gtfs-tools source's file name, else none", async () => {
+test("the feed's name: the stored label, else the file name gtfs-tools imported, else none", async () => {
   const { feedName } = await load(MENU_STATE)
   assert.equal(feedName("bart-ok.zip", null), "bart-ok.zip")
-  assert.equal(feedName("  bart-ok.zip ", "/tmp/other.zip"), "bart-ok.zip")
+  assert.equal(feedName("  bart-ok.zip ", "other.zip"), "bart-ok.zip")
+  // gtfs-tools' /dataset fileName: the imported zip's name (a path keeps only its last segment).
+  assert.equal(feedName(null, "city.zip"), "city.zip")
+  assert.equal(feedName(undefined, " city.zip "), "city.zip")
   assert.equal(feedName(null, "/home/me/feeds/city.zip"), "city.zip")
   assert.equal(feedName(undefined, "C:\\feeds\\city.zip"), "city.zip")
   assert.equal(feedName("", null), null)
   assert.equal(feedName(null, null), null)
+  assert.equal(feedName(null, undefined), null)
   assert.equal(feedName(null, "/"), null)
+})
+
+test("a gtfs-tools launch names the feed from /dataset's fileName, never the source it serves", async () => {
+  const header = await read("src/client/Header/index.tsx")
+  const context = await read("src/context/duckdb.client.tsx")
+  assert.match(header, /feedName\(validation\?\.label, duckDB\?\.cliFeedName\)/)
+  assert.doesNotMatch(header, /getCliNativeLaunchProfile\(\)\?\.source/)
+  assert.match(context, /\(dataset as \{ fileName\?: unknown \}\)\.fileName/)
+  assert.match(context, /setCliFeedName\(typeof fileName === "string" \? fileName : null\)/)
 })
 
 test("the file button's accessible name is File: <name>, with ', edited' after edits: never validation text", async () => {

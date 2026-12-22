@@ -24,6 +24,7 @@ Notable changes to GTFS Viz: the web app, the docs site, `@gtfs-viz/duckdb-clien
 ### Fixed
 
 - The first and last date of a service made only of `calendar_dates.txt` come from its valid dates. A value that is no GTFS date, such as 2026-13-01 or 2026-12-25, is never one of them; the list of dates shows it as written in the feed, marked.
+- In the gtfs-tools dashboard the file button names the feed gtfs-tools imported, such as `bart-ok.zip`, not `feed.zip`, the name of the copy gtfs-tools serves it from.
 
 ## 2026-12-10
 
