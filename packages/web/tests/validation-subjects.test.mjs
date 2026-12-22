@@ -247,11 +247,16 @@ test("the index is built once per stored value, not per selection", () => {
   assert.equal(s.subjectIndex(stored(complete(null))), null)
 })
 
-test("the Validation page link carries the subject, and the code for a notice", () => {
+test("a notice's Validation page link opens the whole report on its code and row; all of them, the subject", () => {
   assert.deepEqual(s.validationPageSearch(stop("A")), { subject: "stop:A" })
   assert.deepEqual(s.validationPageSearch(trip("T1"), "invalid_integer"), {
     code: "invalid_integer",
-    subject: "trip:T1",
   })
+  assert.deepEqual(s.validationPageSearch(trip("T1"), "invalid_integer", "1342rr2"), {
+    code: "invalid_integer",
+    notice: "1342rr2",
+  })
+  // A key never goes without its code.
+  assert.deepEqual(s.validationPageSearch(trip("T1"), undefined, "1342rr2"), { subject: "trip:T1" })
   assert.equal(s.MAX_LISTED_NOTICES, 10)
 })

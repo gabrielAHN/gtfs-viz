@@ -14,7 +14,7 @@ Notable changes to GTFS Viz: the web app, the docs site, `@gtfs-viz/duckdb-clien
 ### Changed
 
 - The header's **Menu** button is now a file button with the loaded feed's name (cut with an ellipsis when long, the whole name on hover) and a menu with **Import**, **Export** and **Validation** with its count. It shows **Edited** once the feed has edits. On phones it sits beside the ☰ button, whose sheet holds the pages (with **Edits** and **Export edited feed** once the feed has edits) and the GitHub, Docs and theme buttons.
-- A notice's **See on the Validation page** opens the Validation page with that notice's preview open under its row, scrolled into view and focused.
+- A notice's **See on the Validation page** opens the whole report on the Validation page, not only the notices about the selection, with that notice's preview open under its row, scrolled into view and focused. **See all on the Validation page** still lists only the notices about the selection.
 - On the stops, stations and station parts maps, the selection's validation status scrolls with its fields, so a long status no longer squeezes them.
 
 ### Removed

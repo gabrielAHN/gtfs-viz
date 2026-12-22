@@ -233,7 +233,7 @@ export const parts: Part[] = [
               },
               {
                 type: "text",
-                text: "A selected stop, station, trip or route shows its own result: **Validation: no issues**, or its counts, collapsed, with the notices about it one line each (severity, title and description) and a link to each on the Validation page, where its preview shows the feed rows at fault, its calendar or its map. The page itself marks what a notice is about. A station also lists the notices about its parts and pathways.",
+                text: "A selected stop, station, trip or route shows its own result: **Validation: no issues**, or its counts, collapsed, with the notices about it one line each (severity, title and description) and a link to each that opens the Validation page's whole report at that notice's row, scrolled into view, its preview showing the feed rows at fault, its calendar or its map. The page itself marks what a notice is about. A station also lists the notices about its parts and pathways.",
               },
               {
                 type: "text",

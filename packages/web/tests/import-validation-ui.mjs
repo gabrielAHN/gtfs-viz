@@ -26,8 +26,9 @@
 //     (trip_headsign_matches_intermediate_stop), a service (expired_calendar), each landing selected
 //     with the notice's warning; none for unused_shape; in a feed whose station has a notice of its
 //     own (BART has none), a station, whose warning links back to the notice's preview
-//   3 selection statuses: a platform from stops_too_close lists its notice and links to
-//     /validation?subject=..., a platform without notices says "Validation: no issues", a trip, a
+//   3 selection statuses: a platform from stops_too_close lists its notice and links to the whole
+//     report on its row (code= and notice=, no subject=), a platform without notices says
+//     "Validation: no issues", a trip, a
 //     station (its parts' notices) and a route
 //   4 recheck on save: a platform edited onto another one: "Checking...", stops_too_close gains a
 //     notice marked Edited, the counts and the platform's status change; moved back, 146 warnings again
@@ -421,6 +422,39 @@ const readPreview = async (page, code) => {
       inView: box.top < innerHeight && box.bottom > 0,
     }
   })
+}
+// Where a selection status's "See on the Validation page" lands: the whole report (no subject filter)
+// with the notice's code open and its row selected, its preview open and in view.
+const readLanding = async (page, code) => {
+  await page.waitForURL((url) => url.pathname === "/validation", { timeout: 60_000 })
+  const url = new URL(page.url())
+  await readPreview(page, code)
+  // The row scrolls into view a frame after the page's own scroll to the code row.
+  await page.waitForTimeout(500)
+  const preview = await readPreview(page, code)
+  const selected = noticeTable(page, code).locator("[data-selected=true]")
+  const count = await selected.count()
+  return {
+    url: url.pathname + url.search,
+    subject: url.searchParams.get("subject"),
+    code: url.searchParams.get("code"),
+    notice: url.searchParams.get("notice"),
+    filter: await page.getByTestId("subject-filter").count(),
+    selected: count,
+    selectedText: count ? (await selected.first().innerText()).replace(/\s+/g, " ").trim() : null,
+    inView: preview.inView,
+    link: preview.link?.name ?? null,
+  }
+}
+// Asserts readLanding's result: the whole report, on one selected row of `code` matching `row`.
+const assertLanding = (landed, code, row) => {
+  assert.equal(landed.subject, null, "the link opens the whole report, not a subject filter")
+  assert.equal(landed.filter, 0, "no subject filter")
+  assert.equal(landed.code, code)
+  assert.match(landed.notice ?? "", /^[0-9a-z]{1,7}$/)
+  assert.equal(landed.selected, 1, "the notice's row is selected")
+  assert.match(landed.selectedText ?? "", row)
+  assert.ok(landed.inView, "the preview is in view")
 }
 // Selects `code`'s n-th notice (on /validation?code=<code>) and reads its preview.
 const openPreview = async (page, code, n = 0) => {
@@ -1417,30 +1451,12 @@ try {
     assert.match(s.entry.data.platform.listed, /Stops too close · Two stops[\s\S]*with stop K10-2/)
     await s.shot(page, "3-platform-status")
     await line.getByRole("link", { name: "See on the Validation page" }).last().click()
-    await page.waitForURL((url) => url.pathname === "/validation", { timeout: 60_000 })
-    await page.getByRole("heading", { name: "Validation", exact: true }).waitFor()
-    const url = new URL(page.url())
-    s.entry.data.platform.url = url.pathname + url.search
-    assert.equal(url.searchParams.get("subject"), "stop:K10-1")
-    await page.getByTestId("subject-filter").waitFor()
-    s.entry.data.platform.filter = (await page.getByTestId("subject-filter").innerText())
-      .replace(/\s+/g, " ")
-      .trim()
+    // The whole report, on the notice's row: selected, its preview open and in view.
+    s.entry.data.platform.landed = await readLanding(page, "stops_too_close")
+    assertLanding(s.entry.data.platform.landed, "stops_too_close", /K10-1/)
     s.entry.data.platform.counts = await severityCounts(page)
-    s.entry.data.platform.codes = (await codeRows(page)).map((cells) => cells.slice(1))
-    assert.equal(s.entry.data.platform.filter, "Showing notices about stop K10-1 Show all")
-    assert.deepEqual(s.entry.data.platform.counts, { Errors: "0", Warnings: "1", Infos: "0" })
-    assert.deepEqual(s.entry.data.platform.codes, [["stops_too_close", "1"]])
+    assert.deepEqual(s.entry.data.platform.counts, { Errors: "0", Warnings: "146", Infos: "45" })
     await s.shot(page, "3-validation-for-platform")
-    await page.getByRole("link", { name: "Show all" }).click()
-    await page.waitForFunction(() => !location.search.includes("subject"))
-    await page.getByRole("list", { name: "Notices by severity" }).waitFor()
-    s.entry.data.platform.afterShowAll = await severityCounts(page)
-    assert.deepEqual(s.entry.data.platform.afterShowAll, {
-      Errors: "0",
-      Warnings: "146",
-      Infos: "45",
-    })
 
     // A stop with no notices.
     await partsTable(page, "LAKE", "A10-1")
@@ -3832,7 +3848,7 @@ try {
   )
 
   await scenario(
-    "29b a selection's status links open the Validation page on its subject and code",
+    "29b a selection's status links open the whole Validation report on the notice's row, in view",
     async (s) => {
       const { page, context } = await linksSession()
       s.entry.data = {}
@@ -3879,36 +3895,13 @@ try {
         const href = await link.getAttribute("href")
         await s.shot(page, `29b-${key}-status`)
         await link.click()
-        await page.waitForURL((url) => url.pathname === "/validation", { timeout: 60_000 })
-        const url = new URL(page.url())
-        await page.getByTestId("subject-filter").waitFor({ timeout: 60_000 })
-        s.entry.data[key] = {
-          href,
-          url: url.pathname + url.search,
-          filter: (await page.getByTestId("subject-filter").innerText())
-            .replace(/\s+/g, " ")
-            .trim(),
-          codes: (await codeRows(page)).map((cells) => cells.slice(1)),
-          rows: await (async () => {
-            for (let tries = 0; tries < 40; tries += 1) {
-              const n = (await tableRows(noticeTable(page, code)).catch(() => [])).length
-              if (n > 0) return n
-              await page.waitForTimeout(500)
-            }
-            return 0
-          })(),
-        }
-        assert.equal(url.searchParams.get("code"), code)
-        assert.equal(url.searchParams.get("subject"), subject.replace(" ", ":"))
-        assert.equal(s.entry.data[key].filter, `Showing notices about ${subject} Show all`)
-        assert.ok(
-          s.entry.data[key].codes.some((c) => c[0] === code),
-          `${key}: the code is listed`,
-        )
-        assert.ok(s.entry.data[key].rows >= 1)
+        // The whole report, on this selection's notice: its row selected, its preview in view.
+        s.entry.data[key] = { href, ...(await readLanding(page, code)) }
+        const id = subject.split(" ")[1]
+        assertLanding(s.entry.data[key], code, new RegExp(`\\b${id}\\b`))
         await s.shot(page, `29b-${key}-validation`)
       }
-      // A station's status lists its parts' notices; each link names the part and the code.
+      // A station's status lists its parts' notices; each notice's link names its code and key.
       await nav(page, "/stations/station/ST1/info")
       await landed(page, /Central Station/)
       const stationLine = statusLine(page)
@@ -3921,9 +3914,13 @@ try {
       assert.ok(
         hrefs.some(
           (href) =>
-            /code=pathway_unreachable_location/.test(href) &&
-            /subject=stop%3AU1|subject=stop:U1/.test(href),
+            /code=pathway_unreachable_location/.test(href) && /notice=[0-9a-z]{1,7}/.test(href),
         ),
+        hrefs.join(" "),
+      )
+      // Only "See all" (no code) filters on a subject.
+      assert.ok(
+        hrefs.filter((href) => /code=/.test(href)).every((href) => !/subject=/.test(href)),
         hrefs.join(" "),
       )
       await s.shot(page, "29b-station-status")
@@ -10351,6 +10348,9 @@ try {
       d.url = url.pathname + url.search
       assert.equal(url.searchParams.get("code"), "stops_too_close")
       assert.match(url.searchParams.get("notice") ?? "", /^[0-9a-z]{1,7}$/)
+      // The whole report, not the notices about the platform only.
+      assert.equal(url.searchParams.get("subject"), null)
+      assert.equal(await page.getByTestId("subject-filter").count(), 0)
       d.landed = await readPreview(page, "stops_too_close")
       await page.waitForTimeout(500)
       d.landed = await readPreview(page, "stops_too_close")

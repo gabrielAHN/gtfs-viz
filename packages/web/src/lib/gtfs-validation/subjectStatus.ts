@@ -136,13 +136,11 @@ export const otherSubjectText = (notice: NoticeRow, ref: EntityRef): string | nu
 
 export const MAX_LISTED_NOTICES = 10
 
-// A notice's link target on the Validation page: the code, the subject and, for one notice, its key
-// (noticeKey.ts), which opens that notice's row with its panel.
-export const validationPageSearch = (ref: EntityRef, code?: string, notice?: string) => ({
-  ...(code ? { code } : {}),
-  subject: entityKey(ref),
-  ...(code && notice ? { notice } : {}),
-})
+// A link target on the Validation page. A notice's link opens the whole report on its code and, with
+// its key (noticeKey.ts), on its row: selected, its preview open, scrolled into view. Without a code
+// (all the notices about an entity), the page lists only the notices about the subject.
+export const validationPageSearch = (ref: EntityRef, code?: string, notice?: string) =>
+  code ? { code, ...(notice ? { notice } : {}) } : { subject: entityKey(ref) }
 
 export const useSubjectNotices = (refs: readonly EntityRef[]): SubjectNotices => {
   const stored = useValidationStatus()
