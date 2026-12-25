@@ -195,6 +195,35 @@ test("on a quota error the stored copy drops the notices' fixes first", async ()
   assert.equal("fixesDropped" in JSON.parse(storage.items.get(KEY)), false)
 })
 
+test("a stored copy without notices keeps the coordinates the import could not read", async () => {
+  const invalid = (id, fieldName, fieldValue, filename = "stops.txt") => ({
+    code: "invalid_float",
+    severity: "ERROR",
+    filename,
+    csvRowNumber: 2,
+    notice: JSON.stringify({ filename, csvRowNumber: 2, fieldName, fieldValue }),
+    rowKey: { stop_id: id },
+  })
+  const notices = [
+    invalid("S1", "stop_lat", "40,7500"),
+    invalid("S2", "stop_lon", "-73,9700"),
+    invalid("W1", "length", "12,5", "pathways.txt"),
+    ...Array.from({ length: 200 }, (_, index) => notice(index + 2)),
+  ]
+  const value = stored(complete({ errors: 3, warnings: 200, infos: 0 }, notices))
+  const storage = fakeStorage(JSON.stringify(value).length - 1)
+  const status = await loadStatus(storage)
+  status.setValidationStatus(value)
+  assert.equal("unread" in status.getValidationStatus(), false, "memory has the notices")
+
+  const reloaded = (await loadStatus(storage)).getValidationStatus()
+  assert.equal(reloaded.outcome.notices, null)
+  assert.deepEqual(reloaded.unread, [
+    { stopId: "S1", field: "stop_lat", text: "40,7500" },
+    { stopId: "S2", field: "stop_lon", text: "-73,9700" },
+  ])
+})
+
 test("a notice list surely too long for sessionStorage is not even tried", async () => {
   // About 6 million characters of notices: over the 5 MiB the guard allows.
   const long = "x".repeat(200_000)
@@ -307,6 +336,10 @@ test("malformed JSON and other versions or shapes are ignored and removed", asyn
     JSON.stringify(stored({ ...problem("failed"), status: "exploded" })),
     JSON.stringify(stored(problem("failed"), { skipped: "yes" })),
     JSON.stringify(stored(problem("failed"), { importError: { title: "GTFS import failed" } })),
+    JSON.stringify(stored(problem("failed"), { unread: "40,7500" })),
+    JSON.stringify(
+      stored(problem("failed"), { unread: [{ stopId: "S1", field: "stop_name", text: "x" }] }),
+    ),
   ]
   for (const text of bad) {
     const storage = fakeStorage(Infinity, { [KEY]: text })

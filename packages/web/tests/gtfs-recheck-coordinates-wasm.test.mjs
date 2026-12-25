@@ -6,8 +6,8 @@
 // Where the file has a coordinate such as "40,7500", the app's stop has none. After each step below,
 // made with the app's own save, the report must be what a validation of the imported files with those
 // edits finds: the other coordinates keep their notices and their fixes (from gtfs 1.2.0), and Revert
-// brings one back. The rules that compare stops are off until every coordinate can be read. The recheck
-// reads the stops in the file's order.
+// brings one back, also after a reload. The rules that compare stops are off until every coordinate can
+// be read. The recheck reads the stops in the file's order.
 import assert from "node:assert/strict"
 import test from "node:test"
 import { startWasmPage } from "./helpers/wasm-page.mjs"
@@ -21,12 +21,14 @@ import setupGTFSData, { importGTFSFromZip } from "@/lib/gtfs-ingestion"
 import { buildFeed, exportSources } from "@/lib/duckdb/DataExporting/subFeed"
 import { memoryFeedRunner } from "@/lib/gtfs-validation/recheckRunner"
 import { configureRecheckRunner, rechecksIdle, revalidateAll } from "@/lib/gtfs-validation/recheck"
-import { getValidationStatus, setValidationStatus } from "@/lib/gtfs-validation/status"
+import {
+  getValidationStatus, setValidationStatus, VALIDATION_STATUS_STORAGE_KEY,
+} from "@/lib/gtfs-validation/status"
 import { mutationEditStationFn, revertEditRows } from "@/lib/duckdb/DataEditing/editingFn"
 window.__app = {
   JSZip, setupGTFSData, importGTFSFromZip, buildFeed, exportSources, memoryFeedRunner,
   configureRecheckRunner, rechecksIdle, revalidateAll, getValidationStatus, setValidationStatus,
-  mutationEditStationFn, revertEditRows,
+  VALIDATION_STATUS_STORAGE_KEY, mutationEditStationFn, revertEditRows,
 }
 `
 
@@ -88,7 +90,7 @@ const files = (stops) => ({
 const S1 = ["First Stop", "40.7500", "-73.9800"]
 const S2 = ["Second Stop", "40.7600", "-73.9700"]
 // [what, the edited stops' rows (null: Revert; no edits: Validate again), the stops that still have a
-// coordinate that cannot be read]
+// coordinate that cannot be read, whether the page was reloaded before]
 const STEPS = [
   ["another stop's name", { S3: ["Third Street", "40.7700", "-73.9600"] }, [...COMMAS, "S1", "S2"]],
   ["a coordinate", { S1 }, [...COMMAS, "S2"]],
@@ -104,7 +106,7 @@ const STEPS = [
   ["the last one", { S2 }, []],
   ["a name after it", { S4: ["Fourth Street", "40.7800", "-73.9500"] }, []],
   ["Validate again", {}, []],
-  ["Revert of the last one", { S2: null }, ["S2"]],
+  ["Revert of the last one after a reload", { S2: null }, ["S2"], true],
 ]
 
 // The page side: everything below runs in Chromium.
@@ -186,7 +188,10 @@ async function pageRun({ feed, unreadCoordinates, steps }) {
   const outcome = await validate(feed)
   app.setValidationStatus({ version: 1, label: file.name, outcome })
   const result = []
-  for (const { edits, files } of steps) {
+  for (const { edits, files, reloaded } of steps) {
+    // A reload reads the report from sessionStorage.
+    if (reloaded)
+      app.setValidationStatus(JSON.parse(sessionStorage.getItem(app.VALIDATION_STATUS_STORAGE_KEY)))
     for (const [id, stop] of Object.entries(edits)) {
       if (stop) await save(id, stop)
       else await app.revertEditRows(conn, [{ table: "EditStopTable", field: "stop_id", value: id }])
@@ -209,9 +214,9 @@ async function pageRun({ feed, unreadCoordinates, steps }) {
 const title = "a coordinate the import cannot read stays in the report until it is edited"
 test(title, { skip, timeout: 180_000 }, async (t) => {
   const stops = { ...STOPS }
-  const steps = STEPS.map(([, edits]) => {
+  const steps = STEPS.map(([, edits, , reloaded = false]) => {
     for (const [id, stop] of Object.entries(edits)) stops[id] = stop ?? STOPS[id]
-    return { edits, files: files(stops) }
+    return { edits, files: files(stops), reloaded }
   })
   const { page, consoleLines, close } = await startWasmPage({
     entry: ENTRY,

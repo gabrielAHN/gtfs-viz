@@ -16,14 +16,12 @@ import {
   type ExportSource,
   type FeedFile,
   type SubFeedFilter,
-  type UnreadCoordinate,
 } from "@/lib/duckdb/DataExporting/subFeed"
 import { logger } from "@/lib/logger"
 import type { ValidationOutcome } from "./client"
 import {
   ROW_KEY_COLUMNS,
   entityKey,
-  noticeFields,
   noticeFilename,
   noticeSubjects,
   type EntityKind,
@@ -40,7 +38,13 @@ import { applyRecheck, duplicateGroups, replaceAllNotices } from "./recheckMerge
 import type { RecheckRunner } from "./recheckRunner"
 import { recheckFinished, recheckStarted, trialFinished, trialStarted } from "./recheckState"
 import { countNotices, summarize, type NoticeRow } from "./report"
-import { getValidationStatus, setValidationStatus, type StoredValidation } from "./status"
+import {
+  getValidationStatus,
+  setValidationStatus,
+  unreadCoordinates,
+  withUnreadOf,
+  type StoredValidation,
+} from "./status"
 
 // ---------------------------------------------------------------- scope
 
@@ -81,6 +85,8 @@ export type PendingRecheck = {
   full?: boolean
   // Validation on request (validateImported) of a dataset imported without validation
   request?: boolean
+  // The save makes fixes of the report, not an edit by hand (recheckMerge.ts applyRecheck)
+  fix?: boolean
 }
 
 const KEYS = ["stops", "trips", "routes", "services", "shapes", "pathways"] as const
@@ -835,29 +841,9 @@ const epochOf = (value: StoredValidation): number => {
 
 // Stores `next` as the successor of `previous` (same epoch: queued rechecks still apply).
 const storeSuccessor = (previous: StoredValidation, next: StoredValidation) => {
-  epochs.set(next, epochOf(previous))
-  setValidationStatus(next)
-}
-
-const unreadCoordinate = (row: NoticeRow): UnreadCoordinate[] => {
-  if (row.code !== "invalid_float" || noticeFilename(row) !== "stops.txt") return []
-  const stopId = row.rowKey?.stop_id
-  const { fieldName: field, fieldValue: text } = noticeFields(row)
-  if (!stopId || typeof text !== "string" || (field !== "stop_lat" && field !== "stop_lon"))
-    return []
-  return [{ stopId, field, text }]
-}
-
-// The coordinates the import could not read, from the report's notices. Kept for the epoch: a saved
-// fix takes its notice off the report, and Revert takes the coordinate away again.
-let unread: { epoch: number; coordinates: UnreadCoordinate[] } | null = null
-const unreadCoordinates = (start: StoredValidation): UnreadCoordinate[] => {
-  const epoch = epochOf(start)
-  if (unread?.epoch !== epoch) {
-    const notices = start.outcome.status === "complete" ? (start.outcome.notices ?? []) : []
-    unread = { epoch, coordinates: notices.flatMap(unreadCoordinate) }
-  }
-  return unread.coordinates
+  const value = withUnreadOf(previous, next)
+  epochs.set(value, epochOf(previous))
+  setValidationStatus(value)
 }
 
 // The edit's notices were not rechecked, so the stored ones about it may be stale: the report
@@ -952,11 +938,12 @@ const validateWholeFeed = async (
 }
 
 // The affected parts of the feed, validated and merged into the report; the whole feed when an edit
-// changed whether a file parses.
+// changed whether a file parses. `keepFixes`: recheckMerge.ts applyRecheck.
 const validateAffected = async (
   feed: ReadFeed,
   start: StoredValidation,
   scope: Scope,
+  keepFixes: boolean,
   stats: RecheckStats,
   signal: AbortSignal,
 ): Promise<StoredValidation> => {
@@ -990,7 +977,9 @@ const validateAffected = async (
   stats.notices.sub = rows.length
   const affected = affectedRefs(context.affected)
   if (parseGateHolds(storedRows, rows, affected)) {
-    return keepingValidatedNotImported(start, (stored) => applyRecheck(stored, affected, rows))
+    return keepingValidatedNotImported(start, (stored) =>
+      applyRecheck(stored, affected, rows, keepFixes),
+    )
   }
   // Whether a file parses changed (or differs between the sub-feed and the feed): the rules that
   // read it turn off or on for the whole feed, so validate all of it.
@@ -1078,7 +1067,8 @@ const runBatch = async (items: Queued[]) => {
       stats.ms.validate = performance.now() - t1
     } else {
       const scope = mergeScopes(live.map((item) => item.pending))
-      next = await validateAffected(feed, start, scope, stats, controller.signal)
+      const keepFixes = live.every((item) => item.pending.fix)
+      next = await validateAffected(feed, start, scope, keepFixes, stats, controller.signal)
     }
     // A new import or a reset while this ran: its result belongs to a feed that is gone.
     if (getValidationStatus() !== start) return
@@ -1197,7 +1187,7 @@ export const recheckTrial = (
           const normalized = normalizeSeeds(seeds)
           const sources = await exportSources(own, start.leftOut ?? [])
           const scope = { seeds: normalized, before: await takeSnapshot(own, normalized, sources) }
-          after = await validateAffected(feed, start, scope, emptyStats(), controller.signal)
+          after = await validateAffected(feed, start, scope, true, emptyStats(), controller.signal)
         } else {
           after = await validateWholeFeed(feed, start, emptyStats(), controller.signal)
         }
@@ -1230,8 +1220,13 @@ export const withRowKeys = (
   })
 }
 
-// Before a save's writes: the seeds and their relations as they are now. Never throws.
-export const recheckBefore = async (conn: any, seeds: RecheckSeeds): Promise<PendingRecheck> => {
+// Before a save's writes: the seeds and their relations as they are now. `fix`: the writes are fixes
+// of the report. Never throws.
+export const recheckBefore = async (
+  conn: any,
+  seeds: RecheckSeeds,
+  fix = false,
+): Promise<PendingRecheck> => {
   const stored = getValidationStatus()
   const normalized = normalizeSeeds(seeds)
   if (!conn || !canRecheck(stored)) {
@@ -1244,10 +1239,10 @@ export const recheckBefore = async (conn: any, seeds: RecheckSeeds): Promise<Pen
       normalized,
       await exportSources(conn, stored.leftOut ?? []),
     )
-    return { conn, scope: { seeds: normalized, before }, epoch }
+    return { conn, scope: { seeds: normalized, before }, epoch, fix }
   } catch (error) {
     logger.warn("Recheck: could not read the edit's rows before saving:", error)
-    return { conn, scope: { seeds: normalized, before: null }, epoch }
+    return { conn, scope: { seeds: normalized, before: null }, epoch, fix }
   }
 }
 

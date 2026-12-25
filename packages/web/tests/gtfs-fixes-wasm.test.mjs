@@ -18,6 +18,8 @@
 //      one the check announced, however long its recheck takes, and equal to a full validation of the
 //      edited export. The export may differ from the one before in the edits' cells only, and its trips
 //      keep their rows' order.
+// On one feed, a stop gets another name by hand instead: a headsign that was its name has no fix until
+// the whole feed is validated again.
 // A staged build without gtfs_validation_fixes() (gtfs before 1.2.0) must validate as before, with no
 // fixes.
 import assert from "node:assert/strict"
@@ -58,7 +60,7 @@ window.__app = {
 `
 
 // The page side: everything below runs in Chromium.
-async function pageRun({ files, date, label, each, forms }) {
+async function pageRun({ files, date, label, each, forms, byHand }) {
   const app = window.__app
   const duckdb = await import("/duckdb/duckdb-browser.mjs")
   const worker = new Worker("/duckdb/duckdb-browser-eh.worker.js")
@@ -116,6 +118,10 @@ async function pageRun({ files, date, label, each, forms }) {
       alone: [],
     }
     if (!result.supported) return result
+    if (byHand) {
+      result.byHand = await byHand_()
+      return result
+    }
 
     const EDIT_TABLES = [
       "EditStopTable",
@@ -306,6 +312,43 @@ async function pageRun({ files, date, label, each, forms }) {
     return [...trips(now)].filter(([trip, rows]) => before.get(trip) !== rows)
   }
 
+  // As the stop form saves.
+  async function renameStop(id, name) {
+    const stop = (await rows(`SELECT * FROM StopsView WHERE stop_id = '${id}'`))[0]
+    await app.mutationEditStationFn({
+      conn,
+      formData: {
+        stopId: id,
+        name,
+        wheelchair: stop.wheelchair_status,
+        lat: stop.stop_lat,
+        lon: stop.stop_lon,
+        location_type_name: stop.location_type_name,
+        parent_station: stop.parent_station,
+        level_id: stop.level_id,
+      },
+      SelectStation: stop,
+    })
+  }
+
+  // T1's headsign is the name of its last stop, S4, which gets another name.
+  async function byHand_() {
+    const headsign = () => {
+      const { outcome, outdated = null, fixesDropped = false } = app.getValidationStatus()
+      const notice = outcome.notices.find(
+        ({ code, rowKey }) => code === "missing_recommended_field" && rowKey?.trip_id === "T1",
+      )
+      return { fix: app.fixEditsOf(notice)?.[0].newValue ?? null, fixesDropped, outdated }
+    }
+    const out = { imported: headsign() }
+    await renameStop("S4", "New Orchard")
+    await app.rechecksIdle()
+    out.edited = headsign()
+    await app.revalidateAll(conn)
+    out.validatedAgain = headsign()
+    return out
+  }
+
   // The forms save a whole row; the fixed columns they do not show stay. Revert drops a fix; its notice
   // comes back, a name's without a fix until the whole feed is validated. A value edited after the
   // validation is not overwritten.
@@ -317,21 +360,7 @@ async function pageRun({ files, date, label, each, forms }) {
       return row ? Object.fromEntries(header.map((name, i) => [name, row[i]])) : null
     }
     const out = { fixed: cells(edited["stops.txt"], "S1"), was: cells(before["stops.txt"], "S1") }
-    const stop = (await rows("SELECT * FROM StopsView WHERE stop_id = 'S1'"))[0]
-    await app.mutationEditStationFn({
-      conn,
-      formData: {
-        stopId: stop.stop_id,
-        name: "Main Street North",
-        wheelchair: stop.wheelchair_status,
-        lat: stop.stop_lat,
-        lon: stop.stop_lon,
-        location_type_name: stop.location_type_name,
-        parent_station: stop.parent_station,
-        level_id: stop.level_id,
-      },
-      SelectStation: stop,
-    })
+    await renameStop("S1", "Main Street North")
     out.stopForm = cells((await exported())["stops.txt"], "S1")
     const route = (await rows("SELECT * FROM RoutesView WHERE route_id = 'R1'"))[0]
     await app.mutationEditRouteFn({
@@ -372,6 +401,7 @@ const feeds = async () => {
   if (!env.GTFS_FIXES_FEEDS)
     return [
       { name: "fixes", files: fixesFeedFiles(), date: FIXES_DATE, forms: true },
+      { name: "an edit by hand", files: fixesFeedFiles(), date: FIXES_DATE, byHand: true },
       // Its name in capitals gets a fix once the save has made every row readable.
       {
         name: "cells",
@@ -437,6 +467,7 @@ test("every fix the app offers clears its notice", { skip, timeout: 3_600_000 },
           label: `${feed.name}.zip`,
           each: env.GTFS_FIXES_EACH ? Number(env.GTFS_FIXES_EACH) : (feed.each ?? null),
           forms: feed.forms === true,
+          byHand: feed.byHand === true,
         })
       } finally {
         await close()
@@ -452,6 +483,14 @@ test("every fix the app offers clears its notice", { skip, timeout: 3_600_000 },
         return
       }
       if (!env.GTFS_FIXES_FEEDS) assert.ok(result.fixable.length > 0, "the feed has fixes")
+      if (result.byHand) {
+        assert.deepEqual(result.byHand, {
+          imported: { fix: "Old Orchard", fixesDropped: false, outdated: null },
+          edited: { fix: null, fixesDropped: true, outdated: null },
+          validatedAgain: { fix: "New Orchard", fixesDropped: false, outdated: null },
+        })
+        return
+      }
       const unread = new Set(
         missingFrom(result.imported, result.notices).map((id) => id.slice(0, id.indexOf(" "))),
       )

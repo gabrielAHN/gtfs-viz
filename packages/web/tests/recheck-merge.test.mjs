@@ -632,7 +632,7 @@ test("a fix that needs the whole feed comes from a validation of the whole feed 
     fixed(wrongId("s4", 4), "S4"),
   ]
   const affected = ["S1", "S5", "s1", "s4"].map((id) => ({ kind: "stop", id }))
-  const recheck = m.applyRecheck(before, affected, rows)
+  const recheck = m.applyRecheck(before, affected, rows, true)
   assert.deepEqual(newValues(recheck), ["Main St", "S1", null, null])
   assert.equal(recheck.fixesDropped, true, "Validate again finds the fixes of the new notices")
   const whole = m.replaceAllNotices(before, rows)
@@ -684,7 +684,7 @@ test("a fix that needs the whole feed comes from a validation of the whole feed 
     const found = ["A", "B", "C"].map((id, i) => fixed(make(id, i + 2), "part of it"))
     const ids = ["A", "B", "C"].map((id) => ({ kind, id }))
     assert.deepEqual(
-      newValues(m.applyRecheck(report, ids, found)),
+      newValues(m.applyRecheck(report, ids, found, true)),
       ["whole feed", null, null],
       code,
     )
@@ -694,6 +694,66 @@ test("a fix that needs the whole feed comes from a validation of the whole feed 
       code,
     )
   }
+})
+
+test("after an edit by hand, a fix that needs the whole feed waits for a validation of it", () => {
+  const headsign = (id, row) =>
+    notice(
+      "missing_recommended_field",
+      "WARNING",
+      { filename: "trips.txt", csvRowNumber: row, fieldName: "trip_headsign" },
+      { filename: "trips.txt", csvRowNumber: row, rowKey: { trip_id: id } },
+    )
+  const spaces = (id, row) =>
+    notice(
+      "leading_or_trailing_whitespaces",
+      "WARNING",
+      { filename: "stops.txt", csvRowNumber: row, fieldName: "stop_name", fieldValue: "Main St " },
+      { filename: "stops.txt", csvRowNumber: row, rowKey: { stop_id: id } },
+    )
+  // The last stop of T1 gets another name. T2 is not rechecked, but its headsign can come from there too.
+  const before = stored([
+    fixed(headsign("T1", 2), "Old Orchard"),
+    fixed(headsign("T2", 3), "Old Orchard"),
+    fixed(spaces("S5", 5), "Main St"),
+    fixed(spaces("S6", 6), "Main St"),
+  ])
+  const frozen = JSON.stringify(before)
+  const affected = [
+    { kind: "trip", id: "T1" },
+    { kind: "stop", id: "S5" },
+  ]
+  const rows = [fixed(headsign("T1", 2), "New Orchard"), fixed(spaces("S5", 5), "Main St")]
+  const edited = m.applyRecheck(before, affected, rows, false)
+  assert.deepEqual(newValues(edited), [null, null, "Main St", "Main St"])
+  assert.equal(edited.fixesDropped, true, "Validate again finds them")
+  assert.deepEqual(edited.outcome.summary, before.outcome.summary, "the notices stay")
+  assert.equal(JSON.stringify(before), frozen, "stored is not mutated")
+
+  // A fix that is saved leaves the others as they are.
+  const saved = m.applyRecheck(before, affected, rows, true)
+  assert.deepEqual(newValues(saved), ["Old Orchard", "Old Orchard", "Main St", "Main St"])
+  assert.equal("fixesDropped" in saved, false)
+
+  // A notice without a fix, which the part of the feed leaves only one answer: the edit can have taken
+  // the other answers away, a saved fix has not.
+  for (const keepFixes of [true, false]) {
+    const found = m.applyRecheck(stored([headsign("T1", 2)]), affected, rows, keepFixes)
+    assert.equal(newValues(found)[0], null)
+    assert.equal(found.fixesDropped ?? false, !keepFixes)
+  }
+  // Nothing is missing when no notice had such a fix, or its notice is gone.
+  const plain = m.applyRecheck(stored([fixed(spaces("S5", 5), "x")]), affected, [rows[1]], false)
+  assert.deepEqual(newValues(plain), ["Main St"])
+  assert.equal("fixesDropped" in plain, false)
+  const gone = m.applyRecheck(
+    stored([fixed(headsign("T1", 2), "Old Orchard")]),
+    affected,
+    [],
+    false,
+  )
+  assert.deepEqual(gone.outcome.notices, [])
+  assert.equal("fixesDropped" in gone, false)
 })
 
 test("a validation of the whole feed ends the marks of a report that lost its fixes", () => {

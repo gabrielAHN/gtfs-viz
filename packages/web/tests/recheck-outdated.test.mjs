@@ -299,3 +299,77 @@ test("a stopped recheck marks the report it was about out of date, not failed", 
   await m.stopRechecks()
   assert.equal(m.getValidationStatus(), after)
 })
+
+test("a saved fix keeps the fixes that need the whole feed, an edit by hand does not", async () => {
+  const headsign = (trip, newValue) => ({
+    code: "missing_recommended_field",
+    severity: "WARNING",
+    filename: "trips.txt",
+    csvRowNumber: 2,
+    notice: JSON.stringify({ filename: "trips.txt", csvRowNumber: 2, fieldName: "trip_headsign" }),
+    rowKey: { trip_id: trip },
+    fix: {
+      description: "Use the name of the last stop.",
+      edits: [
+        { filename: "trips.txt", field: "trip_headsign", oldValue: null, newValue, step: 20 },
+      ],
+    },
+  })
+  const report = () => stored([headsign("T1", "Old Orchard"), headsign("T2", "Old Orchard")])
+  m.configureRecheckRunner(async () => complete([headsign("T1", "New Orchard")]))
+  const fixes = () =>
+    m.getValidationStatus().outcome.notices.map((row) => row.fix?.edits[0].newValue ?? null)
+  // The saves are rechecked together when they come while another recheck runs.
+  const after = async (...saves) => {
+    m.setValidationStatus(report())
+    const pending = []
+    for (const fix of saves) pending.push(await m.recheckBefore(conn, { trips: ["T1"] }, fix))
+    await Promise.all(pending.map((item) => m.recheckAfterSave(item)))
+    await m.rechecksIdle()
+    assert.equal(m.getValidationStatus().outdated, undefined)
+    return [fixes(), m.getValidationStatus().fixesDropped ?? false]
+  }
+  assert.deepEqual(await after(true), [["Old Orchard", "Old Orchard"], false])
+  assert.deepEqual(await after(undefined), [[null, null], true])
+  assert.deepEqual(await after(true, true, undefined), [[null, null], true])
+  // Validate again finds them.
+  m.configureRecheckRunner(async () =>
+    complete([headsign("T1", "New Orchard"), headsign("T2", "New Orchard")]),
+  )
+  await m.revalidateAll(conn)
+  assert.deepEqual(fixes(), ["New Orchard", "New Orchard"])
+  assert.equal("fixesDropped" in m.getValidationStatus(), false)
+})
+
+test("the report keeps the coordinates the import could not read when their notices go", async () => {
+  const comma = {
+    code: "invalid_float",
+    severity: "ERROR",
+    filename: "stops.txt",
+    csvRowNumber: 2,
+    notice: JSON.stringify({
+      filename: "stops.txt",
+      csvRowNumber: 2,
+      fieldName: "stop_lat",
+      fieldValue: "40,7500",
+    }),
+    rowKey: { stop_id: "S1" },
+  }
+  const unread = [{ stopId: "S1", field: "stop_lat", text: "40,7500" }]
+  m.setValidationStatus(stored([comma]))
+  assert.equal("unread" in kept(), false)
+  m.configureRecheckRunner(async () => complete([]))
+  await save({ stops: ["S1"] })
+  assert.deepEqual(kept().outcome.notices, [])
+  assert.deepEqual(kept().unread, unread)
+  // After a reload, and through Validate again.
+  m.setValidationStatus(kept())
+  await m.revalidateAll(conn)
+  assert.deepEqual(kept().unread, unread)
+  await save({ stops: ["S2"] })
+  assert.deepEqual(kept().unread, unread)
+  // A new import starts without them.
+  m.setValidationStatus(stored([]))
+  await save({ stops: ["S1"] })
+  assert.equal("unread" in kept(), false)
+})

@@ -353,7 +353,7 @@ export default function FixReview({ fix, onSaved }: { fix?: string; onSaved: () 
           ) : notices.length === 0 ? (
             <p className="text-sm" data-testid="fix-none">
               {validation?.fixesDropped
-                ? "Some fixes are missing from the report. Validate the feed again to find them."
+                ? "Some fixes may be missing from the report. Validate the feed again to find them."
                 : all
                   ? "No notice in the validation report has a fix."
                   : "The validation report no longer has this notice, or it has no fix now."}{" "}

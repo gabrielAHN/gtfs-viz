@@ -458,9 +458,14 @@ const splitDuplicates = (notices: readonly NoticeRow[]) => ({
 const joinedGroups = () => {
   const parent = new Map<string, string>()
   const group = (member: string) => {
+    const path: string[] = []
     let name = member
-    for (let next = parent.get(name); next !== undefined; next = parent.get(name)) name = next
-    if (name !== member) parent.set(member, name)
+    for (let next = parent.get(name); next !== undefined; next = parent.get(name)) {
+      path.push(name)
+      name = next
+    }
+    // Every member on the way finds the group at once the next time.
+    for (const below of path) parent.set(below, name)
     return name
   }
   const join = (a: string, b: string) => {
@@ -537,7 +542,7 @@ export const saveFixes = async (
 ): Promise<{ rechecked: Promise<FixCheck | null> }> => {
   const before = getValidationStatus()
   const seeds = fixSeeds(plan.edits)
-  const pending = seeds && (await recheckBefore(conn, seeds))
+  const pending = seeds && (await recheckBefore(conn, seeds, true))
   const own = await openForEdits(db, plan.edits)
   try {
     await own.query("BEGIN TRANSACTION")

@@ -165,13 +165,25 @@ const sameFix = (a: NoticeFix | undefined, b: NoticeFix | undefined) =>
 export const fixOfNew = (row: NoticeRow, partial: boolean): NoticeFix | undefined =>
   partial && NEEDS_WHOLE_FEED.has(row.code) ? undefined : row.fix
 
-// A stored notice a recheck finds again, with the recheck's fix: the notice is the same, but what
-// fixes it may read other rows, which the edit changed. The stored object itself when nothing changed.
-export const withFixOf = (stored: NoticeRow, again: NoticeRow, partial: boolean): NoticeRow => {
-  if (partial && NEEDS_WHOLE_FEED.has(stored.code)) return stored
-  if (sameFix(stored.fix, again.fix)) return stored
-  const next: NoticeRow = { ...stored }
-  if (again.fix) next.fix = again.fix
+const withFix = (row: NoticeRow, fix: NoticeFix | undefined): NoticeRow => {
+  if (sameFix(row.fix, fix)) return row
+  const next: NoticeRow = { ...row }
+  if (fix) next.fix = fix
   else delete next.fix
   return next
 }
+
+// A stored notice a recheck finds again, with the recheck's fix: the notice is the same, but what
+// fixes it may read other rows, which the edit changed. The stored object itself when nothing changed.
+export const withFixOf = (stored: NoticeRow, again: NoticeRow, partial: boolean): NoticeRow =>
+  partial && NEEDS_WHOLE_FEED.has(stored.code) ? stored : withFix(stored, again.fix)
+
+// A stored notice after an edit by hand. What a fix that needs the whole feed reads can be anywhere in
+// it, so the edit may have changed that: the notice has none until the whole feed is validated.
+export const withoutOldFix = (row: NoticeRow): NoticeRow =>
+  NEEDS_WHOLE_FEED.has(row.code) ? withFix(row, undefined) : row
+
+// Whether only a validation of the whole feed can tell the fix of `row`: it has none, but one of
+// `others`, the same notice before the recheck and in it, does.
+export const lacksFix = (row: NoticeRow, ...others: NoticeRow[]): boolean =>
+  !row.fix && NEEDS_WHOLE_FEED.has(row.code) && others.some((other) => other.fix)

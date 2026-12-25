@@ -467,6 +467,12 @@ test("a check compares which rows are duplicates, not the pairs the notices name
     { added: added("duplicate_route_name", 1), alsoFixed: 1 },
     "two codes do not make up for each other",
   )
+
+  // Each pair names the trip of the pair before it: looking up every group took a minute.
+  const chain = Array.from({ length: 60_000 }, (_, i) => trips(`T${i + 1}`, `T${i}`)[0])
+  const start = performance.now()
+  assert.deepEqual(check(chain, chain.slice(1)), { added: [], alsoFixed: 1 }, "a long chain")
+  assert.ok(performance.now() - start < 10_000, "a long chain is quick")
 })
 
 test("a check knows a pair of rows named the other way round", () => {
