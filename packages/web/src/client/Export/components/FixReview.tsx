@@ -49,7 +49,7 @@ type Check =
   | { state: "failed"; message: string }
 
 // `check`: undefined while the recheck runs, null when the report could not be brought up to date.
-type Saved = { edits: number; check?: FixCheck | null }
+type Saved = { fix?: string; edits: number; check?: FixCheck | null }
 
 // A value as the file has it: its spaces and line breaks are often what is wrong with it. `word`: what
 // stands for a value that is not text (an empty one, a whole row).
@@ -210,18 +210,21 @@ export default function FixReview({ fix, onSaved }: { fix?: string; onSaved: () 
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [saved, setSaved] = useState<Saved | null>(null)
-  // Edits made meanwhile (a Revert further down the page) change what the fix has to do.
+  // Edits made meanwhile (a Revert further down the page) change what the fix has to do, and what a
+  // saved one did to the report.
   const [edits, setEdits] = useState(0)
   const savingRef = useRef(false)
   const checking = useRef<AbortController | null>(null)
   const panel = useRef<HTMLElement>(null)
   // An edit saved before this one is being checked: the report is about to change.
-  const waiting = rechecks > trials && !saving && !saved
+  const waiting = rechecks > trials && !saving && saved?.fix !== fix
 
   useEffect(
     () =>
       subscribeEditsChanged(() => {
-        if (!savingRef.current) setEdits((count) => count + 1)
+        if (savingRef.current) return
+        setEdits((count) => count + 1)
+        setSaved(null)
       }),
     [],
   )
@@ -283,13 +286,14 @@ export default function FixReview({ fix, onSaved }: { fix?: string; onSaved: () 
     setSaveError(null)
     try {
       const { rechecked } = await saveFixes(db, conn, plan)
-      setSaved({ edits: plan.edits.length })
+      const own: Saved = { fix, edits: plan.edits.length }
+      setSaved(own)
       onSaved()
       void invalidateFeedQueries(queryClient)
-      void rechecked.then(
-        (result) => setSaved((last) => last && { ...last, check: result }),
-        () => setSaved((last) => last && { ...last, check: null }),
-      )
+      // Not when another save or edit came meanwhile.
+      const checked = (result: FixCheck | null) =>
+        setSaved((last) => (last === own ? { ...own, check: result } : last))
+      void rechecked.then(checked, () => checked(null))
     } catch (error) {
       setSaveError(errorText(error))
     } finally {

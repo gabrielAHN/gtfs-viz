@@ -26,6 +26,8 @@
 //  10 a report that may be out of date offers no fixes until Validate again; a fix opened while the last
 //     edit is checked waits for it
 //  11 the importer's report (a feed without stops.txt) has no Fix
+//  12 a second fix opened after a save waits for the save's check too; what a save did to the report is
+//     shown until the next edit, a Revert here
 // Writes <out>/result.json and the screenshots.
 import assert from "node:assert/strict"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
@@ -132,6 +134,12 @@ const editRows = () =>
     }
     return count
   })
+// Counts a recheck as running, and as finished.
+const recheckState = (step) =>
+  page.evaluate(async (name) => {
+    const state = await import("/lib/gtfs-validation/recheckState.ts")
+    state[name]()
+  }, step)
 const openCode = async (code) => {
   await page.getByRole("button", { name: `Show notices of ${code}`, exact: true }).click()
   await page.getByTestId(`notices-${code}`).waitFor()
@@ -537,16 +545,11 @@ try {
     assert.match(await all.innerText(), new RegExp(`${FIXABLE} of ${NOTICES} notices`))
 
     // A save whose recheck runs.
-    const recheck = (step) =>
-      page.evaluate(async (name) => {
-        const state = await import("/lib/gtfs-validation/recheckState.ts")
-        state[name]()
-      }, step)
-    await recheck("recheckStarted")
+    await recheckState("recheckStarted")
     await page.getByRole("link", { name: "Fix all", exact: true }).click()
     await review().getByTestId("fix-waiting").waitFor()
     assert.equal(await review().getByRole("button").count(), 0)
-    await recheck("recheckFinished")
+    await recheckState("recheckFinished")
     await review().getByTestId("fix-edit").first().waitFor()
     assert.equal((await edits()).length, EDITS)
   })
@@ -570,6 +573,38 @@ try {
     for (const id of ["notice-fix", "fix-all", "code-fixable"])
       assert.equal(await dialog.getByTestId(id).count(), 0, id)
     await shot("11-importer")
+  })
+  await scenario("12 after a save: another fix, a Revert", async () => {
+    await page.context().close()
+    await importFeed()
+    await nav("/validation")
+    await openCode("missing_recommended_field")
+    await openCode(MIXED)
+    const second = await fixLinks("missing_recommended_field").getAttribute("href")
+    await fixLinks(MIXED).click()
+    const save = review().getByRole("button", { name: "Save", exact: true })
+    const saved = review().getByRole("heading", { name: "Saved 1 edit" })
+    const check = review().getByTestId("fix-check")
+    await save.click()
+    await saved.waitFor({ timeout: 60_000 })
+    await check.waitFor({ timeout: 120_000 })
+    // The page stays open for the next fix; the save's check still runs.
+    await recheckState("recheckStarted")
+    await nav(second)
+    await review().getByTestId("fix-waiting").waitFor()
+    assert.equal(await review().getByRole("button").count(), 0)
+    await recheckState("recheckFinished")
+    await save.click()
+    await saved.waitFor({ timeout: 60_000 })
+    await check.waitFor({ timeout: 120_000 })
+    assert.equal(
+      (await check.innerText()).trim(),
+      "Validation no longer finds this notice and finds nothing new.",
+    )
+    assert.equal((await storedNotices()).length, NOTICES - 2)
+    await page.getByRole("button", { name: "Revert" }).first().click()
+    await review().waitFor({ state: "detached" })
+    assert.equal(await editRows(), 1)
   })
 } catch (error) {
   result.failure = String(error?.stack || error)
