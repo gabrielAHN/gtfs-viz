@@ -36,7 +36,7 @@ import JSZip from "jszip"
 import setupGTFSData, { importGTFSFromZip } from "@/lib/gtfs-ingestion"
 import { buildFeed } from "@/lib/duckdb/DataExporting/subFeed"
 import { memoryFeedRunner } from "@/lib/gtfs-validation/recheckRunner"
-import { configureRecheckRunner, rechecksIdle } from "@/lib/gtfs-validation/recheck"
+import { configureRecheckRunner, rechecksIdle, revalidateAll } from "@/lib/gtfs-validation/recheck"
 import { getValidationStatus, setValidationStatus } from "@/lib/gtfs-validation/status"
 import { FIX_KEY_COLUMNS, fixEditsOf, isFixable } from "@/lib/gtfs-validation/fixes"
 import { checkFixes, planFixes, saveFixes } from "@/lib/duckdb/DataEditing/fixEdits"
@@ -45,9 +45,9 @@ import { mutationEditRouteFn } from "@/lib/duckdb/DataEditing/editRoutes"
 import { saveTripEdit } from "@/lib/duckdb/DataFetching/fetchRouteData"
 window.__app = {
   JSZip, setupGTFSData, importGTFSFromZip, buildFeed, memoryFeedRunner, configureRecheckRunner,
-  rechecksIdle, getValidationStatus, setValidationStatus, fixEditsOf, isFixable, checkFixes,
-  planFixes, saveFixes, mutationEditStationFn, revertEditRows, mutationEditRouteFn, saveTripEdit,
-  FIX_KEY_COLUMNS,
+  rechecksIdle, revalidateAll, getValidationStatus, setValidationStatus, fixEditsOf, isFixable,
+  checkFixes, planFixes, saveFixes, mutationEditStationFn, revertEditRows, mutationEditRouteFn,
+  saveTripEdit, FIX_KEY_COLUMNS,
 }
 `
 
@@ -196,9 +196,12 @@ async function pageRun({ files, date, label, each, forms }) {
     result.all.values = cellValues(edited, plan.edits)
     result.all.moved = movedTrips(before["stop_times.txt"], edited["stop_times.txt"])
     result.all.full = (await validate(await app.buildFeed(conn, null))).notices.map(plain)
-    // Planned again, there is nothing left to do.
+    // Planned again: what the save made fixable.
     const again = await app.planFixes(conn, after.outcome.notices)
-    result.all.again = { edits: again.edits.length, skipped: again.skipped.length }
+    result.all.again = {
+      codes: [...new Set(again.notices.map((notice) => notice.code))],
+      skipped: again.skipped.length,
+    }
 
     // 3. a fix stays an edit like any other
     if (forms) result.forms = await forms_(app, conn, db, { rows, exported, before, edited, plan })
@@ -297,8 +300,9 @@ async function pageRun({ files, date, label, each, forms }) {
     return [...trips(now)].filter(([trip, rows]) => before.get(trip) !== rows)
   }
 
-  // The forms save a whole row; the fixed columns they do not show stay. Revert drops a fix. A value
-  // edited after the validation is not overwritten.
+  // The forms save a whole row; the fixed columns they do not show stay. Revert drops a fix; its notice
+  // comes back, a name's without a fix until the whole feed is validated. A value edited after the
+  // validation is not overwritten.
   async function forms_(app, conn, db, { rows, exported, before, edited, plan }) {
     // The row whose first column is `id`, by column.
     const cells = (text, id) => {
@@ -340,12 +344,20 @@ async function pageRun({ files, date, label, each, forms }) {
     await app.revertEditRows(conn, [{ table: "EditStopTable", field: "stop_id", value: "S1" }])
     await app.rechecksIdle()
     out.reverted = cells((await exported())["stops.txt"], "S1")
-    out.backInReport = app
-      .getValidationStatus()
-      .outcome.notices.filter(
+    // The notices about S1, whether each has a fix, and whether the report says that fixes are missing.
+    const about = () => {
+      const { outcome, fixesDropped = false } = app.getValidationStatus()
+      const notices = outcome.notices.filter(
         (notice) => notice.rowKey?.stop_id === "S1" || JSON.parse(notice.notice).stopId === "S1",
       )
-      .map((notice) => ({ code: notice.code, fixable: app.isFixable(notice, []) }))
+      return {
+        fixable: Object.fromEntries(notices.map((n) => [n.code, app.isFixable(n, [])]).sort()),
+        fixesDropped,
+      }
+    }
+    out.backInReport = about()
+    await app.revalidateAll(conn)
+    out.validatedAgain = about()
     return out
   }
 }
@@ -354,7 +366,13 @@ const feeds = async () => {
   if (!env.GTFS_FIXES_FEEDS)
     return [
       { name: "fixes", files: fixesFeedFiles(), date: FIXES_DATE, forms: true },
-      { name: "cells", files: cellsFeedFiles(), date: FIXES_DATE },
+      // Its name in capitals gets a fix once the save has made every row readable.
+      {
+        name: "cells",
+        files: cellsFeedFiles(),
+        date: FIXES_DATE,
+        later: ["mixed_case_recommended_field"],
+      },
       { name: "rows", files: rowsFeedFiles(), date: FIXES_DATE, each: 1 },
     ]
   const list = []
@@ -455,6 +473,12 @@ test("every fix the app offers clears its notice", { skip, timeout: 3_600_000 },
       assert.equal(all.outdated, null)
       assert.deepEqual(all.saved, all.check, "the save does what the check announced")
       assert.deepEqual(missingFrom(all.planned, all.stored).length, all.planned.length)
+      if (!env.GTFS_FIXES_FEEDS)
+        assert.deepEqual(
+          all.again,
+          { codes: feed.later ?? [], skipped: 0 },
+          "fixable after the save",
+        )
       const planned = all.edits.map(({ filename, key, field, newValue }) =>
         cellText({
           filename,
@@ -490,14 +514,12 @@ test("every fix the app offers clears its notice", { skip, timeout: 3_600_000 },
         "a value edited since is not overwritten",
       )
       assert.deepEqual(forms.reverted, was, "Revert brings the imported row back")
-      assert.deepEqual(forms.backInReport.map(({ code }) => code).sort(), [
-        "mixed_case_recommended_field",
-        "same_name_and_description_for_stop",
-      ])
-      assert.ok(
-        forms.backInReport.every(({ fixable }) => fixable),
-        "and their fixes",
-      )
+      const back = (nameFix) => ({
+        mixed_case_recommended_field: nameFix,
+        same_name_and_description_for_stop: true,
+      })
+      assert.deepEqual(forms.backInReport, { fixable: back(false), fixesDropped: true })
+      assert.deepEqual(forms.validatedAgain, { fixable: back(true), fixesDropped: false })
     })
   }
 })

@@ -145,22 +145,17 @@ export const isFixable = (notice: NoticeRow, leftOut: readonly string[]): boolea
 
 // The codes whose fix can be a wrong answer from a part of the feed. A recheck has the edited rows and
 // what their rules read, not the other ids, nor the stop times of the other trips.
-const WRONG_FROM_A_PART: ReadonlySet<string> = new Set([
+const NEEDS_WHOLE_FEED: ReadonlySet<string> = new Set([
   // An id is replaced by the only similar one.
   "foreign_key_violation",
   // A route loses its continuous pickup when no other trip of it needs one.
   "forbidden_continuous_pickup_drop_off",
   // A headsign comes from where the route's other trips go.
   "missing_recommended_field",
+  // A name in capitals is spelled as the feed's other names are.
+  "mixed_case_recommended_field",
   // A parent becomes a station when no trip stops there.
   "wrong_parent_location_type",
-])
-
-// With those whose fix only gets better with the whole feed: names are recased in the style of its
-// other names.
-const NEEDS_WHOLE_FEED: ReadonlySet<string> = new Set([
-  ...WRONG_FROM_A_PART,
-  "mixed_case_recommended_field",
 ])
 
 const sameFix = (a: NoticeFix | undefined, b: NoticeFix | undefined) =>
@@ -168,7 +163,7 @@ const sameFix = (a: NoticeFix | undefined, b: NoticeFix | undefined) =>
 
 // The fix of a notice only a recheck has. `partial`: the recheck read a part of the feed.
 export const fixOfNew = (row: NoticeRow, partial: boolean): NoticeFix | undefined =>
-  partial && WRONG_FROM_A_PART.has(row.code) ? undefined : row.fix
+  partial && NEEDS_WHOLE_FEED.has(row.code) ? undefined : row.fix
 
 // A stored notice a recheck finds again, with the recheck's fix: the notice is the same, but what
 // fixes it may read other rows, which the edit changed. The stored object itself when nothing changed.

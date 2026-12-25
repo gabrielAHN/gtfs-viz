@@ -11,7 +11,9 @@
 //   without stops.
 // cellsFeedFiles: values that cannot be read (a decimal comma, times without seconds, dates with
 //   dashes, a color with a #, ...), so the validator skips the rules that read their files. It has a
-//   shapes.txt, which the validator asks for once every file parses.
+//   shapes.txt, which the validator asks for once every file parses. The first stop's name is on two
+//   lines, so the validator's row numbers of the stops after it are one more than their place. The last
+//   one's is in capitals, which has no fix until every row can be read: another may have its spelling.
 // rowsFeedFiles: 7,228 stop times. DuckDB reads them 2,048 at a time and may pass on a part with few rows
 //   left after the next one, so a trip in two parts can come out in another order or in two pieces.
 //   LONG and the C trips have no arrival time at their first stop. LONG has 8 rows in the first part;
@@ -214,9 +216,10 @@ export const cellsFeedFiles = () => ({
   "stops.txt": csv(
     ["stop_id", "stop_name", "stop_lat", "stop_lon", "stop_timezone"],
     [
-      ["S1", "First Stop", "40,7500", "-73.9800", ""],
+      ["S1", "First\nStop", "40,7500", "-73.9800", ""],
       ["S2", " Second Stop ", "40.7600", "-73.9700", ""],
       ["S3", "Third Stop", "40.7700", "-73.9600", "america/new york"],
+      ["S4", "FOURTH AVENUE", "40.7800", "-73.9500", ""],
     ],
   ),
   "routes.txt": csv(
@@ -233,6 +236,7 @@ export const cellsFeedFiles = () => ({
       ["SH1", "40.7500", "-73.9800", "1"],
       ["SH1", "40.7600", "-73.9700", "2"],
       ["SH1", "40.7700", "-73.9600", "3"],
+      ["SH1", "40.7800", "-73.9500", "4"],
     ],
   ),
   "stop_times.txt": csv(
@@ -241,6 +245,7 @@ export const cellsFeedFiles = () => ({
       ["T1", "8:00", "08:00 AM", "S1", "1"],
       ["T1", "08:10:00", "08:10:00", "S2", "2"],
       ["T1", "08:20:00", "08:20:00", "S3", "3"],
+      ["T1", "08:30:00", "08:30:00", "S4", "4"],
     ],
   ),
   "calendar.txt": calendar([["SV", ...every("1"), "2026-01-01", "2027/12/31"]]),

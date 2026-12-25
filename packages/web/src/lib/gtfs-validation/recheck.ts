@@ -16,12 +16,14 @@ import {
   type ExportSource,
   type FeedFile,
   type SubFeedFilter,
+  type UnreadCoordinate,
 } from "@/lib/duckdb/DataExporting/subFeed"
 import { logger } from "@/lib/logger"
 import type { ValidationOutcome } from "./client"
 import {
   ROW_KEY_COLUMNS,
   entityKey,
+  noticeFields,
   noticeFilename,
   noticeSubjects,
   type EntityKind,
@@ -837,6 +839,27 @@ const storeSuccessor = (previous: StoredValidation, next: StoredValidation) => {
   setValidationStatus(next)
 }
 
+const unreadCoordinate = (row: NoticeRow): UnreadCoordinate[] => {
+  if (row.code !== "invalid_float" || noticeFilename(row) !== "stops.txt") return []
+  const stopId = row.rowKey?.stop_id
+  const { fieldName: field, fieldValue: text } = noticeFields(row)
+  if (!stopId || typeof text !== "string" || (field !== "stop_lat" && field !== "stop_lon"))
+    return []
+  return [{ stopId, field, text }]
+}
+
+// The coordinates the import could not read, from the report's notices. Kept for the epoch: a saved
+// fix takes its notice off the report, and Revert takes the coordinate away again.
+let unread: { epoch: number; coordinates: UnreadCoordinate[] } | null = null
+const unreadCoordinates = (start: StoredValidation): UnreadCoordinate[] => {
+  const epoch = epochOf(start)
+  if (unread?.epoch !== epoch) {
+    const notices = start.outcome.status === "complete" ? (start.outcome.notices ?? []) : []
+    unread = { epoch, coordinates: notices.flatMap(unreadCoordinate) }
+  }
+  return unread.coordinates
+}
+
 // The edit's notices were not rechecked, so the stored ones about it may be stale: the report
 // says so until the whole edited feed is validated (Validate again) or a new import replaces it.
 const markOutdated = (stored: StoredValidation, reason: string) => {
@@ -905,8 +928,9 @@ const validateWholeFeed = async (
   const leftOut = recheckLeftOut(start)
   // The files left out of the import are not in the dataset, whatever tables exist; those left out
   // of the validation are not in the rechecked feed either (recheckLeftOut).
+  const unread = unreadCoordinates(start)
   const all = await feed(async (conn) =>
-    buildFeed(conn, null, await exportSources(conn, start.leftOut ?? []), leftOut),
+    buildFeed(conn, null, await exportSources(conn, start.leftOut ?? []), leftOut, unread),
   )
   for (const file of all) stats.files[file.name] = file.rows
   // The runner checks the feed against the validation's memory budget before it loads anything
@@ -939,11 +963,13 @@ const validateAffected = async (
   const leftOut = recheckLeftOut(start)
   const t1 = performance.now()
   const storedRows = start.outcome.status === "complete" ? (start.outcome.notices ?? []) : []
+  const unread = unreadCoordinates(start)
   const { context, files, expanded } = await feed(async (conn) => {
     const sources = await exportSources(conn, start.leftOut ?? [])
     const context = await expandAffected(conn, scope, sources, storedRows)
     const expanded = performance.now()
-    return { context, files: await buildFeed(conn, context.filter, sources, leftOut), expanded }
+    const files = await buildFeed(conn, context.filter, sources, leftOut, unread)
+    return { context, files, expanded }
   })
   const t3 = performance.now()
   for (const key of KEYS) stats.affected[key] = context.affected[key].size

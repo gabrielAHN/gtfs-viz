@@ -608,12 +608,12 @@ test("a notice found again takes the recheck's fix and stays what it was", () =>
 })
 
 test("a fix that needs the whole feed comes from a validation of the whole feed only", () => {
-  const recase = (row) =>
+  const recase = (id, row) =>
     notice(
       "mixed_case_recommended_field",
       "WARNING",
       { filename: "stops.txt", csvRowNumber: row, fieldName: "stop_name", fieldValue: "MAIN ST" },
-      { filename: "stops.txt", csvRowNumber: row, rowKey: { stop_id: "S1" } },
+      { filename: "stops.txt", csvRowNumber: row, rowKey: { stop_id: id } },
     )
   const wrongId = (id, row) =>
     notice(
@@ -622,17 +622,32 @@ test("a fix that needs the whole feed comes from a validation of the whole feed 
       { childFilename: "stop_times.txt", childFieldName: "stop_id", fieldValue: id },
       { filename: "stops.txt", csvRowNumber: row, rowKey: { stop_id: id } },
     )
-  const before = stored([fixed(recase(2), "Main St"), fixed(wrongId("s1", 3), "S1")])
+  const before = stored([fixed(recase("S1", 2), "Main St"), fixed(wrongId("s1", 3), "S1")])
   const rows = [
     // The other names of the feed, whose style it follows, are not in a part of the feed ...
-    fixed(recase(2), "main st"),
+    fixed(recase("S1", 2), "main st"),
+    fixed(recase("S5", 5), "main st"),
     // ... nor are the other ids, one of which may be as similar.
     fixed(wrongId("s1", 3), "S2"),
     fixed(wrongId("s4", 4), "S4"),
   ]
-  const affected = ["S1", "s1", "s4"].map((id) => ({ kind: "stop", id }))
-  assert.deepEqual(newValues(m.applyRecheck(before, affected, rows)), ["Main St", "S1", null])
-  assert.deepEqual(newValues(m.replaceAllNotices(before, rows)), ["main st", "S2", "S4"])
+  const affected = ["S1", "S5", "s1", "s4"].map((id) => ({ kind: "stop", id }))
+  const recheck = m.applyRecheck(before, affected, rows)
+  assert.deepEqual(newValues(recheck), ["Main St", "S1", null, null])
+  assert.equal(recheck.fixesDropped, true, "Validate again finds the fixes of the new notices")
+  const whole = m.replaceAllNotices(before, rows)
+  assert.deepEqual(newValues(whole), ["main st", "S2", "main st", "S4"])
+  assert.equal("fixesDropped" in whole, false)
+  // Nothing is missing when the new notices have none, or keep theirs.
+  const spaces = notice(
+    "leading_or_trailing_whitespaces",
+    "WARNING",
+    { filename: "stops.txt", csvRowNumber: 5, fieldName: "stop_name", fieldValue: "Main St " },
+    { filename: "stops.txt", csvRowNumber: 5, rowKey: { stop_id: "S5" } },
+  )
+  const sure = m.applyRecheck(before, affected, [recase("S5", 5), fixed(spaces, "Main St")])
+  assert.deepEqual(newValues(sure), [null, "Main St"])
+  assert.equal("fixesDropped" in sure, false)
 
   // The other trips of a route are not in it either: where they go (a headsign), whether one needs the
   // route's continuous pickup, and whether one stops at the parent that would become a station.

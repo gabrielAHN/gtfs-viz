@@ -27,7 +27,8 @@ export type StoredValidation = {
   validationOnly?: boolean
   // Restored without notices (too large for sessionStorage).
   noticesDropped?: boolean
-  // Restored without the notices' fixes (the notices alone fit in sessionStorage). Cleared by a
+  // Fixes are missing: the report was restored without them (the notices alone fit in
+  // sessionStorage), or a recheck added a notice whose fix needs the whole feed. Cleared by a
   // validation of the whole edited feed (Validate again) or by the next import.
   fixesDropped?: boolean
   // An edit was saved but its notices were not rechecked (the recheck failed, or the notices were

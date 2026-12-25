@@ -22,7 +22,7 @@ export const NO_REPORT_TEXT =
 export const OUTDATED_TEXT = "This report may be out of date."
 
 export const FIXES_DROPPED_TEXT =
-  "This tab could not keep the fixes of these notices when it was reloaded. Validate the feed again to find them."
+  "Some fixes are missing from this report. Validate the feed again to find them."
 
 // An error message as a sentence (it may not end with a full stop).
 const sentence = (text: string) => {

@@ -164,7 +164,9 @@ const touches = (row: NoticeRow, affected: ReadonlySet<string>) =>
 // otherwise. The
 // recheck's other notices whose subjects intersect A are added (origin "edit", no row numbers);
 // the rest of the recheck's are dropped (file-level notices of the sub-feed, notices about context
-// rows). Recomputes summary and counts; keeps everything else. Never mutates `stored`.
+// rows). Recomputes summary and counts; keeps everything else. A new notice whose fix needs the whole
+// feed has none (fixOfNew): the report then says that fixes are missing (fixesDropped). Never mutates
+// `stored`.
 export const applyRecheck = (
   stored: StoredValidation,
   affected: readonly EntityRef[],
@@ -181,11 +183,14 @@ export const applyRecheck = (
   const kept = outcome.notices.flatMap((row) =>
     touches(row, keys) ? keptNotices([row], pair, true) : [row],
   )
-  const added = rechecked.filter(pair.added).map((row) => editNotice(row, true))
+  const found = rechecked.filter(pair.added)
+  const added = found.map((row) => editNotice(row, true))
   const notices = [...kept, ...added]
   const summary = summarize(notices)
-  return {
+  const next: StoredValidation = {
     ...stored,
     outcome: { ...outcome, summary, counts: countNotices(summary), notices },
   }
+  if (found.some((row, i) => row.fix && !added[i].fix)) next.fixesDropped = true
+  return next
 }
