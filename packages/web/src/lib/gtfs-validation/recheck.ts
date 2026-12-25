@@ -586,7 +586,7 @@ export const expandAffected = async (
       ).filter((id) => !A.trips.has(id))
       if (joining.length) {
         addAll(A.trips, joining)
-        own.push(...(await tripRows(joining)))
+        for (const row of await tripRows(joining)) own.push(row)
       }
     }
     const shapes = new Set<string>()
