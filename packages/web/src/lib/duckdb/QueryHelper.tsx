@@ -236,18 +236,25 @@ export const EditMergeQuery = (
   ) combined
 `
 
+// A route's colour (see EXPORT_COLUMN_SQL).
+const exportedColor = (column: string) => `CASE
+        WHEN b.row_id IS NOT NULL AND edt.${column} IS NOT DISTINCT FROM b.${column} THEN b.${column}
+        ELSE NULLIF(LTRIM(TRIM(edt.${column}), '#'), '')
+      END`
+
 // Columns whose exported value is not the Edit table's value as it is (edt: the Edit row, b: the
 // imported row it replaces, NULL for a new row).
 // - routes: Edit rows saved before colours were saved without "#" (an open session) have
-//   "#rrggbb"; GTFS has "rrggbb".
+//   "#rrggbb"; GTFS has "rrggbb". A value the edit did not change keeps the file's text: a fix of
+//   another cell must not make "#4080", which is no colour, the "4080" of a colour without its zeros.
 // - stops: the Edit table holds the location type and the wheelchair status the way the app shows
 //   them (location_type_to_name and wheelchair_to_emoji of the gtfs extension); stops.txt has the
 //   numbers. A value the edit did not change keeps the imported number (an imported NULL stays
 //   NULL).
 const EXPORT_COLUMN_SQL: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   routes: {
-    route_color: "NULLIF(LTRIM(TRIM(edt.route_color), '#'), '')",
-    route_text_color: "NULLIF(LTRIM(TRIM(edt.route_text_color), '#'), '')",
+    route_color: exportedColor("route_color"),
+    route_text_color: exportedColor("route_text_color"),
   },
   stops: {
     location_type: `CASE

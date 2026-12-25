@@ -1,4 +1,4 @@
-// Four GTFS feeds whose notices the app can fix (gtfs-fixes-wasm.test.mjs, validation-fixes-ui.mjs).
+// Five GTFS feeds whose notices the app can fix (gtfs-fixes-wasm.test.mjs, validation-fixes-ui.mjs).
 //
 // fixesFeedFiles: every value parses. S1 has two notices on its row (MAIN STREET:
 //   mixed_case_recommended_field; same_name_and_description_for_stop, in stop_desc, a column the Edit
@@ -14,6 +14,8 @@
 //   shapes.txt, which the validator asks for once every file parses. The first stop's name is on two
 //   lines, so the validator's row numbers of the stops after it are one more than their place. The last
 //   one's is in capitals, which has no fix until every row can be read: another may have its spelling.
+// colorFeedFiles: the same with a route whose color is none: "#4080" has no fix, but "4080" would get
+//   one. Its text color "#FFF" has a fix, and "FFF" would not.
 // rowsFeedFiles: 7,228 stop times. DuckDB reads them 2,048 at a time and may pass on a part with few rows
 //   left after the next one, so a trip in two parts can come out in another order or in two pieces.
 //   LONG and the C trips have no arrival time at their first stop. LONG has 8 rows in the first part;
@@ -249,4 +251,15 @@ export const cellsFeedFiles = () => ({
     ],
   ),
   "calendar.txt": calendar([["SV", ...every("1"), "2026-01-01", "2027/12/31"]]),
+})
+
+export const colorFeedFiles = () => ({
+  ...cellsFeedFiles(),
+  "routes.txt": csv(
+    [
+      ...["route_id", "agency_id", "route_short_name", "route_long_name", "route_type"],
+      ...["route_color", "route_text_color"],
+    ],
+    [["R1", "A", "1", "Main Street", "3.0", "#4080", "#FFF"]],
+  ),
 })

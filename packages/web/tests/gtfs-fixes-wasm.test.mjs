@@ -24,7 +24,13 @@ import assert from "node:assert/strict"
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises"
 import { basename, join, resolve } from "node:path"
 import test from "node:test"
-import { cellsFeedFiles, FIXES_DATE, fixesFeedFiles, rowsFeedFiles } from "./helpers/fixes-feed.mjs"
+import {
+  cellsFeedFiles,
+  colorFeedFiles,
+  FIXES_DATE,
+  fixesFeedFiles,
+  rowsFeedFiles,
+} from "./helpers/fixes-feed.mjs"
 import { startWasmPage } from "./helpers/wasm-page.mjs"
 
 const env = process.env
@@ -373,6 +379,7 @@ const feeds = async () => {
         date: FIXES_DATE,
         later: ["mixed_case_recommended_field"],
       },
+      { name: "color", files: colorFeedFiles(), date: FIXES_DATE },
       { name: "rows", files: rowsFeedFiles(), date: FIXES_DATE, each: 1 },
     ]
   const list = []
