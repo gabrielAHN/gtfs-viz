@@ -154,6 +154,9 @@ const NEEDS_WHOLE_FEED: ReadonlySet<string> = new Set([
   "missing_recommended_field",
   // A name in capitals is spelled as the feed's other names are.
   "mixed_case_recommended_field",
+  // A station loses its parent when no trip stops there. A stop deleted by hand leaves its stop times,
+  // which can be the station's when the two ids differ only in how they are written.
+  "station_with_parent_station",
   // A parent becomes a station when no trip stops there.
   "wrong_parent_location_type",
 ])

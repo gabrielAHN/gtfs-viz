@@ -674,10 +674,18 @@ test("a fix that needs the whole feed comes from a validation of the whole feed 
       parentStation: "P",
       expectedLocationType: 1,
     })
+  const station = (id, row) =>
+    notice("station_with_parent_station", "ERROR", {
+      csvRowNumber: row,
+      stopId: id,
+      stopName: "Hub",
+      parentStation: "P",
+    })
   for (const [make, kind] of [
     [headsign, "trip"],
     [continuous, "trip"],
     [parent, "stop"],
+    [station, "stop"],
   ]) {
     const { code } = make("A", 2)
     const report = stored([fixed(make("A", 2), "whole feed"), make("B", 3)])
@@ -742,6 +750,31 @@ test("after an edit by hand, a fix that needs the whole feed waits for a validat
     assert.equal(newValues(found)[0], null)
     assert.equal(found.fixesDropped ?? false, !keepFixes)
   }
+  // Stop hp is deleted, but its stop times stay: they can be those of station HP, which is not rechecked.
+  const station = notice("station_with_parent_station", "ERROR", {
+    csvRowNumber: 7,
+    stopId: "HP",
+    stopName: "Hub",
+    parentStation: "P",
+  })
+  const orphan = notice(
+    "foreign_key_violation",
+    "ERROR",
+    { childFilename: "stop_times.txt", childFieldName: "stop_id", parentFilename: "stops.txt" },
+    { filename: "stop_times.txt", rowKey: { trip_id: "T1", stop_sequence: "2" } },
+  )
+  const deleted = m.applyRecheck(
+    stored([fixed(station, "")]),
+    [
+      { kind: "stop", id: "hp" },
+      { kind: "trip", id: "T1" },
+    ],
+    [orphan],
+    false,
+  )
+  assert.deepEqual(newValues(deleted), [null, null])
+  assert.equal(deleted.fixesDropped, true)
+
   // Nothing is missing when no notice had such a fix, or its notice is gone.
   const plain = m.applyRecheck(stored([fixed(spaces("S5", 5), "x")]), affected, [rows[1]], false)
   assert.deepEqual(newValues(plain), ["Main St"])
