@@ -409,6 +409,7 @@ test("a recheck has the rows of ids that can be the edited trip or stop", async 
     unknown("trip_id", "trips.txt", "t1"),
     unknown("trip_id", "trips.txt", "0042"),
     unknown("trip_id", "trips.txt", "t9"),
+    unknown("trip_id", "trips.txt", "iσ"),
     unknown("stop_id", "stops.txt", "s1"),
     unknown("stop_id", "stops.txt", "7.0"),
     unknown("stop_id", "stops.txt", "t2"),
@@ -446,4 +447,5 @@ test("a recheck has the rows of ids that can be the edited trip or stop", async 
     ["T2"],
     ["S2"],
   ])
+  assert.deepEqual(await subFeed({ trips: ["İΣ"] }), [["İΣ", "iσ"], [], ["İΣ"], []])
 })

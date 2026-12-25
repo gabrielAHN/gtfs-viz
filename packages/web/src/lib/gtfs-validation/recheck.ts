@@ -334,8 +334,11 @@ const addAll = (set: Set<string>, values: Iterable<string | null | undefined>) =
 }
 
 // An id without what a spreadsheet changes in it, as the gtfs extension compares ids (gtfs_vf_loose_id).
+// DuckDB makes each letter small on its own; toLowerCase of the whole id does not (a Σ at its end, İ).
 const looseId = (id: string) =>
-  /^[0-9]+(\.0)?$/.test(id) ? id.replace(/\.0$/, "").replace(/^0+(?=.)/, "") : id.toLowerCase()
+  /^[0-9]+(\.0)?$/.test(id)
+    ? id.replace(/\.0$/, "").replace(/^0+(?=.)/, "")
+    : Array.from(id, (letter) => [...letter.toLowerCase()][0]).join("")
 
 // The ids in stop_times.txt that `parent` does not have, but that can be one of `ids` written
 // differently, by the report's foreign_key_violation notices. Their rows can be that trip's or stop's
