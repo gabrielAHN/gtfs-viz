@@ -179,3 +179,7 @@ export const fallbackFieldLabel = (name: string): string => {
 }
 
 export const fieldLabel = (name: string): string => FIELD_LABELS[name] ?? fallbackFieldLabel(name)
+
+// The same words for a GTFS column (a fix's field): "stop_desc" is the notices' stopDesc.
+export const columnLabel = (column: string): string =>
+  fieldLabel(column.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase()))

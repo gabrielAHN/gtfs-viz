@@ -544,3 +544,73 @@ test("a composite key's duplicate_key follows the recheck of its trip, shape or 
     assert.deepEqual(m.replaceAllNotices(one, []).outcome.notices, [])
   }
 })
+
+// The fix of a notice (fixes.ts) is not a part of what the notice is.
+const fixed = (row, newValue) => ({
+  ...row,
+  fix: {
+    description: "Fix it.",
+    edits: [{ filename: "stops.txt", field: "stop_name", oldValue: "A", newValue, step: 10 }],
+  },
+})
+const newValues = (value) => value.outcome.notices.map((row) => row.fix?.edits[0].newValue ?? null)
+
+test("a notice found again takes the recheck's fix and stays what it was", () => {
+  const before = stored([fixed(missingName("S1", 2), "B"), fixed(expired, "same")])
+  const frozen = JSON.stringify(before)
+  const affected = [{ kind: "stop", id: "S1" }]
+  const changed = m.applyRecheck(before, affected, [fixed(missingName("S1", 9), "C")])
+  assert.equal(JSON.stringify(before), frozen, "stored is not mutated")
+  assert.deepEqual(newValues(changed), ["C", "same"])
+  assert.equal(changed.outcome.notices[0].origin, undefined)
+  assert.equal(changed.outcome.notices[0].csvRowNumber, 2)
+
+  const same = m.applyRecheck(before, affected, [fixed(missingName("S1", 9), "B")])
+  assert.equal(same.outcome.notices[0], before.outcome.notices[0])
+
+  // Its fix no longer holds (the edit took what it needed).
+  const gone = m.applyRecheck(before, affected, [missingName("S1", 9)])
+  assert.equal("fix" in gone.outcome.notices[0], false)
+  const found = m.applyRecheck(stored([missingName("S1", 2)]), affected, [
+    fixed(missingName("S1", 9), "D"),
+  ])
+  assert.deepEqual(newValues(found), ["D"])
+})
+
+test("a fix that needs the whole feed comes from a validation of the whole feed only", () => {
+  const recase = (row) =>
+    notice(
+      "mixed_case_recommended_field",
+      "WARNING",
+      { filename: "stops.txt", csvRowNumber: row, fieldName: "stop_name", fieldValue: "MAIN ST" },
+      { filename: "stops.txt", csvRowNumber: row, rowKey: { stop_id: "S1" } },
+    )
+  const wrongId = (id, row) =>
+    notice(
+      "foreign_key_violation",
+      "ERROR",
+      { childFilename: "stop_times.txt", childFieldName: "stop_id", fieldValue: id },
+      { filename: "stops.txt", csvRowNumber: row, rowKey: { stop_id: id } },
+    )
+  const before = stored([fixed(recase(2), "Main St"), fixed(wrongId("s1", 3), "S1")])
+  const rows = [
+    // The other names of the feed, whose style it follows, are not in a part of the feed ...
+    fixed(recase(2), "main st"),
+    // ... nor are the other ids, one of which may be as similar.
+    fixed(wrongId("s1", 3), "S2"),
+    fixed(wrongId("s4", 4), "S4"),
+  ]
+  const affected = ["S1", "s1", "s4"].map((id) => ({ kind: "stop", id }))
+  assert.deepEqual(newValues(m.applyRecheck(before, affected, rows)), ["Main St", "S1", null])
+  assert.deepEqual(newValues(m.replaceAllNotices(before, rows)), ["main st", "S2", "S4"])
+})
+
+test("a validation of the whole feed ends the marks of a report that lost its fixes", () => {
+  const before = { ...stored([missingName("S1", 2)]), fixesDropped: true }
+  const rows = [fixed(missingName("S1", 2), "B")]
+  const partial = m.applyRecheck(before, [{ kind: "stop", id: "S1" }], rows)
+  assert.equal(partial.fixesDropped, true, "the other notices still have none")
+  const full = m.replaceAllNotices(before, rows)
+  assert.equal("fixesDropped" in full, false)
+  assert.deepEqual(newValues(full), ["B"])
+})

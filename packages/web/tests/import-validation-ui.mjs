@@ -353,11 +353,15 @@ const severityCounts = async (scope) =>
       ),
   )
 
-// The Validation page's rows by code: [severity, code, count].
+// The Validation page's rows by code: [severity, code, count]. The code is the row's: its cell also has
+// the code's notes ("may be out of date", "12 fixable").
 const codeRows = (page) =>
-  page
-    .locator("tr[data-code]")
-    .evaluateAll((trs) => trs.map((tr) => [...tr.cells].map((td) => td.textContent.trim())))
+  page.locator("tr[data-code]").evaluateAll((trs) =>
+    trs.map((tr) => {
+      const [severity, , count] = [...tr.cells].map((td) => td.textContent.trim())
+      return [severity, tr.getAttribute("data-code"), count]
+    }),
+  )
 
 // "stops_too_close" -> "Stops too close" (lib/gtfs-validation/entities.ts codeTitle)
 const codeTitleOf = (code) => {
@@ -513,14 +517,15 @@ const openPreviews = (page) =>
     .evaluateAll((els) =>
       els.map((el) => el.closest("[data-testid^=notices-]")?.getAttribute("data-testid")),
     )
-// No Open column, no separate Map toggle, and no link in any notice table but in an open preview.
+// No Open column, no separate Map toggle, and no link in any notice table but in an open preview and
+// the Fix of a notice that has one (validation-fixes-ui.mjs).
 const noOpenColumn = async (page) => {
   const found = await page.locator("[data-testid^=notices-]").evaluateAll((tables) =>
     tables.map((t) => ({
       id: t.getAttribute("data-testid"),
       open: [...t.querySelectorAll("thead th")].some((th) => th.textContent.trim() === "Open"),
       links: [...t.querySelectorAll("a[href]")].filter(
-        (a) => !a.closest("[data-testid=notice-preview]"),
+        (a) => !a.closest("[data-testid=notice-preview], [data-testid=notice-fix]"),
       ).length,
       cells: t.querySelectorAll("[data-testid=notice-open-cell]").length,
       toggles: t.querySelectorAll("[data-testid=notice-map-toggle]").length,
@@ -4951,7 +4956,11 @@ try {
             1,
             `${code} row ${i}: select`,
           )
-          assert.equal(await inlineRows(page, code).nth(i).locator("a[href]").count(), 0)
+          // Its only link is its Fix.
+          const links = inlineRows(page, code)
+            .nth(i)
+            .locator("a[href]:not([data-testid=notice-fix])")
+          assert.equal(await links.count(), 0)
         }
         assert.equal(await table.locator("[data-testid=notice-open-cell]").count(), 0)
       }

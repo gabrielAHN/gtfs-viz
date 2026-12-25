@@ -50,16 +50,20 @@ export const memoryFeedRunner =
       await scratch.dispose()
       return cancelled()
     }
+    // What the run had when its worker failed: the report, when only the fixes were missing.
+    let report: ValidationOutcome | null = null
     let workerFailed = (_error: unknown) => {}
     const failed = new Promise<ValidationOutcome>((resolve) => {
       workerFailed = (error) =>
-        resolve({
-          label,
-          date,
-          status: "out-of-memory",
-          message: outOfMemoryMessage(label),
-          detail: errorText(error),
-        })
+        resolve(
+          report ?? {
+            label,
+            date,
+            status: "out-of-memory",
+            message: outOfMemoryMessage(label),
+            detail: errorText(error),
+          },
+        )
     })
     scratch.failed.catch(workerFailed)
     // A stop terminates the database at once, so its memory is free before anything else opens a
@@ -118,6 +122,9 @@ export const memoryFeedRunner =
           signal,
           prepare: async () => {
             await downloaded(scratch.conn)
+          },
+          onReport: (outcome) => {
+            report = outcome
           },
         },
       )

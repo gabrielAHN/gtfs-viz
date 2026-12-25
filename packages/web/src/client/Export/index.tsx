@@ -17,6 +17,7 @@ import CalendarTable from "./components/CalendarTable"
 import CalendarDatesTable from "./components/CalendarDatesTable"
 import TripsEditTable from "./components/TripsEditTable"
 import ChangeSummary from "./components/ChangeSummary"
+import FixReview from "./components/FixReview"
 import CategoryView from "./CategoryView"
 import { useEditsOverview } from "./hooks/useEditsOverview"
 
@@ -26,11 +27,16 @@ function Export({
   view,
   selectedTripId,
   compareView,
+  fix,
+  onFixSaved,
   onViewChange,
 }: {
   view: ExportView
   selectedTripId?: string
   compareView: "table" | "map"
+  // The validation fix to review (FixReview.tsx).
+  fix?: string
+  onFixSaved: () => void
   onViewChange: (view: ExportView) => void
 }) {
   const [FileTypes, setFileTypes] = useState({})
@@ -108,6 +114,8 @@ function Export({
         </p>
       )}
 
+      <FixReview fix={fix} onSaved={onFixSaved} />
+
       {editsOverviewLoading || hasPendingEdits ? <ChangeSummary /> : null}
 
       <div className="flex flex-wrap items-center gap-2 mb-5">
@@ -133,7 +141,8 @@ function Export({
       </div>
 
       {!editsOverviewLoading && !hasPendingEdits ? (
-        <div className="rounded-md border border-dashed p-6 text-center">
+        // With a fix to review, the edits to review are the fix's.
+        <div className={fix ? "hidden" : "rounded-md border border-dashed p-6 text-center"}>
           <h2 className="font-semibold mb-1">No edits to review</h2>
           <p className="text-sm text-muted-foreground">
             View selection is disabled because both views would be empty. Make an edit in a route,

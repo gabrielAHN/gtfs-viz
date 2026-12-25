@@ -139,3 +139,23 @@ test("an edited row keeps the imported values of the columns the Edit table does
   assert.match(query, /WHEN '🟢' THEN 1/)
   assert.match(query, /WHEN '🔴' THEN 2/)
 })
+
+test("a validation fix of a column the Edit table does not hold is exported", async () => {
+  const { mergedExportQuery } = await load("src/lib/duckdb/QueryHelper.tsx")
+  const table = {
+    name: "stops",
+    removeList: ["row_id", "location_type_name"],
+    editTable: "EditStopTable",
+    mergeId: "stop_id",
+  }
+  const conn = fakeConn({ stops: STOPS, EditStopTable: [...EDIT_STOPS, "other_fields"] })
+  const { columns, query } = await mergedExportQuery(conn, table)
+  // The imported value stays unless the map has the column, also when it has it as NULL.
+  assert.match(
+    query,
+    /CASE WHEN map_contains\(edt\.other_fields, 'stop_code'\) THEN edt\.other_fields\['stop_code'\] ELSE CAST\(b\.stop_code AS VARCHAR\) END AS stop_code/,
+  )
+  // The Edit table's own columns do not come from the map, and the map is no GTFS column.
+  assert.doesNotMatch(query, /'stop_name'/)
+  assert.ok(!columns.includes("other_fields"))
+})

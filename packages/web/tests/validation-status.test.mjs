@@ -154,6 +154,47 @@ test("on a quota error the stored copy drops the notices; memory keeps them", as
   assert.equal(reloaded.getValidationStatus().noticesDropped, true)
 })
 
+test("on a quota error the stored copy drops the notices' fixes first", async () => {
+  const fix = {
+    description: "Write the text in mixed case.",
+    edits: [
+      { filename: "stops.txt", field: "stop_name", oldValue: "A", newValue: "B", step: 10 },
+      { filename: "stops.txt", field: "stop_desc", oldValue: "A", newValue: null, step: 10 },
+    ],
+  }
+  const plain = Array.from({ length: 200 }, (_, index) => notice(index + 2))
+  const counts = { errors: 0, warnings: 200, infos: 0 }
+  const value = stored(
+    complete(
+      counts,
+      plain.map((row) => ({ ...row, fix })),
+    ),
+  )
+  const storage = fakeStorage(JSON.stringify(stored(complete(counts, plain))).length + 100)
+  const status = await loadStatus(storage)
+  status.setValidationStatus(value)
+  assert.deepEqual(status.getValidationStatus(), value, "memory keeps them")
+
+  const reloaded = (await loadStatus(storage)).getValidationStatus()
+  assert.deepEqual(reloaded, { ...stored(complete(counts, plain)), fixesDropped: true })
+
+  // Both copies surely too long: neither is tried.
+  const long = "x".repeat(200_000)
+  storage.log.length = 0
+  status.setValidationStatus(
+    stored(
+      complete(
+        counts,
+        plain.slice(0, 30).map((row) => ({ ...row, notice: long, fix })),
+      ),
+    ),
+  )
+  const writes = storage.log.filter(([kind, key]) => kind === "set" && key === KEY)
+  assert.equal(writes.length, 1)
+  assert.equal(JSON.parse(storage.items.get(KEY)).noticesDropped, true)
+  assert.equal("fixesDropped" in JSON.parse(storage.items.get(KEY)), false)
+})
+
 test("a notice list surely too long for sessionStorage is not even tried", async () => {
   // About 6 million characters of notices: over the 5 MiB the guard allows.
   const long = "x".repeat(200_000)

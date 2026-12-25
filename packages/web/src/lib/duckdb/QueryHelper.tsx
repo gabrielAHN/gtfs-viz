@@ -278,6 +278,9 @@ const EXPORT_COLUMN_SQL: Readonly<Record<string, Readonly<Record<string, string>
   },
 }
 
+// The Edit tables' map of the edited columns they have no column for (DataEditing/otherFields.ts).
+export const OTHER_FIELDS = "other_fields"
+
 // The export's query for one table, and its columns: the imported table's columns (minus the
 // removed ones), each filled from the Edit table's column of the same name. Shared by the export
 // (DataExporting/exportingData.tsx) and the recheck's sub-feed (DataExporting/subFeed.ts), so both
@@ -296,9 +299,12 @@ export const mergedExportQuery = async (
   const mapped = columns.map((col) => {
     const sql = EXPORT_COLUMN_SQL[table.name]?.[col]
     if (sql) return `${sql} AS ${col}`
-    // A column the Edit table does not hold (stop_code, zone_id, trip_load_information, ...) was
-    // not edited: it keeps the imported row's value.
-    return editColumns.includes(col) ? `COALESCE(edt.${col}, NULL) AS ${col}` : `b.${col} AS ${col}`
+    if (editColumns.includes(col)) return `COALESCE(edt.${col}, NULL) AS ${col}`
+    // A column the Edit table does not hold (stop_code, zone_id, trip_load_information, ...) keeps
+    // the imported row's value, unless a validation fix changed it.
+    if (!editColumns.includes(OTHER_FIELDS)) return `b.${col} AS ${col}`
+    const name = `'${escapeSql(col)}'`
+    return `CASE WHEN map_contains(edt.${OTHER_FIELDS}, ${name}) THEN edt.${OTHER_FIELDS}[${name}] ELSE CAST(b.${col} AS VARCHAR) END AS ${col}`
   })
   return {
     columns,

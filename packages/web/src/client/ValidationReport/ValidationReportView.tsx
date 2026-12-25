@@ -2,6 +2,7 @@
 // counts by severity, notices by code (each code opens into its troubled rows), the problem alert
 // (with the gtfs-tools command to copy) and the two downloads.
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react"
+import { Link } from "@tanstack/react-router"
 import { BiChevronDown, BiChevronRight } from "react-icons/bi"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -21,6 +22,8 @@ import {
   type ValidationOutcome,
 } from "@/lib/gtfs-validation"
 import { buildSubjectIndex, entityKey, parseEntityKey } from "@/lib/gtfs-validation/entities"
+import { isFixable } from "@/lib/gtfs-validation/fixes"
+import { FIX_ALL } from "@/lib/gtfs-validation/fixText"
 import {
   leftOutNote,
   notRecheckedCodes,
@@ -209,6 +212,17 @@ export default function ValidationReportView({
       ? outcome.counts
       : null
 
+  // The notices with a fix, by code: only the Validation page can fix the feed it shows.
+  const fixable = useMemo(() => {
+    const byCode = new Map<string, number>()
+    for (const row of inFeed && notices ? notices : []) {
+      if (!isFixable(row, validation.leftOut ?? [])) continue
+      byCode.set(row.code, (byCode.get(row.code) ?? 0) + 1)
+    }
+    return byCode
+  }, [inFeed, notices, validation.leftOut])
+  const fixableCount = [...fixable.values()].reduce((sum, count) => sum + count, 0)
+
   const codeShown = code && rows.some((row) => row.code === code) ? code : null
   useEffect(() => {
     if (!codeShown || !notices) return
@@ -285,6 +299,18 @@ export default function ValidationReportView({
           </li>
         ))}
       </ul>
+      {fixableCount > 0 && !filtered && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2" data-testid="fix-all">
+          <Button asChild size="sm">
+            <Link to="/export" search={{ fix: FIX_ALL }}>
+              Fix all
+            </Link>
+          </Button>
+          <p className="text-sm text-muted-foreground">
+            {`${fixableCount.toLocaleString()} of ${plural(notices?.length ?? 0, "notice")} can be fixed here. You see every edit before you save.`}
+          </p>
+        </div>
+      )}
       {rows.length === 0 ? (
         <p className="text-sm">
           {filtered
@@ -353,6 +379,14 @@ export default function ValidationReportView({
                             data-testid="code-not-rechecked"
                           >
                             {OUTDATED_LABEL.trim()}
+                          </span>
+                        )}
+                        {!filtered && fixable.has(row.code) && (
+                          <span
+                            className="mt-0.5 block font-sans text-muted-foreground"
+                            data-testid="code-fixable"
+                          >
+                            {`${fixable.get(row.code)?.toLocaleString()} fixable`}
                           </span>
                         )}
                       </TableCell>

@@ -3,7 +3,8 @@
 // that inserts into, updates or deletes from an Edit*Table) is a `*Writes` function, or a helper
 // only `*Writes` functions call; each `*Writes` function has a wrapper of the same name without
 // the suffix that goes through withRecheck or recheckBefore/recheckAfterSave; and no other module
-// calls a `*Writes` function or a write primitive.
+// calls a `*Writes` function or a write primitive. Besides its wrapper, only a validation of edits
+// that are not saved (recheckTrial, which undoes them) may run a `*Writes` function.
 import assert from "node:assert/strict"
 import { readFile, readdir } from "node:fs/promises"
 import { join, relative } from "node:path"
@@ -123,6 +124,8 @@ test("every *Writes function has a recheck wrapper, and only wrappers call it", 
           continue
         // another save that rechecks once for several writes (revertEditRows)
         if (/withRecheck\s*\(|recheckBefore\s*\(/.test(other.body)) continue
+        // a validation of edits that are not saved
+        if (/recheckTrial\s*\(/.test(other.body)) continue
         if (calls(other.body, d.name)) problems.push(`${rel}: ${other.name} calls ${d.name}`)
       }
       for (const file of files) {
@@ -134,6 +137,18 @@ test("every *Writes function has a recheck wrapper, and only wrappers call it", 
   }
   assert.ok(wrapped.length >= 15, `found the wrappers (${wrapped.length}): ${wrapped.join(", ")}`)
   assert.deepEqual(problems, [])
+})
+
+test("a validation of edits that are not saved undoes them", () => {
+  const { text } = files.find(({ rel }) => rel === "lib/gtfs-validation/recheck.ts")
+  const trial = declarations(text).find(({ name }) => name === "recheckTrial")
+  // `write` runs in one place, in a transaction that ends in a ROLLBACK whatever happens.
+  assert.equal(trial.body.match(/\bwrite\(/g).length, 1)
+  assert.match(
+    trial.body,
+    /await own\.query\("BEGIN TRANSACTION"\)\s+try \{\s+await write\(own\)\s+return await read\(own\)\s+\} finally \{\s+await own\.query\("ROLLBACK"\)/,
+  )
+  assert.doesNotMatch(trial.body, /COMMIT/)
 })
 
 test("no module outside the save functions calls a write primitive", () => {
@@ -195,11 +210,13 @@ test("the known save paths go through the recheck", () => {
 // Writes that are not edits: they create the Edit tables (CREATE ... IF NOT EXISTS in the gtfs
 // extension's edit-table setup) or refresh the extension's views, and change no row.
 const SETUP =
-  /\b(createEdit[A-Za-z]*Table|installEnumsAndEditTables)\s*\(|\b(CREATE|DROP|ALTER|COPY)\b[^;`]{0,80}\bEdit[A-Za-z]*Table|PRAGMA gtfs_refresh/g
+  /\b(createEdit[A-Za-z]*Table|installEnumsAndEditTables)\s*\(|\b(CREATE|DROP|ALTER|COPY)\b[^;`]{0,80}\b[Ee]dit[A-Za-z]*Table|PRAGMA gtfs_refresh/g
 const ALLOWED_SETUP = {
   "client/Export/components/PathwaysTable.tsx": "creates the Edit tables before reading them",
   "lib/duckdb/DataEditing/editRoutes.tsx":
     "creates EditRouteTable before a route save (inside the wrapped save)",
+  "lib/duckdb/DataEditing/fixEdits.ts":
+    "adds the other_fields column a validation fix needs, empty (no edit) until the wrapped save",
   "lib/duckdb/DataEditing/refreshPathwayFlow.ts": "creates the Edit tables before reading pathways",
   "lib/duckdb/DataFetching/pathways/fetchStationPathways.tsx":
     "creates the Edit tables before reading pathways",
