@@ -1,7 +1,14 @@
 // The app's current data, edits included, as GTFS files for validation: the export's SQL
 // (exportingData.tsx, QueryHelper.tsx mergedExportQuery), optionally filtered to a sub-feed for a
 // recheck after a save (lib/gtfs-validation/recheck.ts).
-import { checkTablesExist, generateDynamicSelectQuery, mergedExportQuery } from "../QueryHelper"
+import {
+  checkTablesExist,
+  generateDynamicSelectQuery,
+  mergedExportQuery,
+  STOP_TIMES_ORDER,
+  stopTimesRows,
+  viewExportQuery,
+} from "../QueryHelper"
 
 // The export's files, as exportingData.tsx's Datafiles lists them (tests/recheck-subfeed.test.mjs
 // checks that the two stay the same).
@@ -93,7 +100,8 @@ export const SHAPE_COLUMNS = [
 export type SubFeedFilter = {
   // stop_times: every row of these trips
   trips: readonly string[]
-  // stop_times: one row per stop (of a trip not listed above), so "is it used" rules see the stop used
+  // stop_times: for each stop every row of one trip through it (not listed above), so "is it used"
+  // rules see the stop used. Never a part of a trip, which can look like a duplicate of another
   markerStops: readonly string[]
   // shapes: every point of these shapes
   shapes: readonly string[]
@@ -115,7 +123,11 @@ const exportQuery = async (conn: any, file: (typeof EXPORT_FILES)[number]) => {
   const view = "view" in file ? file.view : undefined
   if (view) {
     const columns = await generateDynamicSelectQuery(conn, view, [...file.removeList])
-    return { columns, query: `SELECT ${columns.join(", ")} FROM ${view}` }
+    return {
+      columns,
+      query: `SELECT ${columns.join(", ")} FROM ${view}`,
+      fileQuery: viewExportQuery(view, columns),
+    }
   }
   return mergedExportQuery(conn, {
     name: file.table,
@@ -157,7 +169,9 @@ const countRows = (bytes: Uint8Array) => {
   return Math.max(0, rows - 1)
 }
 
-export type ExportSource = { file: string; columns: string[]; query: string }
+// query: for reading some of the rows, as a recheck does. fileQuery: for the whole file, when that
+// takes another query (viewExportQuery).
+export type ExportSource = { file: string; columns: string[]; query: string; fileQuery?: string }
 
 // The export's query for each table present (stops, pathways, routes, stop_times, calendar, trips,
 // calendar_dates), keyed by table name: what a recheck reads to find the affected entities, so it
@@ -194,32 +208,32 @@ export const buildFeed = async (
     if (leftOut.includes(file.file)) continue
     const source = sources[file.table]
     if (!source) continue
-    const { columns, query } = source
-    let sql = query
+    const { columns, query, fileQuery } = source
+    let sql = fileQuery ?? query
     if (filter && file.table === "stop_times") {
       const cols = columns.join(", ")
       sql = `
-        WITH ranked AS (
-          SELECT ${cols}, row_number() OVER () AS export_rank FROM (${query}) export_rows
+        WITH ranked AS (${stopTimesRows(columns)}),
+        markers AS (
+          SELECT min(trip_id) AS trip_id FROM ranked
+          WHERE stop_id IN ${list(filter.markerStops)} AND ${notIn("trip_id", filter.trips)}
+            AND trip_id IS NOT NULL
+          GROUP BY stop_id
         ),
         kept AS (
-          SELECT * FROM ranked WHERE trip_id IN ${list(filter.trips)}
-          UNION ALL
-          SELECT * EXCLUDE (marker_rank) FROM (
-            SELECT *, row_number() OVER (PARTITION BY stop_id ORDER BY trip_id, stop_sequence) AS marker_rank
-            FROM ranked
-            WHERE stop_id IN ${list(filter.markerStops)} AND ${notIn("trip_id", filter.trips)}
-          ) markers WHERE marker_rank = 1
+          SELECT * FROM ranked
+          WHERE trip_id IN ${list(filter.trips)} OR trip_id IN (SELECT trip_id FROM markers)
           UNION ALL
           SELECT * FROM (
             SELECT * FROM ranked
             WHERE trip_id = ${filter.fillerTrip ? quote(filter.fillerTrip) : "NULL"}
               AND ${notIn("trip_id", filter.trips)}
+              AND trip_id NOT IN (SELECT trip_id FROM markers)
               AND ${notIn("stop_id", filter.markerStops)}
             ORDER BY stop_sequence LIMIT 1
           ) filler
         )
-        SELECT ${cols} FROM kept ORDER BY export_rank`
+        SELECT ${cols} FROM kept ${STOP_TIMES_ORDER}`
     }
     const bytes = await copyCsv(conn, sql)
     files.push({ name: file.file, bytes, rows: countRows(bytes) })

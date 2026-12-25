@@ -311,3 +311,30 @@ export const mergedExportQuery = async (
     query: EditMergeQuery(columns, mapped, table.name, table.editTable, table.mergeId),
   }
 }
+
+// StopTimesView's rows, each with its place in the imported file as export_rank (an edited trip's
+// rows have none). They come from the view's two tables, because the view needs too much memory for a
+// whole file: each of its NOT EXISTS copies the table first, 2.6 GB of the app's 3 GB for the 5.4
+// million stop times of MBTA. tests/gtfs-fixes-wasm.test.mjs checks that they are the view's rows.
+export const stopTimesRows = (columns: readonly string[]) => `
+  SELECT TRY_CAST(row_id AS BIGINT) AS export_rank, ${columns.join(", ")}
+  FROM EditStopTimesTable WHERE status IN ('new', 'edit', 'new edit')
+  UNION ALL
+  SELECT st.row_id, ${columns.map((column) => `st.${column}`).join(", ")} FROM stop_times st
+  ANTI JOIN (SELECT trip_id FROM EditStopTimesTable WHERE status = 'new edit') whole
+    ON whole.trip_id = st.trip_id
+  ANTI JOIN (
+    SELECT TRY_CAST(row_id AS BIGINT) AS row_id FROM EditStopTimesTable
+    WHERE status IN ('deleted', 'edit')
+  ) own ON own.row_id = st.row_id`
+
+// The file's order, the edited trips first. Without it DuckDB gives a join's rows in any order: a part
+// of the file with few rows left can come after the next one, which cuts a trip that has no edit in
+// two (unsorted_stop_times).
+export const STOP_TIMES_ORDER = "ORDER BY export_rank NULLS FIRST, trip_id, stop_sequence"
+
+// The export's query for a whole file that has a merged *View.
+export const viewExportQuery = (view: string, columns: readonly string[]) =>
+  view === "StopTimesView"
+    ? `SELECT ${columns.join(", ")} FROM (${stopTimesRows(columns)}) ${STOP_TIMES_ORDER}`
+    : `SELECT ${columns.join(", ")} FROM ${view}`

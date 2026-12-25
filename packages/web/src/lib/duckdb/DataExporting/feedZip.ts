@@ -43,7 +43,8 @@ export const feedFiles = async (
     const source = sources[file.table]
     if (!source) continue
     if (OPTIONAL_FILES.has(source.file) && (await hasNoRows(conn, source.query))) continue
-    files.push({ name: source.file, content: await csvOf(conn, source.columns, source.query) })
+    const query = source.fileQuery ?? source.query
+    files.push({ name: source.file, content: await csvOf(conn, source.columns, query) })
   }
   if (!leftOut.includes("shapes.txt") && (await checkTablesExist(conn, ["shapes"]))) {
     const present = await generateDynamicSelectQuery(conn, "shapes")

@@ -104,6 +104,19 @@ test("the export and the recheck's sub-feed build their merge with the same func
   }
 })
 
+test("stop_times is exported from the view's tables, in the file's order; other views as they are", async () => {
+  const { viewExportQuery } = await load("src/lib/duckdb/QueryHelper.tsx")
+  assert.equal(
+    viewExportQuery("CalendarDatesView", ["service_id", "date"]),
+    "SELECT service_id, date FROM CalendarDatesView",
+  )
+  const sql = viewExportQuery("StopTimesView", ["trip_id", "stop_sequence"])
+  assert.match(sql, /^SELECT trip_id, stop_sequence FROM \(/)
+  assert.match(sql, /ORDER BY export_rank NULLS FIRST, trip_id, stop_sequence$/)
+  // The view copies the whole table for each of its NOT EXISTS.
+  assert.doesNotMatch(sql, /StopTimesView|NOT EXISTS/)
+})
+
 test("an edited row keeps the imported values of the columns the Edit table does not hold", async () => {
   const { mergedExportQuery } = await load("src/lib/duckdb/QueryHelper.tsx")
   const conn = fakeConn({
