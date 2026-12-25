@@ -5,6 +5,7 @@
 // gtfs_data_initialized), so a reload keeps the report. Never throws.
 import { useSyncExternalStore } from "react"
 import { gtfsToolsCommand, type ValidationOutcome } from "./client"
+import type { NoticeRow } from "./report"
 
 export type StoredValidation = {
   version: 1
@@ -26,6 +27,10 @@ export type StoredValidation = {
   validationOnly?: boolean
   // Restored without notices (too large for sessionStorage).
   noticesDropped?: boolean
+  // Fixes are missing: the report was restored without them (the notices alone fit in
+  // sessionStorage), or a recheck added a notice whose fix needs the whole feed. Cleared by a
+  // validation of the whole edited feed (Validate again) or by the next import.
+  fixesDropped?: boolean
   // An edit was saved but its notices were not rechecked (the recheck failed, or the notices were
   // not kept after a reload), so notices about it may be stale. Cleared by a validation of the
   // whole edited feed (Validate again on the Validation page) or by the next import.
@@ -84,6 +89,7 @@ export const isStoredValidation = (value: unknown): value is StoredValidation =>
   if (!isOutcome(value.outcome)) return false
   if (value.skipped !== undefined && typeof value.skipped !== "boolean") return false
   if (value.noticesDropped !== undefined && typeof value.noticesDropped !== "boolean") return false
+  if (value.fixesDropped !== undefined && typeof value.fixesDropped !== "boolean") return false
   for (const list of [value.leftOut, value.notValidated]) {
     if (
       list !== undefined &&
@@ -169,26 +175,44 @@ const restore = (): StoredValidation | null => {
 // feed's 250,000 notices) only to be refused.
 export const MAX_STORED_NOTICE_CHARS = 5 * 1024 * 1024
 
-const noticeChars = (notices: { code: string; notice: string }[]) => {
+// What an edit of a notice's fix takes in JSON, about.
+const FIX_EDIT_CHARS = 150
+
+const noticeChars = (notices: NoticeRow[]) => {
   let chars = 0
-  for (const row of notices) chars += row.code.length + row.notice.length + 60
+  for (const row of notices) {
+    chars += row.code.length + row.notice.length + 60
+    chars += (row.fix?.edits.length ?? 0) * FIX_EDIT_CHARS
+  }
   return chars
 }
 
+const withoutFixes = (rows: NoticeRow[]): NoticeRow[] => rows.map(({ fix: _fix, ...row }) => row)
+
 // The full value stays in memory for this page. When sessionStorage is full, the stored copy drops
-// the notice list (the summary still fits); if even that fails, nothing is stored, so a reload never
-// shows an older feed's report.
+// the notices' fixes, then the notice list (the summary still fits); if even that fails, nothing is
+// stored, so a reload never shows an older feed's report.
 const persist = (value: StoredValidation | null) => {
   if (!value) {
     remove()
     return
   }
-  const tooLong =
-    value.outcome.status === "complete" &&
-    value.outcome.notices !== null &&
-    noticeChars(value.outcome.notices) > MAX_STORED_NOTICE_CHARS
-  if (!tooLong && write(value)) return
+  const fits = (stored: StoredValidation) =>
+    !(
+      stored.outcome.status === "complete" &&
+      stored.outcome.notices !== null &&
+      noticeChars(stored.outcome.notices) > MAX_STORED_NOTICE_CHARS
+    )
+  if (fits(value) && write(value)) return
   if (value.outcome.status === "complete" && value.outcome.notices !== null) {
+    if (value.outcome.notices.some((row) => row.fix)) {
+      const plain: StoredValidation = {
+        ...value,
+        outcome: { ...value.outcome, notices: withoutFixes(value.outcome.notices) },
+        fixesDropped: true,
+      }
+      if (fits(plain) && write(plain)) return
+    }
     const reduced: StoredValidation = {
       ...value,
       outcome: { ...value.outcome, notices: null },

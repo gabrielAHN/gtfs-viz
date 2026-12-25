@@ -16,9 +16,11 @@ import {
 } from "react-icons/bi"
 import { useDuckDB } from "@/context/duckdb.client"
 import { fetchTableData } from "@/lib/duckdb/DataFetching/fetchGTFSData"
-import { fetchOriginalRows } from "@/lib/duckdb/DataFetching/fetchExportData"
 import { mutationExportFn } from "@/lib/duckdb/DataEditing/editingFn"
 import { CompareView, type EditRow } from "./CompareView"
+import ShowMore from "./ShowMore"
+
+const TRIPS_PAGE_SIZE = 50
 
 type ServiceGroup = {
   serviceId: string
@@ -162,27 +164,7 @@ const StopTimesTable = ({ FileTypes, setFileTypes }: { FileTypes: any; setFileTy
     enabled: !!conn && initialized && tripIds.length > 0,
   })
 
-  // Fetch original rows for comparison
-  const [originalMap, setOriginalMap] = useState<Record<string, any>>({})
-  useEffect(() => {
-    async function fetchOriginal() {
-      if (!conn || tableData.length === 0) {
-        setOriginalMap({})
-        return
-      }
-      const edited = tableData.filter((r: any) => r.status === "edit" || r.status === "new edit")
-      if (edited.length === 0) {
-        setOriginalMap({})
-        return
-      }
-      const ids = edited.map((r: any) => String(r.row_id))
-      const map = await fetchOriginalRows(conn, "stop_times", "row_id", ids)
-      setOriginalMap(map)
-    }
-    fetchOriginal()
-  }, [conn, tableData.length])
-
-  // Also fetch ALL original stop_times for compare (deleted ones won't be in edit table)
+  // All of the edited trips' original rows, for Compare (deleted ones are not in the edit table)
   const { data: allOriginalByTrip = {} } = useQuery({
     queryKey: ["stopTimesExportOriginals", tripIds],
     queryFn: async () => {
@@ -235,6 +217,17 @@ const StopTimesTable = ({ FileTypes, setFileTypes }: { FileTypes: any; setFileTy
       })
       .sort((a, b) => a.serviceId.localeCompare(b.serviceId))
   }, [tableData, tripMeta])
+
+  // The first trips, in their services.
+  const [tripLimit, setTripLimit] = useState(TRIPS_PAGE_SIZE)
+  const visibleGroups = useMemo(() => {
+    let left = tripLimit
+    return serviceGroups.flatMap((group) => {
+      const visibleTrips = group.trips.slice(0, left)
+      left -= visibleTrips.length
+      return visibleTrips.length > 0 ? [{ ...group, visibleTrips }] : []
+    })
+  }, [serviceGroups, tripLimit])
 
   const mutation = useMutation({
     mutationFn: async (mutateType: string) =>
@@ -321,7 +314,7 @@ const StopTimesTable = ({ FileTypes, setFileTypes }: { FileTypes: any; setFileTy
               </Button>
             </div>
 
-            {serviceGroups.map((sg) => (
+            {visibleGroups.map((sg) => (
               <div key={sg.serviceId} className="space-y-2">
                 <div className="flex items-center gap-2 border-b pb-1">
                   <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
@@ -335,17 +328,23 @@ const StopTimesTable = ({ FileTypes, setFileTypes }: { FileTypes: any; setFileTy
                     {sg.trips.length} trip{sg.trips.length !== 1 ? "s" : ""}
                   </Badge>
                 </div>
-                {sg.trips.map((trip) => (
+                {sg.visibleTrips.map((trip) => (
                   <TripSection
                     key={trip.tripId}
                     trip={trip}
-                    originalMap={{ ...originalMap, ...allOriginalByTrip }}
+                    originalMap={allOriginalByTrip}
                     allOriginalRows={[]}
                     onRevert={() => {}}
                   />
                 ))}
               </div>
             ))}
+            <ShowMore
+              shown={Math.min(tripLimit, editedTrips)}
+              total={editedTrips}
+              pageSize={TRIPS_PAGE_SIZE}
+              onMore={() => setTripLimit((current) => current + TRIPS_PAGE_SIZE)}
+            />
           </div>
         </CollapsibleContent>
       )}

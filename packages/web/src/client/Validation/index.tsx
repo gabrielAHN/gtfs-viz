@@ -1,8 +1,8 @@
 // The Validation page: the validation report of the dataset imported in this tab, with each notice
 // code opening into its troubled rows and each row opening in place into its notice: the warning,
-// the feed rows at fault and a map when it has a place. Nothing links out to another page. Imports
-// are validated when they are imported (browser app) and saves recheck the edited parts, so this
-// page only shows what is stored.
+// the feed rows at fault and a map when it has a place. Fix and Fix all open the Edits page with the
+// edits that fix a notice, or every notice that has a fix. Imports are validated when they are
+// imported (browser app) and saves recheck the edited parts, so this page only shows what is stored.
 import { Link } from "@tanstack/react-router"
 import { Button } from "@/components/ui/button"
 import { useDuckDB } from "@/context/duckdb.client"
@@ -20,6 +20,9 @@ export const NO_REPORT_TEXT =
   "No validation report for this dataset. GTFS Viz validates a feed when you import it in the browser."
 
 export const OUTDATED_TEXT = "This report may be out of date."
+
+export const FIXES_DROPPED_TEXT =
+  "Some fixes are missing from this report. Validate the feed again to find them."
 
 // An error message as a sentence (it may not end with a full stop).
 const sentence = (text: string) => {
@@ -89,6 +92,23 @@ function Validation({ code, subject, notice }: ValidationProps) {
                 {OUTDATED_TEXT} {sentence(validation.outdated.reason)} Validate the edited feed
                 again to bring it up to date.
               </p>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={running > 0 || !duckDB?.conn}
+                onClick={() => void revalidateAll(duckDB?.conn)}
+              >
+                {running > 0 ? "Checking…" : "Validate again"}
+              </Button>
+            </div>
+          )}
+          {complete && validation.fixesDropped && !validation.outdated && (
+            <div
+              role="status"
+              data-testid="validation-fixes-dropped"
+              className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-sm"
+            >
+              <p className="min-w-0 flex-1 break-words">{FIXES_DROPPED_TEXT}</p>
               <Button
                 variant="outline"
                 size="sm"

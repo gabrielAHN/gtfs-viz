@@ -1,7 +1,14 @@
 // The app's current data, edits included, as GTFS files for validation: the export's SQL
 // (exportingData.tsx, QueryHelper.tsx mergedExportQuery), optionally filtered to a sub-feed for a
 // recheck after a save (lib/gtfs-validation/recheck.ts).
-import { checkTablesExist, generateDynamicSelectQuery, mergedExportQuery } from "../QueryHelper"
+import {
+  checkTablesExist,
+  generateDynamicSelectQuery,
+  mergedExportQuery,
+  STOP_TIMES_ORDER,
+  stopTimesRows,
+  viewExportQuery,
+} from "../QueryHelper"
 
 // The export's files, as exportingData.tsx's Datafiles lists them (tests/recheck-subfeed.test.mjs
 // checks that the two stay the same).
@@ -93,7 +100,8 @@ export const SHAPE_COLUMNS = [
 export type SubFeedFilter = {
   // stop_times: every row of these trips
   trips: readonly string[]
-  // stop_times: one row per stop (of a trip not listed above), so "is it used" rules see the stop used
+  // stop_times: for each stop every row of one trip through it (not listed above), so "is it used"
+  // rules see the stop used. Never a part of a trip, which can look like a duplicate of another
   markerStops: readonly string[]
   // shapes: every point of these shapes
   shapes: readonly string[]
@@ -103,6 +111,10 @@ export type SubFeedFilter = {
 }
 
 export type FeedFile = { name: string; bytes: Uint8Array; rows: number }
+
+// A stop's coordinate the import could not read, as the feed's file has it ("40,7500"). The app's stop
+// has none, and neither has the export, so a recheck would no longer find what is wrong with it.
+export type UnreadCoordinate = { stopId: string; field: "stop_lat" | "stop_lon"; text: string }
 
 const quote = (value: string) => `'${value.replace(/'/g, "''")}'`
 const list = (values: readonly string[]) =>
@@ -115,7 +127,11 @@ const exportQuery = async (conn: any, file: (typeof EXPORT_FILES)[number]) => {
   const view = "view" in file ? file.view : undefined
   if (view) {
     const columns = await generateDynamicSelectQuery(conn, view, [...file.removeList])
-    return { columns, query: `SELECT ${columns.join(", ")} FROM ${view}` }
+    return {
+      columns,
+      query: `SELECT ${columns.join(", ")} FROM ${view}`,
+      fileQuery: viewExportQuery(view, columns),
+    }
   }
   return mergedExportQuery(conn, {
     name: file.table,
@@ -157,7 +173,35 @@ const countRows = (bytes: Uint8Array) => {
   return Math.max(0, rows - 1)
 }
 
-export type ExportSource = { file: string; columns: string[]; query: string }
+// The rows of `query` (stops.txt), with the text of the coordinates the import could not read where the
+// stop still has none. In the query's order, which a join does not keep: a notice about two stops names
+// them in the file's order, so in another one it would not be the notice the report has.
+const withUnreadCoordinates = (
+  columns: readonly string[],
+  query: string,
+  unread: readonly UnreadCoordinate[],
+) => {
+  const stops = new Map<string, Partial<Record<UnreadCoordinate["field"], string>>>()
+  for (const { stopId, field, text } of unread)
+    stops.set(stopId, { ...stops.get(stopId), [field]: text })
+  const value = (text: string | undefined) => (text === undefined ? "NULL::VARCHAR" : quote(text))
+  const rows = [...stops].map(
+    ([id, { stop_lat, stop_lon }]) => `(${quote(id)}, ${value(stop_lat)}, ${value(stop_lon)})`,
+  )
+  const cells = columns.map((col) =>
+    col === "stop_lat" || col === "stop_lon"
+      ? `COALESCE(CAST(s.${col} AS VARCHAR), u.${col}) AS ${col}`
+      : `s.${col}`,
+  )
+  return `
+    SELECT ${cells.join(", ")} FROM (SELECT *, row_number() OVER () AS export_rank FROM (${query})) s
+    LEFT JOIN (VALUES ${rows.join(", ")}) u(stop_id, stop_lat, stop_lon) ON u.stop_id = s.stop_id
+    ORDER BY s.export_rank`
+}
+
+// query: for reading some of the rows, as a recheck does. fileQuery: for the whole file, when that
+// takes another query (viewExportQuery).
+export type ExportSource = { file: string; columns: string[]; query: string; fileQuery?: string }
 
 // The export's query for each table present (stops, pathways, routes, stop_times, calendar, trips,
 // calendar_dates), keyed by table name: what a recheck reads to find the affected entities, so it
@@ -181,12 +225,14 @@ export const exportSources = async (
 // Every file of the edited feed (filter null: the whole export plus shapes.txt), or the sub-feed:
 // stops, pathways, routes, trips, calendar and calendar_dates complete; stop_times and shapes only
 // for the filter's trips, marker stops and shapes. Files in `leftOut` are never in it (a header-only
-// stand-in for a file that was not imported would be validated as if it were).
+// stand-in for a file that was not imported would be validated as if it were). `unread`: the
+// coordinates the import could not read; without them the stops have none, as in the export.
 export const buildFeed = async (
   conn: any,
   filter: SubFeedFilter | null,
   given?: Record<string, ExportSource>,
   leftOut: readonly string[] = [],
+  unread: readonly UnreadCoordinate[] = [],
 ): Promise<FeedFile[]> => {
   const files: FeedFile[] = []
   const sources = given ?? (await exportSources(conn, leftOut))
@@ -194,33 +240,35 @@ export const buildFeed = async (
     if (leftOut.includes(file.file)) continue
     const source = sources[file.table]
     if (!source) continue
-    const { columns, query } = source
-    let sql = query
+    const { columns, query, fileQuery } = source
+    let sql = fileQuery ?? query
     if (filter && file.table === "stop_times") {
       const cols = columns.join(", ")
       sql = `
-        WITH ranked AS (
-          SELECT ${cols}, row_number() OVER () AS export_rank FROM (${query}) export_rows
+        WITH ranked AS (${stopTimesRows(columns)}),
+        markers AS (
+          SELECT min(trip_id) AS trip_id FROM ranked
+          WHERE stop_id IN ${list(filter.markerStops)} AND ${notIn("trip_id", filter.trips)}
+            AND trip_id IS NOT NULL
+          GROUP BY stop_id
         ),
         kept AS (
-          SELECT * FROM ranked WHERE trip_id IN ${list(filter.trips)}
-          UNION ALL
-          SELECT * EXCLUDE (marker_rank) FROM (
-            SELECT *, row_number() OVER (PARTITION BY stop_id ORDER BY trip_id, stop_sequence) AS marker_rank
-            FROM ranked
-            WHERE stop_id IN ${list(filter.markerStops)} AND ${notIn("trip_id", filter.trips)}
-          ) markers WHERE marker_rank = 1
+          SELECT * FROM ranked
+          WHERE trip_id IN ${list(filter.trips)} OR trip_id IN (SELECT trip_id FROM markers)
           UNION ALL
           SELECT * FROM (
             SELECT * FROM ranked
             WHERE trip_id = ${filter.fillerTrip ? quote(filter.fillerTrip) : "NULL"}
               AND ${notIn("trip_id", filter.trips)}
+              AND trip_id NOT IN (SELECT trip_id FROM markers)
               AND ${notIn("stop_id", filter.markerStops)}
             ORDER BY stop_sequence LIMIT 1
           ) filler
         )
-        SELECT ${cols} FROM kept ORDER BY export_rank`
+        SELECT ${cols} FROM kept ${STOP_TIMES_ORDER}`
     }
+    if (file.table === "stops" && unread.length > 0)
+      sql = withUnreadCoordinates(columns, sql, unread)
     const bytes = await copyCsv(conn, sql)
     files.push({ name: file.file, bytes, rows: countRows(bytes) })
   }
@@ -270,8 +318,15 @@ export const parseCsv = (text: string): string[][] => {
   return rows
 }
 
-// For each file, the given columns of each data row, by the validator's csv row number (the header
-// is row 1, the first data row 2).
+// The lines a row takes in its file: a line break inside a value is one more.
+const linesOf = (row: readonly string[]) =>
+  row.reduce(
+    (lines, field) => (field.includes("\n") ? lines + field.split("\n").length - 1 : lines),
+    1,
+  )
+
+// For each file, the given columns of each data row, by the validator's csv row number: the line the
+// row ends on (the header is line 1).
 export const rowKeyIndex = (
   files: readonly FeedFile[],
   keyColumns: Readonly<Record<string, readonly string[]>>,
@@ -283,7 +338,13 @@ export const rowKeyIndex = (
       const file = files.find((item) => item.name === filename)
       if (!file) cache.set(filename, null)
       else {
-        const [header = [], ...rows] = parseCsv(decoder.decode(file.bytes))
+        const [header = [], ...data] = parseCsv(decoder.decode(file.bytes))
+        const rows: string[][] = []
+        let line = linesOf(header)
+        for (const row of data) {
+          line += linesOf(row)
+          rows[line] = row
+        }
         cache.set(filename, { header, rows })
       }
     }
@@ -292,7 +353,7 @@ export const rowKeyIndex = (
   return (filename, csvRowNumber) => {
     const columns = keyColumns[filename]
     const data = columns ? table(filename) : null
-    const row = data?.rows[csvRowNumber - 2]
+    const row = data?.rows[csvRowNumber]
     if (!columns || !data || !row) return undefined
     const key: Record<string, string> = {}
     for (const column of columns) {

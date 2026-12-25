@@ -428,8 +428,14 @@ test("the feed zip's rows are the export's own queries (exportSources), edits me
   await buildFeedZip(conn)
   const copied = [...conn.copies.values()]
   for (const [table, source] of Object.entries(sources)) {
-    assert.ok(copied.includes(source.query), `${table}: its export query is the one copied`)
+    const query = source.fileQuery ?? source.query
+    assert.ok(copied.includes(query), `${table}: its export query is the one copied`)
   }
+  // The stop times are copied in the file's order.
+  assert.match(
+    sources.stop_times.fileQuery,
+    /\) ORDER BY export_rank NULLS FIRST, trip_id, stop_sequence$/,
+  )
   // The stops query merges the Edit table.
   assert.match(sources.stops.query, /EditStopTable/)
   // shapes.txt: the validation sub-feed's columns, the extra column left out.

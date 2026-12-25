@@ -377,6 +377,30 @@ export const noticeMentions = (row: NoticeRow): EntityRef[] => {
 
 export const entityKey = (ref: EntityRef): string => `${ref.kind}:${ref.id}`
 
+// The notice fields that say where a problem is: ids, places in a sequence, columns and files. The
+// others quote what rows hold, and an edit of one row changes what the notices about others quote: a
+// stop's name in fast_travel_between_far_stops.
+const PLACE_FIELD =
+  /Ids?[\dAB]?$|Sequence\d?$|[fF]ieldName\d?$|[fF]ilename$|^fieldValue\d$|^specifiedField$/
+
+// Where a notice's problem is: two notices of the same place are the same problem, whatever values
+// they quote and whichever of two rows they name first (stopId1 and stopId2 are in the order of the
+// file, and an edited row moves to the top of the export). null when the notice names no entity.
+export const noticePlace = (row: NoticeRow): string | null => {
+  const subjects = noticeSubjects(row)
+  if (subjects.length === 0) return null
+  // The fields of each of its rows, by the end of their names: stopId1 goes with stopSequence1.
+  const rows = new Map<string, string[]>()
+  for (const [name, value] of Object.entries(noticeFields(row))) {
+    if (!PLACE_FIELD.test(name)) continue
+    const which = /[\dAB]$/.exec(name)?.[0] ?? ""
+    const field = JSON.stringify([name.slice(0, name.length - which.length), value])
+    rows.set(which, [...(rows.get(which) ?? []), field])
+  }
+  const places = [...rows.values()].map((fields) => JSON.stringify(fields.sort())).sort()
+  return JSON.stringify([row.code, subjects.map(entityKey).sort(), rowPosition(row), places])
+}
+
 // "stop S1", "trip T1", ...: how the app names a subject in text.
 export const subjectLabel = (ref: EntityRef): string => `${ref.kind} ${ref.id}`
 

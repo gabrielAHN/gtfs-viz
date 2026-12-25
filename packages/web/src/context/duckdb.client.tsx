@@ -1,6 +1,6 @@
 import React, { createContext, useState, useContext, ReactNode, FC, useEffect, useRef } from "react"
 import { useNavigate } from "@tanstack/react-router"
-import { useQueryClient } from "@tanstack/react-query"
+import { type QueryClient, useQueryClient } from "@tanstack/react-query"
 import DuckDB, { disposeDuckDB, deleteSessionDatabase } from "./duckdbConfig"
 import { DuckDBContextType } from "@/types/objectTypes"
 import { logger } from "@/lib/logger"
@@ -18,6 +18,15 @@ const DuckDBContext = createContext<DuckDBContextType | null>(null)
 
 const SESSION_KEY = "duckdb_session_active"
 const IMPORT_QUERY_KEYS = new Set(["fetchUploadData", "createFormatedTables"])
+
+// Has the pages read the feed again: every query but the import's own, which would import it again.
+export const invalidateFeedQueries = (queryClient: QueryClient) =>
+  queryClient.invalidateQueries({
+    predicate: (query) => {
+      const key = query.queryKey[0]
+      return typeof key !== "string" || !IMPORT_QUERY_KEYS.has(key)
+    },
+  })
 
 export const DuckDBProvider: FC<{ children: ReactNode }> = ({ children }) => {
   const navigate = useNavigate()
@@ -313,12 +322,7 @@ export const DuckDBProvider: FC<{ children: ReactNode }> = ({ children }) => {
     if (initialized) {
       sessionStorage.setItem("gtfs_data_initialized", "true")
 
-      queryClient.invalidateQueries({
-        predicate: (query) => {
-          const key = query.queryKey[0]
-          return typeof key !== "string" || !IMPORT_QUERY_KEYS.has(key)
-        },
-      })
+      void invalidateFeedQueries(queryClient)
       logger.log("  ✅ Invalidated all queries after initialization")
     } else {
       sessionStorage.removeItem("gtfs_data_initialized")

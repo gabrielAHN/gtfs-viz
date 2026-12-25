@@ -1,0 +1,532 @@
+// The fixes of validation notices (src/lib/gtfs-validation/fixes.ts, src/lib/duckdb/DataEditing/
+// fixEdits.ts) in real DuckDB-WASM in headless Chromium, with the app's real modules. Skipped unless
+// GTFS_VALIDATION_REPOSITORY names a staged gtfs extension repository
+// (v1.4.3/wasm_eh/gtfs.duckdb_extension.wasm). Optional:
+//   GTFS_FIXES_FEEDS   directories holding a feed's .txt files, separated by ":" (default: the feeds of
+//                      helpers/fixes-feed.mjs)
+//   GTFS_FIXES_DATE    YYYY-MM-DD, the date those feeds are validated for (default 2026-12-01)
+//   GTFS_FIXES_EACH    how many notices of a code are fixed on their own (default: all)
+//   GTFS_FIXES_OUT     a new directory for <feed>.json
+//   GTFS_CHROMIUM      Chromium executable (default: Playwright's)
+//
+// For each feed: the import, the validation of its files as the import validates them, then
+//   1. each notice with a fix on its own: planned and validated without saving (the Fix button, then
+//      Run validation). The validator must no longer find the notice, nothing new may come up but what
+//      any recheck of the feed finds (the import keeps no value it could not read), and nothing may be
+//      saved.
+//   2. all of them at once (Fix all), validated and then saved: the report after the save must be the
+//      one the check announced, however long its recheck takes, and equal to a full validation of the
+//      edited export. The export may differ from the one before in the edits' cells only, and its trips
+//      keep their rows' order.
+// A staged build without gtfs_validation_fixes() (gtfs before 1.2.0) must validate as before, with no
+// fixes.
+import assert from "node:assert/strict"
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises"
+import { basename, join, resolve } from "node:path"
+import test from "node:test"
+import {
+  cellsFeedFiles,
+  colorFeedFiles,
+  FIXES_DATE,
+  fixesFeedFiles,
+  rowsFeedFiles,
+} from "./helpers/fixes-feed.mjs"
+import { startWasmPage } from "./helpers/wasm-page.mjs"
+
+const env = process.env
+const staged = env.GTFS_VALIDATION_REPOSITORY
+const skip = staged ? false : "set GTFS_VALIDATION_REPOSITORY (staged gtfs repository)"
+
+const ENTRY = `
+import JSZip from "jszip"
+import setupGTFSData, { importGTFSFromZip } from "@/lib/gtfs-ingestion"
+import { buildFeed } from "@/lib/duckdb/DataExporting/subFeed"
+import { memoryFeedRunner } from "@/lib/gtfs-validation/recheckRunner"
+import { configureRecheckRunner, rechecksIdle, revalidateAll } from "@/lib/gtfs-validation/recheck"
+import { getValidationStatus, setValidationStatus } from "@/lib/gtfs-validation/status"
+import { FIX_KEY_COLUMNS, fixEditsOf, isFixable } from "@/lib/gtfs-validation/fixes"
+import { checkFixes, planFixes, saveFixes } from "@/lib/duckdb/DataEditing/fixEdits"
+import { mutationEditStationFn, revertEditRows } from "@/lib/duckdb/DataEditing/editingFn"
+import { mutationEditRouteFn } from "@/lib/duckdb/DataEditing/editRoutes"
+import { saveTripEdit } from "@/lib/duckdb/DataFetching/fetchRouteData"
+window.__app = {
+  JSZip, setupGTFSData, importGTFSFromZip, buildFeed, memoryFeedRunner, configureRecheckRunner,
+  rechecksIdle, revalidateAll, getValidationStatus, setValidationStatus, fixEditsOf, isFixable,
+  checkFixes, planFixes, saveFixes, mutationEditStationFn, revertEditRows, mutationEditRouteFn,
+  saveTripEdit, FIX_KEY_COLUMNS,
+}
+`
+
+// The page side: everything below runs in Chromium.
+async function pageRun({ files, date, label, each, forms }) {
+  const app = window.__app
+  const duckdb = await import("/duckdb/duckdb-browser.mjs")
+  const worker = new Worker("/duckdb/duckdb-browser-eh.worker.js")
+  const db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), worker)
+  const rows = async (sql) =>
+    (await conn.query(sql))
+      .toArray()
+      .map((r) =>
+        JSON.parse(JSON.stringify(r.toJSON(), (_, v) => (typeof v === "bigint" ? Number(v) : v))),
+      )
+  let conn
+  try {
+    await db.instantiate(`${location.origin}/duckdb/duckdb-eh.wasm`)
+    await db.open({ allowUnsignedExtensions: true })
+    conn = await db.connect()
+    // As the app's database is set up (context/duckdbConfig.tsx).
+    await conn.query("SET threads = 1")
+    await conn.query("SET memory_limit = '3000MB'")
+    await conn.query("SET preserve_insertion_order = false")
+    const zip = new app.JSZip()
+    for (const [name, text] of Object.entries(files)) zip.file(name, text)
+    const blob = await zip.generateAsync({ type: "blob", compression: "STORE" })
+    await app.importGTFSFromZip(conn, new File([blob], label, { type: "application/zip" }), db, {})
+    await app.setupGTFSData(conn)
+
+    const runner = app.memoryFeedRunner()
+    app.configureRecheckRunner(runner)
+    const validate = async (feed) => {
+      const outcome = await runner(label, feed, date, { resolveRowKeys: true })
+      if (outcome.status !== "complete")
+        throw new Error(`${outcome.status}: ${outcome.message} ${outcome.detail ?? ""}`)
+      return outcome
+    }
+    const encoder = new TextEncoder()
+    const imported = Object.entries(files).map(([name, text]) => ({
+      name,
+      bytes: encoder.encode(text),
+      rows: 0,
+    }))
+    const outcome = await validate(imported)
+    app.setValidationStatus({ version: 1, label, outcome })
+    const start = app.getValidationStatus()
+    const notices = start.outcome.notices
+    const fixable = notices.filter((notice) => app.isFixable(notice, []))
+    const plain = (row) => ({ code: row.code, severity: row.severity, notice: row.notice })
+    const result = {
+      supported:
+        (
+          await rows(
+            "SELECT 1 AS found FROM duckdb_functions() WHERE function_name = 'gtfs_validation_fixes' LIMIT 1",
+          )
+        ).length > 0,
+      notices: notices.map(plain),
+      fixable: fixable.map(plain),
+      alone: [],
+    }
+    if (!result.supported) return result
+
+    const EDIT_TABLES = [
+      "EditStopTable",
+      "EditPathwayTable",
+      "EditRouteTable",
+      "EditTripsTable",
+      "EditStopTimesTable",
+      "EditCalendarTable",
+      "EditCalendarDatesTable",
+    ]
+    const editRows = async () => {
+      const counts = {}
+      for (const table of EDIT_TABLES)
+        counts[table] = (await rows(`SELECT count(*) AS n FROM ${table}`))[0].n
+      return counts
+    }
+    const decoder = new TextDecoder()
+    const exported = async () =>
+      Object.fromEntries(
+        (await app.buildFeed(conn, null)).map((file) => [file.name, decoder.decode(file.bytes)]),
+      )
+    const before = await exported()
+    result.imported = (await validate(await app.buildFeed(conn, null))).notices.map(plain)
+
+    // 1. each on its own
+    const done = new Map()
+    for (const notice of fixable) {
+      const n = done.get(notice.code) ?? 0
+      if (each !== null && n >= each) continue
+      done.set(notice.code, n + 1)
+      const entry = { ...plain(notice), fix: notice.fix, edits: app.fixEditsOf(notice) }
+      const t0 = performance.now()
+      try {
+        const plan = await app.planFixes(conn, [notice])
+        entry.planned = plan.notices.length
+        entry.skipped = plan.skipped.map(({ reason }) => reason)
+        entry.planMs = performance.now() - t0
+        if (plan.notices.length) {
+          entry.check = await app.checkFixes(db, plan)
+          entry.checkMs = performance.now() - t0 - entry.planMs
+        }
+      } catch (error) {
+        entry.error = String(error?.stack || error)
+      }
+      entry.sameReport = app.getValidationStatus() === start
+      result.alone.push(entry)
+    }
+    result.savedByChecks = await editRows()
+    const unchanged = await exported()
+    result.exportChangedByChecks = Object.keys(before).filter((k) => before[k] !== unchanged[k])
+
+    // 2. all at once
+    const plan = await app.planFixes(conn, notices)
+    result.all = {
+      edits: plan.edits,
+      planned: plan.notices.map(plain),
+      skipped: plan.skipped.map(({ notice, reason }) => ({ ...plain(notice), reason })),
+    }
+    if (!plan.edits.length) return result
+    let t0 = performance.now()
+    result.all.check = await app.checkFixes(db, plan)
+    result.all.checkMs = performance.now() - t0
+    // On the feed the forms are tried on, the recheck takes longer than the 15 s an edit form waits.
+    if (forms) {
+      app.configureRecheckRunner(async (...args) => {
+        await new Promise((resolve) => setTimeout(resolve, 16_000))
+        return runner(...args)
+      })
+    }
+    t0 = performance.now()
+    const { rechecked } = await app.saveFixes(db, conn, plan)
+    result.all.saveMs = performance.now() - t0
+    result.all.saved = await rechecked
+    result.all.recheckMs = performance.now() - t0 - result.all.saveMs
+    app.configureRecheckRunner(runner)
+    await app.rechecksIdle()
+    const after = app.getValidationStatus()
+    result.all.outdated = after.outdated ?? null
+    result.all.stored = after.outcome.notices.map(plain)
+    result.all.editRows = await editRows()
+    const edited = await exported()
+    result.all.exportChanged = Object.keys(edited).filter((k) => before[k] !== edited[k])
+    result.all.cells = changedCells(before, edited)
+    result.all.values = cellValues(edited, plan.edits)
+    result.all.moved = movedTrips(before["stop_times.txt"], edited["stop_times.txt"])
+    result.all.full = (await validate(await app.buildFeed(conn, null))).notices.map(plain)
+    // Planned again: what the save made fixable.
+    const again = await app.planFixes(conn, after.outcome.notices)
+    result.all.again = {
+      codes: [...new Set(again.notices.map((notice) => notice.code))],
+      skipped: again.skipped.length,
+    }
+
+    // 3. a fix stays an edit like any other
+    if (forms) result.forms = await forms_(app, conn, db, { rows, exported, before, edited, plan })
+    return result
+  } finally {
+    await conn?.close()
+    await db.terminate()
+  }
+
+  function parseCsv(text) {
+    const lines = [[]]
+    let value = ""
+    let quoted = false
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i]
+      if (quoted) {
+        if (c !== '"') value += c
+        else if (text[i + 1] === '"') value += text[i++]
+        else quoted = false
+      } else if (c === '"') quoted = true
+      else if (c === "," || c === "\n") {
+        lines.at(-1).push(value)
+        value = ""
+        if (c === "\n") lines.push([])
+      } else if (c !== "\r") value += c
+    }
+    if (value || lines.at(-1).length) lines.at(-1).push(value)
+    else lines.pop()
+    return lines
+  }
+
+  // The cells that differ between two exports, by the row's key: { filename, key, field, value }, without
+  // field and value for a row that is gone.
+  function changedCells(was, now) {
+    const changed = []
+    for (const [filename, text] of Object.entries(was)) {
+      if (text === now[filename]) continue
+      const keyColumns = app.FIX_KEY_COLUMNS[filename]
+      const [header, ...lines] = parseCsv(text)
+      const [newHeader, ...newLines] = parseCsv(now[filename])
+      if (!keyColumns || header.join() !== newHeader.join())
+        throw new Error(`${filename}: ${keyColumns ? "other columns" : "not a file of the fixes"}`)
+      const at = keyColumns.map((column) => header.indexOf(column))
+      const keyOf = (line) => at.map((i) => line[i]).join(" ")
+      const left = new Map(newLines.map((line) => [keyOf(line), line]))
+      if (left.size !== newLines.length) throw new Error(`${filename}: a key twice`)
+      for (const line of lines) {
+        const key = keyOf(line)
+        const edited = left.get(key)
+        left.delete(key)
+        if (!edited) changed.push({ filename, key })
+        else
+          header.forEach((field, i) => {
+            if (line[i] !== edited[i]) changed.push({ filename, key, field, value: edited[i] })
+          })
+      }
+      for (const key of left.keys()) changed.push({ filename, key, field: "added" })
+    }
+    return changed
+  }
+
+  // What an export has where the edits are, in the form of changedCells.
+  function cellValues(exported, edits) {
+    const files = new Map()
+    return edits.map(({ filename, key, field }) => {
+      if (!files.has(filename)) {
+        const [header, ...lines] = parseCsv(exported[filename])
+        const at = app.FIX_KEY_COLUMNS[filename].map((column) => header.indexOf(column))
+        files.set(filename, {
+          header,
+          lines: new Map(lines.map((line) => [at.map((i) => line[i]).join(" "), line])),
+        })
+      }
+      const { header, lines } = files.get(filename)
+      const id = Object.values(key).join(" ")
+      const line = lines.get(id)
+      return line
+        ? { filename, key: id, field, value: line[header.indexOf(field)] }
+        : { filename, key: id }
+    })
+  }
+
+  // The trips whose rows come in another order than before, or in more pieces.
+  function movedTrips(was, now) {
+    const trips = (text) => {
+      const [header, ...lines] = parseCsv(text)
+      const [trip, sequence] = ["trip_id", "stop_sequence"].map((name) => header.indexOf(name))
+      const found = new Map()
+      lines.forEach((line, i) => {
+        const pieces = lines[i - 1]?.[trip] === line[trip] ? "" : "| "
+        found.set(line[trip], `${found.get(line[trip]) ?? ""}${pieces}${line[sequence]} `)
+      })
+      return found
+    }
+    const before = trips(was)
+    return [...trips(now)].filter(([trip, rows]) => before.get(trip) !== rows)
+  }
+
+  // The forms save a whole row; the fixed columns they do not show stay. Revert drops a fix; its notice
+  // comes back, a name's without a fix until the whole feed is validated. A value edited after the
+  // validation is not overwritten.
+  async function forms_(app, conn, db, { rows, exported, before, edited, plan }) {
+    // The row whose first column is `id`, by column.
+    const cells = (text, id) => {
+      const [header, ...lines] = text.split(/\r?\n/).map((line) => line.split(","))
+      const row = lines.find((values) => values[0] === id)
+      return row ? Object.fromEntries(header.map((name, i) => [name, row[i]])) : null
+    }
+    const out = { fixed: cells(edited["stops.txt"], "S1"), was: cells(before["stops.txt"], "S1") }
+    const stop = (await rows("SELECT * FROM StopsView WHERE stop_id = 'S1'"))[0]
+    await app.mutationEditStationFn({
+      conn,
+      formData: {
+        stopId: stop.stop_id,
+        name: "Main Street North",
+        wheelchair: stop.wheelchair_status,
+        lat: stop.stop_lat,
+        lon: stop.stop_lon,
+        location_type_name: stop.location_type_name,
+        parent_station: stop.parent_station,
+        level_id: stop.level_id,
+      },
+      SelectStation: stop,
+    })
+    out.stopForm = cells((await exported())["stops.txt"], "S1")
+    const route = (await rows("SELECT * FROM RoutesView WHERE route_id = 'R1'"))[0]
+    await app.mutationEditRouteFn({
+      conn,
+      formData: { routeId: route.route_id, routeName: "Main Street Local" },
+      SelectRoute: route,
+    })
+    out.routeForm = cells((await exported())["routes.txt"], "R1")
+    await app.rechecksIdle()
+    // Its name was changed by the form after the plan was made.
+    const stale = await app.planFixes(
+      conn,
+      plan.notices.filter((notice) => notice.fix.edits.some((edit) => edit.field === "stop_name")),
+    )
+    out.stale = stale.skipped.map(({ reason }) => reason)
+    await app.revertEditRows(conn, [{ table: "EditStopTable", field: "stop_id", value: "S1" }])
+    await app.rechecksIdle()
+    out.reverted = cells((await exported())["stops.txt"], "S1")
+    // The notices about S1, whether each has a fix, and whether the report says that fixes are missing.
+    const about = () => {
+      const { outcome, fixesDropped = false } = app.getValidationStatus()
+      const notices = outcome.notices.filter(
+        (notice) => notice.rowKey?.stop_id === "S1" || JSON.parse(notice.notice).stopId === "S1",
+      )
+      return {
+        fixable: Object.fromEntries(notices.map((n) => [n.code, app.isFixable(n, [])]).sort()),
+        fixesDropped,
+      }
+    }
+    out.backInReport = about()
+    await app.revalidateAll(conn)
+    out.validatedAgain = about()
+    return out
+  }
+}
+
+const feeds = async () => {
+  if (!env.GTFS_FIXES_FEEDS)
+    return [
+      { name: "fixes", files: fixesFeedFiles(), date: FIXES_DATE, forms: true },
+      // Its name in capitals gets a fix once the save has made every row readable.
+      {
+        name: "cells",
+        files: cellsFeedFiles(),
+        date: FIXES_DATE,
+        later: ["mixed_case_recommended_field"],
+      },
+      { name: "color", files: colorFeedFiles(), date: FIXES_DATE },
+      { name: "rows", files: rowsFeedFiles(), date: FIXES_DATE, each: 1 },
+    ]
+  const list = []
+  for (const dir of env.GTFS_FIXES_FEEDS.split(":")) {
+    const files = {}
+    for (const name of (await readdir(dir)).filter((n) => n.endsWith(".txt")).sort())
+      files[name] = await readFile(join(dir, name), "utf8")
+    list.push({ name: basename(dir), files, date: env.GTFS_FIXES_DATE || FIXES_DATE })
+  }
+  return list
+}
+
+const count = (list) => {
+  const counts = new Map()
+  for (const { code, notice } of list) {
+    const id = `${code} ${notice}`
+    counts.set(id, (counts.get(id) ?? 0) + 1)
+  }
+  return counts
+}
+// A cell as text, a number without its zeros (the export writes 40.75 for 40.7500).
+const cellText = ({ filename, key, field, value }) =>
+  [filename, key, field, value && !Number.isNaN(Number(value)) ? Number(value) : value].join(" | ")
+const missingFrom = (some, others) => {
+  const left = count(others)
+  return some
+    .map(({ code, notice }) => `${code} ${notice}`)
+    .filter((id) => {
+      const n = left.get(id) ?? 0
+      if (n) left.set(id, n - 1)
+      return !n
+    })
+}
+// The errors and warnings among `added` that the codes `known` do not explain.
+const serious = (added, known = new Set()) =>
+  added.filter(({ code, severity }) => severity !== "INFO" && !known.has(code))
+
+test("every fix the app offers clears its notice", { skip, timeout: 3_600_000 }, async (t) => {
+  const outDir = env.GTFS_FIXES_OUT ? resolve(env.GTFS_FIXES_OUT) : null
+  if (outDir) await mkdir(outDir, { recursive: false })
+  for (const feed of await feeds()) {
+    await t.test(feed.name, async (t) => {
+      const { page, consoleLines, close } = await startWasmPage({
+        entry: ENTRY,
+        staged,
+        feedDir: ".",
+        files: [],
+        chromiumPath: env.GTFS_CHROMIUM,
+      })
+      let result
+      try {
+        result = await page.evaluate(pageRun, {
+          files: feed.files,
+          date: feed.date,
+          label: `${feed.name}.zip`,
+          each: env.GTFS_FIXES_EACH ? Number(env.GTFS_FIXES_EACH) : (feed.each ?? null),
+          forms: feed.forms === true,
+        })
+      } finally {
+        await close()
+      }
+      if (outDir) {
+        const text = JSON.stringify({ ...result, consoleLines }, null, 1)
+        await writeFile(join(outDir, `${feed.name}.json`), text)
+      }
+      if (!result.supported) {
+        assert.deepEqual(result.fixable, [], "no fixes without gtfs_validation_fixes()")
+        assert.ok(result.notices.length > 0, "the feed is validated all the same")
+        t.diagnostic("the staged gtfs build has no gtfs_validation_fixes(): no fixes, as expected")
+        return
+      }
+      if (!env.GTFS_FIXES_FEEDS) assert.ok(result.fixable.length > 0, "the feed has fixes")
+      const unread = new Set(
+        missingFrom(result.imported, result.notices).map((id) => id.slice(0, id.indexOf(" "))),
+      )
+      for (const entry of result.alone) {
+        const what = `${entry.code} ${entry.notice}`
+        assert.equal(entry.error, undefined, what)
+        assert.deepEqual(entry.skipped, [], what)
+        assert.equal(entry.check.fixed, 1, `${what} is still found`)
+        assert.deepEqual(serious(entry.check.added, unread), [], `${what} adds notices`)
+        assert.ok(entry.sameReport, `${what}: the check changed the stored report`)
+      }
+      assert.deepEqual(
+        Object.values(result.savedByChecks).filter((n) => n !== 0),
+        [],
+        "a check saves nothing",
+      )
+      assert.deepEqual(result.exportChangedByChecks, [])
+
+      const { all } = result
+      if (result.fixable.length === 0) return
+      assert.ok(all.edits.length > 0, "Fix all has edits")
+      assert.deepEqual(all.skipped, [])
+      assert.equal(all.planned.length, result.fixable.length)
+      assert.equal(all.check.left, 0, "Fix all leaves notices")
+      assert.deepEqual(serious(all.check.added), [], "Fix all adds notices")
+      assert.equal(all.outdated, null)
+      assert.deepEqual(all.saved, all.check, "the save does what the check announced")
+      assert.deepEqual(missingFrom(all.planned, all.stored).length, all.planned.length)
+      if (!env.GTFS_FIXES_FEEDS)
+        assert.deepEqual(
+          all.again,
+          { codes: feed.later ?? [], skipped: 0 },
+          "fixable after the save",
+        )
+      const planned = all.edits.map(({ filename, key, field, newValue }) =>
+        cellText({
+          filename,
+          key: Object.values(key).join(" "),
+          ...(field === null ? {} : { field, value: newValue ?? "" }),
+        }),
+      )
+      assert.deepEqual(all.values.map(cellText), planned, "the export has the edits")
+      assert.deepEqual(
+        all.cells.map(cellText).filter((cell) => !planned.includes(cell)),
+        [],
+        "nothing else changed in the export",
+      )
+      assert.deepEqual(all.moved, [], "the trips' rows stay in their order")
+      t.diagnostic(
+        `${result.notices.length} notices, ${result.fixable.length} with a fix, ${all.edits.length} edits, ${all.stored.length} notices left; ${all.exportChanged.join(", ")}`,
+      )
+      // The stored report starts from the imported files, a full validation reads the export, which
+      // writes the values the import could not read as empty: only the fixed notices are compared.
+      assert.equal(missingFrom(all.planned, all.full).length, all.planned.length)
+
+      if (!result.forms) return
+      const { forms } = result
+      const { was, fixed, stopForm, routeForm } = forms
+      assert.deepEqual([was.stop_name, was.stop_desc], ["MAIN STREET", "Main Street"])
+      assert.deepEqual(fixed, { ...was, stop_name: "Main Street", stop_desc: "" })
+      const named = { ...fixed, stop_name: "Main Street North" }
+      assert.deepEqual(stopForm, named, "the form keeps the fixed stop_desc")
+      assert.equal(routeForm.route_text_color, "000000")
+      assert.deepEqual(
+        forms.stale,
+        ["The value was edited after the feed was validated."],
+        "a value edited since is not overwritten",
+      )
+      assert.deepEqual(forms.reverted, was, "Revert brings the imported row back")
+      const back = (nameFix) => ({
+        mixed_case_recommended_field: nameFix,
+        same_name_and_description_for_stop: true,
+      })
+      assert.deepEqual(forms.backInReport, { fixable: back(false), fixesDropped: true })
+      assert.deepEqual(forms.validatedAgain, { fixable: back(true), fixesDropped: false })
+    })
+  }
+})

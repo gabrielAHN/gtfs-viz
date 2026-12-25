@@ -104,6 +104,19 @@ test("the export and the recheck's sub-feed build their merge with the same func
   }
 })
 
+test("stop_times is exported from the view's tables, in the file's order; other views as they are", async () => {
+  const { viewExportQuery } = await load("src/lib/duckdb/QueryHelper.tsx")
+  assert.equal(
+    viewExportQuery("CalendarDatesView", ["service_id", "date"]),
+    "SELECT service_id, date FROM CalendarDatesView",
+  )
+  const sql = viewExportQuery("StopTimesView", ["trip_id", "stop_sequence"])
+  assert.match(sql, /^SELECT trip_id, stop_sequence FROM \(/)
+  assert.match(sql, /ORDER BY export_rank NULLS FIRST, trip_id, stop_sequence$/)
+  // The view copies the whole table for each of its NOT EXISTS.
+  assert.doesNotMatch(sql, /StopTimesView|NOT EXISTS/)
+})
+
 test("an edited row keeps the imported values of the columns the Edit table does not hold", async () => {
   const { mergedExportQuery } = await load("src/lib/duckdb/QueryHelper.tsx")
   const conn = fakeConn({
@@ -138,4 +151,24 @@ test("an edited row keeps the imported values of the columns the Edit table does
   )
   assert.match(query, /WHEN '🟢' THEN 1/)
   assert.match(query, /WHEN '🔴' THEN 2/)
+})
+
+test("a validation fix of a column the Edit table does not hold is exported", async () => {
+  const { mergedExportQuery } = await load("src/lib/duckdb/QueryHelper.tsx")
+  const table = {
+    name: "stops",
+    removeList: ["row_id", "location_type_name"],
+    editTable: "EditStopTable",
+    mergeId: "stop_id",
+  }
+  const conn = fakeConn({ stops: STOPS, EditStopTable: [...EDIT_STOPS, "other_fields"] })
+  const { columns, query } = await mergedExportQuery(conn, table)
+  // The imported value stays unless the map has the column, also when it has it as NULL.
+  assert.match(
+    query,
+    /CASE WHEN map_contains\(edt\.other_fields, 'stop_code'\) THEN edt\.other_fields\['stop_code'\] ELSE CAST\(b\.stop_code AS VARCHAR\) END AS stop_code/,
+  )
+  // The Edit table's own columns do not come from the map, and the map is no GTFS column.
+  assert.doesNotMatch(query, /'stop_name'/)
+  assert.ok(!columns.includes("other_fields"))
 })

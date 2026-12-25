@@ -16,12 +16,14 @@ import {
   type ExportSource,
   type FeedFile,
   type SubFeedFilter,
+  type UnreadCoordinate,
 } from "@/lib/duckdb/DataExporting/subFeed"
 import { logger } from "@/lib/logger"
 import type { ValidationOutcome } from "./client"
 import {
   ROW_KEY_COLUMNS,
   entityKey,
+  noticeFields,
   noticeFilename,
   noticeSubjects,
   type EntityKind,
@@ -34,9 +36,9 @@ import {
   recheckLeftOut,
   validatedNotImported,
 } from "./leftOut"
-import { applyRecheck, replaceAllNotices } from "./recheckMerge"
+import { applyRecheck, duplicateGroups, replaceAllNotices } from "./recheckMerge"
 import type { RecheckRunner } from "./recheckRunner"
-import { recheckFinished, recheckStarted } from "./recheckState"
+import { recheckFinished, recheckStarted, trialFinished, trialStarted } from "./recheckState"
 import { countNotices, summarize, type NoticeRow } from "./report"
 import { getValidationStatus, setValidationStatus, type StoredValidation } from "./status"
 
@@ -326,11 +328,12 @@ const addAll = (set: Set<string>, values: Iterable<string | null | undefined>) =
 // The affected set A for a scope: every entity whose notices the edit can change. Worked out from
 // the gtfs extension's rules (sql/validate_rules_*.sql); a notice is replaced when one of its
 // subjects (entities.ts NOTICE_SUBJECTS) is in A, so A must hold, for every notice the edit can
-// change, at least one of its subjects. The rule families and why:
+// change, at least one of its subjects. `notices`: the report's now. The rule families and why:
 export const expandAffected = async (
   conn: any,
   scope: Scope,
   sources: Record<string, ExportSource>,
+  notices: readonly NoticeRow[],
 ): Promise<Context> => {
   const { seeds, before } = scope
   const after = await takeSnapshot(conn, seeds, sources)
@@ -388,6 +391,12 @@ export const expandAffected = async (
       addAll(blocks, snap.blocks)
     }
   }
+
+  // Its duplicates (duplicate_trips reports the trips of a group, same service and same stop times,
+  // against its first one): it can leave a group, join one, or become its first, as an edited row
+  // moves to the top of the export, and then the notices between the others change too. The trips of
+  // its groups in the report join here; the ones it equals now, with the context below.
+  addAll(A.trips, duplicateGroups(notices, seeds.trips))
 
   // A route: routes with the same names (duplicate_route_name reports a group's later rows against
   // its first; an edited row moves to the top of the export). When its type changes or it appears
@@ -535,19 +544,53 @@ export const expandAffected = async (
   // complete. stop_times: every row of A's trips, of their block mates
   // (block_trips_with_overlapping_stop_times pairs a trip of A with them) and of the trips that can
   // be duplicates of one of them (duplicate_trips: same service, same stop times; candidates share
-  // service, row count, first and last stop_id and the sums of their times), plus one row for each
-  // stop of A (stop_without_stop_time, location_with_unexpected_stop_time: is the stop used).
-  // shapes: the shapes of A and of A's trips.
+  // service, row count, first and last stop_id and the sums of their times), plus one trip through
+  // each stop of A (stop_without_stop_time, location_with_unexpected_stop_time: is the stop used).
+  // Whole trips: a part of one can equal a trip of A. shapes: the shapes of A and of A's trips.
   const full = new Set(A.trips)
   let contextTrips = 0
   if (A.trips.size && trips) {
-    const tripList = inList(A.trips)
-    const own = await rowsOf(
-      conn,
-      `SELECT DISTINCT trip_id, service_id, ${col(sources, "trips", "shape_id")} AS shape_id,
-              ${col(sources, "trips", "block_id")} AS block_id
-       FROM ${trips} t WHERE trip_id IN ${tripList}`,
-    )
+    const tripRows = (ids: Iterable<string>) =>
+      rowsOf(
+        conn,
+        `SELECT DISTINCT trip_id, service_id, ${col(sources, "trips", "shape_id")} AS shape_id,
+                ${col(sources, "trips", "block_id")} AS block_id
+         FROM ${trips} t WHERE trip_id IN ${inList(ids)}`,
+      )
+    const own = await tripRows(A.trips)
+    const services = clean(own.map((row) => text(row.service_id)))
+    if (services.length && stopTimes) {
+      const secs = (column: string) =>
+        `coalesce(TRY_CAST(split_part(${column}, ':', 1) AS BIGINT) * 3600 + TRY_CAST(split_part(${column}, ':', 2) AS BIGINT) * 60 + TRY_CAST(split_part(${column}, ':', 3) AS BIGINT), -1)`
+      const rows = await rowsOf(
+        conn,
+        `WITH cand AS (SELECT DISTINCT trip_id, service_id FROM ${trips} t WHERE service_id IN ${inList(services)}),
+         sig AS (
+           SELECT st.trip_id, count(*) AS n, min(st.stop_id) AS lo, max(st.stop_id) AS hi,
+                  sum(${secs("st.arrival_time")}) AS a, sum(${secs("st.departure_time")}) AS d
+           FROM ${stopTimes} st WHERE st.trip_id IN (SELECT trip_id FROM cand)
+           GROUP BY st.trip_id
+         ),
+         keyed AS (SELECT c.trip_id, c.service_id, s.n, s.lo, s.hi, s.a, s.d FROM cand c JOIN sig s USING (trip_id))
+         SELECT k.trip_id, bool_or(a.trip_id IN ${inList(seeds.trips)}) AS of_seed
+         FROM keyed k JOIN keyed a
+           ON a.service_id = k.service_id AND a.n = k.n AND a.lo IS NOT DISTINCT FROM k.lo
+          AND a.hi IS NOT DISTINCT FROM k.hi AND a.a = k.a AND a.d = k.d
+         WHERE a.trip_id IN ${inList(A.trips)} AND k.trip_id <> a.trip_id
+         GROUP BY k.trip_id`,
+      )
+      addAll(
+        full,
+        rows.map((row) => text(row.trip_id)),
+      )
+      const joining = clean(
+        rows.filter((row) => row.of_seed === true).map((row) => text(row.trip_id)),
+      ).filter((id) => !A.trips.has(id))
+      if (joining.length) {
+        addAll(A.trips, joining)
+        for (const row of await tripRows(joining)) own.push(row)
+      }
+    }
     const shapes = new Set<string>()
     addAll(
       shapes,
@@ -564,30 +607,6 @@ export const expandAffected = async (
         mates.map((row) => text(row.trip_id)),
       )
     }
-    const services = clean(own.map((row) => text(row.service_id)))
-    if (services.length && stopTimes) {
-      const secs = (column: string) =>
-        `coalesce(TRY_CAST(split_part(${column}, ':', 1) AS BIGINT) * 3600 + TRY_CAST(split_part(${column}, ':', 2) AS BIGINT) * 60 + TRY_CAST(split_part(${column}, ':', 3) AS BIGINT), -1)`
-      const rows = await rowsOf(
-        conn,
-        `WITH cand AS (SELECT DISTINCT trip_id, service_id FROM ${trips} t WHERE service_id IN ${inList(services)}),
-         sig AS (
-           SELECT st.trip_id, count(*) AS n, min(st.stop_id) AS lo, max(st.stop_id) AS hi,
-                  sum(${secs("st.arrival_time")}) AS a, sum(${secs("st.departure_time")}) AS d
-           FROM ${stopTimes} st WHERE st.trip_id IN (SELECT trip_id FROM cand)
-           GROUP BY st.trip_id
-         ),
-         keyed AS (SELECT c.trip_id, c.service_id, s.n, s.lo, s.hi, s.a, s.d FROM cand c JOIN sig s USING (trip_id))
-         SELECT DISTINCT k.trip_id FROM keyed k JOIN keyed a
-           ON a.service_id = k.service_id AND a.n = k.n AND a.lo IS NOT DISTINCT FROM k.lo
-          AND a.hi IS NOT DISTINCT FROM k.hi AND a.a = k.a AND a.d = k.d
-         WHERE a.trip_id IN ${tripList} AND k.trip_id <> a.trip_id`,
-      )
-      addAll(
-        full,
-        rows.map((row) => text(row.trip_id)),
-      )
-    }
     contextTrips = full.size - A.trips.size
     addAll(shapes, A.shapes)
     return {
@@ -596,7 +615,7 @@ export const expandAffected = async (
       filter: { trips: [...full], markerStops: [...A.stops], shapes: [...shapes] },
     }
   }
-  // No trip of A: stop_times (and shapes, when A has none) would be empty or hold marker rows
+  // No trip of A: stop_times (and shapes, when A has none) would be empty or hold marker trips
   // only, and an empty file does not parse. One filler row (and its shape) of a trip whose route,
   // service, shape and first stop are not in A keeps both files parsing; the rules then say things
   // only about the filler, which the merge leaves out.
@@ -820,6 +839,27 @@ const storeSuccessor = (previous: StoredValidation, next: StoredValidation) => {
   setValidationStatus(next)
 }
 
+const unreadCoordinate = (row: NoticeRow): UnreadCoordinate[] => {
+  if (row.code !== "invalid_float" || noticeFilename(row) !== "stops.txt") return []
+  const stopId = row.rowKey?.stop_id
+  const { fieldName: field, fieldValue: text } = noticeFields(row)
+  if (!stopId || typeof text !== "string" || (field !== "stop_lat" && field !== "stop_lon"))
+    return []
+  return [{ stopId, field, text }]
+}
+
+// The coordinates the import could not read, from the report's notices. Kept for the epoch: a saved
+// fix takes its notice off the report, and Revert takes the coordinate away again.
+let unread: { epoch: number; coordinates: UnreadCoordinate[] } | null = null
+const unreadCoordinates = (start: StoredValidation): UnreadCoordinate[] => {
+  const epoch = epochOf(start)
+  if (unread?.epoch !== epoch) {
+    const notices = start.outcome.status === "complete" ? (start.outcome.notices ?? []) : []
+    unread = { epoch, coordinates: notices.flatMap(unreadCoordinate) }
+  }
+  return unread.coordinates
+}
+
 // The edit's notices were not rechecked, so the stored ones about it may be stale: the report
 // says so until the whole edited feed is validated (Validate again) or a new import replaces it.
 const markOutdated = (stored: StoredValidation, reason: string) => {
@@ -836,7 +876,24 @@ const RECHECK_SAVE_WAIT_MS = 15_000
 
 type Queued = { pending: PendingRecheck; done: () => void }
 let queue: Queued[] = []
+// Trials (recheckTrial): each runs alone, once the saves' rechecks are done.
+let trials: { run: () => Promise<void>; drop: () => void }[] = []
 let draining: Promise<void> | null = null
+
+// Reads the feed: `read` gets a connection that sees the rows to validate. A trial's rows exist only
+// while `read` runs.
+type ReadFeed = <T>(read: (conn: any) => Promise<T>) => Promise<T>
+
+const emptyStats = (): RecheckStats => ({
+  affected: { stops: 0, trips: 0, routes: 0, services: 0, shapes: 0, pathways: 0 },
+  contextTrips: 0,
+  files: {},
+  ms: { snapshot: 0, expand: 0, build: 0, validate: 0, total: 0 },
+  notices: { sub: 0, added: 0 },
+  merged: false,
+  fallback: false,
+  error: null,
+})
 
 const mergeScopes = (items: readonly PendingRecheck[]): Scope => {
   const seeds = normalizeSeeds({})
@@ -862,15 +919,19 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 // row keys are read from the validator's rows, as at import: parsing the whole feed's files again
 // in JS (withRowKeys) would hold all of them in memory at once.
 const validateWholeFeed = async (
-  conn: any,
+  feed: ReadFeed,
   start: StoredValidation,
-  sources: Record<string, ExportSource>,
   stats: RecheckStats,
   signal: AbortSignal,
 ): Promise<StoredValidation> => {
   stats.fallback = true
   const leftOut = recheckLeftOut(start)
-  const all = await buildFeed(conn, null, sources, leftOut)
+  // The files left out of the import are not in the dataset, whatever tables exist; those left out
+  // of the validation are not in the rechecked feed either (recheckLeftOut).
+  const unread = unreadCoordinates(start)
+  const all = await feed(async (conn) =>
+    buildFeed(conn, null, await exportSources(conn, start.leftOut ?? []), leftOut, unread),
+  )
   for (const file of all) stats.files[file.name] = file.rows
   // The runner checks the feed against the validation's memory budget before it loads anything
   // (client.ts checkValidationMemory): a feed over it is refused with the too-large message.
@@ -890,19 +951,68 @@ const validateWholeFeed = async (
   return keepingValidatedNotImported(start, (stored) => replaceAllNotices(stored, rows))
 }
 
+// The affected parts of the feed, validated and merged into the report; the whole feed when an edit
+// changed whether a file parses.
+const validateAffected = async (
+  feed: ReadFeed,
+  start: StoredValidation,
+  scope: Scope,
+  stats: RecheckStats,
+  signal: AbortSignal,
+): Promise<StoredValidation> => {
+  const leftOut = recheckLeftOut(start)
+  const t1 = performance.now()
+  const storedRows = start.outcome.status === "complete" ? (start.outcome.notices ?? []) : []
+  const unread = unreadCoordinates(start)
+  const { context, files, expanded } = await feed(async (conn) => {
+    const sources = await exportSources(conn, start.leftOut ?? [])
+    const context = await expandAffected(conn, scope, sources, storedRows)
+    const expanded = performance.now()
+    const files = await buildFeed(conn, context.filter, sources, leftOut, unread)
+    return { context, files, expanded }
+  })
+  const t3 = performance.now()
+  for (const key of KEYS) stats.affected[key] = context.affected[key].size
+  stats.contextTrips = context.contextTrips
+  for (const file of files) stats.files[file.name] = file.rows
+  const outcome: ValidationOutcome = await (
+    await getRunner()
+  )(start.label, files, start.outcome.date, { signal, leftOut })
+  stats.ms.expand = expanded - t1
+  stats.ms.build = t3 - expanded
+  stats.ms.validate = performance.now() - t3
+  if (outcome.status !== "complete" || !outcome.notices) {
+    throw new Error(
+      outcome.status === "complete" ? "The recheck returned no notices" : outcome.message,
+    )
+  }
+  const rows = withRowKeys(dropLeftOutNotices(outcome.notices, leftOut), files)
+  stats.notices.sub = rows.length
+  const affected = affectedRefs(context.affected)
+  if (parseGateHolds(storedRows, rows, affected)) {
+    return keepingValidatedNotImported(start, (stored) => applyRecheck(stored, affected, rows))
+  }
+  // Whether a file parses changed (or differs between the sub-feed and the feed): the rules that
+  // read it turn off or on for the whole feed, so validate all of it.
+  const next = await validateWholeFeed(feed, start, stats, signal)
+  stats.ms.validate = performance.now() - t3
+  return next
+}
+
 // Validation on request of a dataset imported without validation: the imported files, with the
 // same memory check as Validate again. The result replaces the skipped report; the files that were
 // not imported are not validated.
 const validateImportedFeed = async (
-  conn: any,
+  feed: ReadFeed,
   start: StoredValidation,
-  sources: Record<string, ExportSource>,
   stats: RecheckStats,
   signal: AbortSignal,
 ): Promise<StoredValidation> => {
   stats.fallback = true
   const leftOut = start.leftOut ?? []
-  const all = await buildFeed(conn, null, sources, leftOut)
+  const all = await feed(async (conn) =>
+    buildFeed(conn, null, await exportSources(conn, leftOut), leftOut),
+  )
   for (const file of all) stats.files[file.name] = file.rows
   const whole = await (
     await getRunner()
@@ -948,78 +1058,27 @@ const runBatch = async (items: Queued[]) => {
   if (!live.length || !start) return
   let error: string | null = null
   const t0 = performance.now()
-  const stats: RecheckStats = {
-    affected: { stops: 0, trips: 0, routes: 0, services: 0, shapes: 0, pathways: 0 },
-    contextTrips: 0,
-    files: {},
-    ms: { snapshot: 0, expand: 0, build: 0, validate: 0, total: 0 },
-    notices: { sub: 0, added: 0 },
-    merged: false,
-    fallback: false,
-    error: null,
-  }
+  const stats = emptyStats()
   const full = live.some((item) => item.pending.full)
   const request = live.some((item) => item.pending.request)
   const controller = new AbortController()
   current = controller
   try {
     const conn = live[live.length - 1].pending.conn
-    const scope = mergeScopes(live.map((item) => item.pending))
-    // The files left out of the import are not in the dataset, whatever tables exist; those left
-    // out of the validation are not in the rechecked feed either (recheckLeftOut).
-    const sources = await exportSources(conn, start.leftOut ?? [])
-    const leftOut = recheckLeftOut(start)
+    const feed: ReadFeed = (read) => read(conn)
     const t1 = performance.now()
+    stats.ms.snapshot = t1 - t0
     let next: StoredValidation
     if (request) {
-      next = await validateImportedFeed(conn, start, sources, stats, controller.signal)
-      stats.ms = {
-        snapshot: t1 - t0,
-        expand: 0,
-        build: 0,
-        validate: performance.now() - t1,
-        total: 0,
-      }
+      next = await validateImportedFeed(feed, start, stats, controller.signal)
+      stats.ms.validate = performance.now() - t1
     } else if (full) {
       // Validate again: the saves batched with it are covered by the whole feed's validation.
-      next = await validateWholeFeed(conn, start, sources, stats, controller.signal)
-      stats.ms = {
-        snapshot: t1 - t0,
-        expand: 0,
-        build: 0,
-        validate: performance.now() - t1,
-        total: 0,
-      }
+      next = await validateWholeFeed(feed, start, stats, controller.signal)
+      stats.ms.validate = performance.now() - t1
     } else {
-      const context = await expandAffected(conn, scope, sources)
-      const t2 = performance.now()
-      const files = await buildFeed(conn, context.filter, sources, leftOut)
-      const t3 = performance.now()
-      for (const key of KEYS) stats.affected[key] = context.affected[key].size
-      stats.contextTrips = context.contextTrips
-      for (const file of files) stats.files[file.name] = file.rows
-      const outcome: ValidationOutcome = await (
-        await getRunner()
-      )(start.label, files, start.outcome.date, { signal: controller.signal, leftOut })
-      const t4 = performance.now()
-      stats.ms = { snapshot: t1 - t0, expand: t2 - t1, build: t3 - t2, validate: t4 - t3, total: 0 }
-      if (outcome.status !== "complete" || !outcome.notices) {
-        throw new Error(
-          outcome.status === "complete" ? "The recheck returned no notices" : outcome.message,
-        )
-      }
-      const rows = withRowKeys(dropLeftOutNotices(outcome.notices, leftOut), files)
-      stats.notices.sub = rows.length
-      const affected = affectedRefs(context.affected)
-      const storedRows = start.outcome.status === "complete" ? (start.outcome.notices ?? []) : []
-      if (parseGateHolds(storedRows, rows, affected)) {
-        next = keepingValidatedNotImported(start, (stored) => applyRecheck(stored, affected, rows))
-      } else {
-        // Whether a file parses changed (or differs between the sub-feed and the feed): the rules
-        // that read it turn off or on for the whole feed, so validate all of it.
-        next = await validateWholeFeed(conn, start, sources, stats, controller.signal)
-        stats.ms.validate = performance.now() - t3
-      }
+      const scope = mergeScopes(live.map((item) => item.pending))
+      next = await validateAffected(feed, start, scope, stats, controller.signal)
     }
     // A new import or a reset while this ran: its result belongs to a feed that is gone.
     if (getValidationStatus() !== start) return
@@ -1078,11 +1137,83 @@ const runBatch = async (items: Queued[]) => {
 }
 
 const drain = async () => {
-  while (queue.length) {
-    const batch = queue
-    queue = []
-    await runBatch(batch)
+  while (queue.length || trials.length) {
+    if (queue.length) {
+      const batch = queue
+      queue = []
+      await runBatch(batch)
+    } else {
+      await trials.shift()?.run()
+    }
   }
+}
+
+const startDraining = () => {
+  if (draining) return
+  draining = drain().finally(() => {
+    draining = null
+  })
+}
+
+// Validates edits that are not saved (the Edits page's Run validation on a fix): the report as it is
+// (`before`) and as it would be with them (`after`). `write` makes the edits on a connection of its
+// own, in a transaction that is undone once the files are built, so nothing else ever sees them and
+// the stored report stays as it is. `seeds`: what the edits change, as for a save; null validates the
+// whole feed. Waits for the saves' rechecks. Rejects when it cannot validate, or with an AbortError
+// when `signal` (or a new import) stops it.
+export const recheckTrial = (
+  open: () => Promise<any>,
+  seeds: RecheckSeeds | null,
+  write: (conn: any) => Promise<void>,
+  signal?: AbortSignal,
+): Promise<{ before: StoredValidation; after: StoredValidation }> => {
+  const stopped = () => new DOMException("Validation stopped.", "AbortError")
+  return new Promise((resolve, reject) => {
+    const run = async () => {
+      const controller = new AbortController()
+      const stop = () => controller.abort()
+      signal?.addEventListener("abort", stop, { once: true })
+      if (signal?.aborted) stop()
+      current = controller
+      trialStarted()
+      let conn: any = null
+      try {
+        const start = getValidationStatus()
+        if (controller.signal.aborted) throw stopped()
+        if (!canRecheck(start)) throw new Error("There is no validation report to compare with.")
+        conn = await open()
+        const own = conn
+        const feed: ReadFeed = async (read) => {
+          await own.query("BEGIN TRANSACTION")
+          try {
+            await write(own)
+            return await read(own)
+          } finally {
+            await own.query("ROLLBACK")
+          }
+        }
+        let after: StoredValidation
+        if (seeds) {
+          const normalized = normalizeSeeds(seeds)
+          const sources = await exportSources(own, start.leftOut ?? [])
+          const scope = { seeds: normalized, before: await takeSnapshot(own, normalized, sources) }
+          after = await validateAffected(feed, start, scope, emptyStats(), controller.signal)
+        } else {
+          after = await validateWholeFeed(feed, start, emptyStats(), controller.signal)
+        }
+        resolve({ before: start, after })
+      } catch (error) {
+        reject(controller.signal.aborted ? stopped() : error)
+      } finally {
+        signal?.removeEventListener("abort", stop)
+        if (current === controller) current = null
+        await conn?.close?.().catch(() => {})
+        trialFinished()
+      }
+    }
+    trials.push({ run, drop: () => reject(stopped()) })
+    startDraining()
+  })
 }
 
 // The recheck's row-level notices get their row's ids from the sub-feed's own rows.
@@ -1121,10 +1252,14 @@ export const recheckBefore = async (conn: any, seeds: RecheckSeeds): Promise<Pen
 }
 
 // After a save's writes: recheck the affected entities, one recheck at a time (saves queued while
-// one runs join the next). Resolves when the recheck is merged, or after 15 s while it goes on in
-// the background. Never throws: a failed recheck keeps the stored notices and marks the report out
-// of date, as does a save the report cannot follow (its notices were not kept after a reload).
-export const recheckAfterSave = (pending: PendingRecheck | null | undefined): Promise<void> => {
+// one runs join the next). Resolves when the recheck is merged, or after `waitMs` while it goes on in
+// the background (null: no cap). Never throws: a failed recheck keeps the stored notices and marks
+// the report out of date, as does a save the report cannot follow (its notices were not kept after a
+// reload).
+export const recheckAfterSave = (
+  pending: PendingRecheck | null | undefined,
+  waitMs: number | null = RECHECK_SAVE_WAIT_MS,
+): Promise<void> => {
   if (!pending) return Promise.resolve()
   const stored = getValidationStatus()
   if (pending.epoch === null) {
@@ -1134,7 +1269,7 @@ export const recheckAfterSave = (pending: PendingRecheck | null | undefined): Pr
     return Promise.resolve()
   }
   if (!canRecheck(stored) || epochOf(stored) !== pending.epoch) return Promise.resolve()
-  return enqueue(pending)
+  return enqueue(pending, waitMs)
 }
 
 // Validate again (the Validation page, when the report is out of date): the whole edited feed, in
@@ -1210,21 +1345,14 @@ export const recheckSubjects = (conn: any, refs: readonly EntityRef[]): Promise<
 }
 
 // Queues a recheck. Resolves when it is merged, or after `waitMs` while it goes on (null: no cap).
-const enqueue = (
-  pending: PendingRecheck,
-  waitMs: number | null = RECHECK_SAVE_WAIT_MS,
-): Promise<void> => {
+const enqueue = (pending: PendingRecheck, waitMs: number | null): Promise<void> => {
   recheckStarted()
   let done = () => {}
   const finished = new Promise<void>((resolve) => {
     done = resolve
   })
   queue.push({ pending, done })
-  if (!draining) {
-    draining = drain().finally(() => {
-      draining = null
-    })
-  }
+  startDraining()
   if (waitMs === null) return finished
   let timer: ReturnType<typeof setTimeout> | undefined
   return Promise.race([
@@ -1251,6 +1379,9 @@ export const stopRechecks = async (): Promise<void> => {
     recheckFinished(null)
     item.done()
   }
+  const droppedTrials = trials
+  trials = []
+  for (const trial of droppedTrials) trial.drop()
   current?.abort()
   await rechecksIdle()
 }

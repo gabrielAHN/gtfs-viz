@@ -4,6 +4,26 @@ Notable changes to GTFS Viz: the web app, the docs site, `@gtfs-viz/duckdb-clien
 
 [GTFS Tools](https://github.com/gabrielAHN/gtfs-tools) has its own changelog.
 
+## 2026-12-25
+
+### Added
+
+- **Fix** and **Fix all** on the Validation page. A notice the feed's own data can answer, such as a date written `2026-01-05`, a stop id in another case or a slope on stairs, has a **Fix** button in its row, and its code says how many are fixable. For a name in capitals the fix is the likeliest spelling, and the page asks you to check it. **Fix** opens **Edits & Export** with the notice, the values now and the values that fix it; **Fix all** opens every fix at once. Nothing is saved yet: **Run validation** checks the feed with the edits and says whether the notices are gone and whether anything new comes up, and **Save** keeps the edits, which can be reverted and exported like any other. A value edited since the validation is not overwritten. It needs GTFS DuckDB 1.2.0.
+- **By table** on **Edits & Export**, an opened row also lists what a fix changed in columns the table does not have, such as a stop's description.
+
+### Changed
+
+- The lists on **Edits & Export** show 100 edits (25 in the review of a fix, 50 trips under **stop_times.txt**) and a button for more, so the page stays quick with tens of thousands of edits.
+- Exporting stop times, and checking an edit after it is saved, need about a quarter to a third of the memory they did on a large feed.
+
+### Fixed
+
+- **Export Edit Files** left out a file whose edits were there when **Edits & Export** was opened again, or stayed off with **No Changes to Export**. An export now has every edited file.
+- An export with edited stop times could cut a trip that was not edited in two, which the validator reports as `unsorted_stop_times`. The rows are now in the order of the imported file, with the edited trips first.
+- After saving an edit to a trip that has duplicates, the report could keep a **Duplicate trips** notice that was gone, miss one that was there, or list a trip that only passes the same stops at the same times for a part of its way.
+- After an edit was saved, the report showed a stop whose coordinate cannot be read, such as `40,7500`, as a stop without a location. It now shows the value in the file until you edit it.
+- A notice about a row that comes after a value with a line break had no **Open** link. After an edit was saved, its link could open another row.
+
 ## 2026-12-22
 
 ### Changed

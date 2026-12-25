@@ -3,14 +3,17 @@
 // warning, an Open link to the page that shows the notice, its feed rows and map; NoticePreview.tsx),
 // one per table at
 // a time. `selected` (the page's notice= parameter) opens that notice's row, brings it into view
-// and focuses its preview.
+// and focuses its preview. A notice with a fix has a Fix link: it opens the Edits page with the
+// fix's edits next to what they change (FixReview.tsx).
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react"
+import { Link } from "@tanstack/react-router"
 import { BiChevronDown, BiChevronRight } from "react-icons/bi"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { noticeFields, noticeSubjects, subjectLabel } from "@/lib/gtfs-validation/entities"
 import { fieldLabel } from "@/lib/gtfs-validation/fieldLabels"
+import { isFixable } from "@/lib/gtfs-validation/fixes"
 import { noticeKey } from "@/lib/gtfs-validation/noticeKey"
 import { valueText } from "@/lib/gtfs-validation/noticePanel"
 import type { NoticeRow } from "@/lib/gtfs-validation/report"
@@ -49,6 +52,8 @@ type NoticeRowsProps = {
   // Whether the rows open a preview with a link into the imported dataset (the Validation page);
   // the importer's dialog has none.
   inFeed: boolean
+  // Whether a notice with a fix has a Fix button.
+  canFix: boolean
   // The files left out of the import (their rows are not in GTFS Viz).
   leftOut?: readonly string[]
   // A notice key (noticeKey.ts) whose row opens selected; a key no row has selects nothing.
@@ -60,12 +65,14 @@ export default function NoticeRows({
   code,
   rows,
   inFeed,
+  canFix,
   leftOut = [],
   selected = null,
 }: NoticeRowsProps) {
   const [shown, setShown] = useState(NOTICE_PAGE_SIZE)
   const visible = useMemo(() => rows.slice(0, shown), [rows, shown])
   const columns = useMemo(() => noticeColumns(visible), [visible])
+  const fixes = canFix && visible.some((row) => isFixable(row, leftOut))
   const baseId = useId()
   // The notice whose preview is open (a recheck gives new notice objects, which close it).
   const [openRow, setOpenRow] = useState<NoticeRow | null>(null)
@@ -128,6 +135,11 @@ export default function NoticeRows({
               <th scope="col" className="px-2 py-1.5 font-medium">
                 Subject
               </th>
+              {fixes && (
+                <th scope="col" className="px-2 py-1.5 font-medium">
+                  Fix
+                </th>
+              )}
               {columns.map((column) => (
                 <th
                   key={column}
@@ -160,7 +172,7 @@ export default function NoticeRows({
                     onClick={
                       inFeed
                         ? (event) => {
-                            if ((event.target as HTMLElement).closest("button")) return
+                            if ((event.target as HTMLElement).closest("a, button")) return
                             toggle(row, isOpen)
                           }
                         : undefined
@@ -198,6 +210,27 @@ export default function NoticeRows({
                         </Badge>
                       )}
                     </td>
+                    {fixes && (
+                      <td className="px-2 py-1">
+                        {isFixable(row, leftOut) && (
+                          <Button
+                            asChild
+                            variant="outline"
+                            size="sm"
+                            className="h-6 px-2.5 text-xs"
+                          >
+                            <Link
+                              to="/export"
+                              search={{ fix: noticeKey(row) }}
+                              aria-label={`Fix ${subject}`}
+                              data-testid="notice-fix"
+                            >
+                              Fix
+                            </Link>
+                          </Button>
+                        )}
+                      </td>
+                    )}
                     {columns.map((column) => {
                       const full = valueText(fields[column])
                       const text =
@@ -219,7 +252,7 @@ export default function NoticeRows({
                       data-testid="notice-preview-row"
                       className="border-b bg-muted/20"
                     >
-                      <td colSpan={columns.length + 1} className="p-0">
+                      <td colSpan={columns.length + (fixes ? 2 : 1)} className="p-0">
                         <NoticePreview
                           id={panelId(index)}
                           notice={row}

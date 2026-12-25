@@ -236,18 +236,25 @@ export const EditMergeQuery = (
   ) combined
 `
 
+// A route's colour (see EXPORT_COLUMN_SQL).
+const exportedColor = (column: string) => `CASE
+        WHEN b.row_id IS NOT NULL AND edt.${column} IS NOT DISTINCT FROM b.${column} THEN b.${column}
+        ELSE NULLIF(LTRIM(TRIM(edt.${column}), '#'), '')
+      END`
+
 // Columns whose exported value is not the Edit table's value as it is (edt: the Edit row, b: the
 // imported row it replaces, NULL for a new row).
 // - routes: Edit rows saved before colours were saved without "#" (an open session) have
-//   "#rrggbb"; GTFS has "rrggbb".
+//   "#rrggbb"; GTFS has "rrggbb". A value the edit did not change keeps the file's text: a fix of
+//   another cell must not make "#4080", which is no colour, the "4080" of a colour without its zeros.
 // - stops: the Edit table holds the location type and the wheelchair status the way the app shows
 //   them (location_type_to_name and wheelchair_to_emoji of the gtfs extension); stops.txt has the
 //   numbers. A value the edit did not change keeps the imported number (an imported NULL stays
 //   NULL).
 const EXPORT_COLUMN_SQL: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   routes: {
-    route_color: "NULLIF(LTRIM(TRIM(edt.route_color), '#'), '')",
-    route_text_color: "NULLIF(LTRIM(TRIM(edt.route_text_color), '#'), '')",
+    route_color: exportedColor("route_color"),
+    route_text_color: exportedColor("route_text_color"),
   },
   stops: {
     location_type: `CASE
@@ -278,6 +285,9 @@ const EXPORT_COLUMN_SQL: Readonly<Record<string, Readonly<Record<string, string>
   },
 }
 
+// The Edit tables' map of the edited columns they have no column for (DataEditing/otherFields.ts).
+export const OTHER_FIELDS = "other_fields"
+
 // The export's query for one table, and its columns: the imported table's columns (minus the
 // removed ones), each filled from the Edit table's column of the same name. Shared by the export
 // (DataExporting/exportingData.tsx) and the recheck's sub-feed (DataExporting/subFeed.ts), so both
@@ -296,12 +306,42 @@ export const mergedExportQuery = async (
   const mapped = columns.map((col) => {
     const sql = EXPORT_COLUMN_SQL[table.name]?.[col]
     if (sql) return `${sql} AS ${col}`
-    // A column the Edit table does not hold (stop_code, zone_id, trip_load_information, ...) was
-    // not edited: it keeps the imported row's value.
-    return editColumns.includes(col) ? `COALESCE(edt.${col}, NULL) AS ${col}` : `b.${col} AS ${col}`
+    if (editColumns.includes(col)) return `COALESCE(edt.${col}, NULL) AS ${col}`
+    // A column the Edit table does not hold (stop_code, zone_id, trip_load_information, ...) keeps
+    // the imported row's value, unless a validation fix changed it.
+    if (!editColumns.includes(OTHER_FIELDS)) return `b.${col} AS ${col}`
+    const name = `'${escapeSql(col)}'`
+    return `CASE WHEN map_contains(edt.${OTHER_FIELDS}, ${name}) THEN edt.${OTHER_FIELDS}[${name}] ELSE CAST(b.${col} AS VARCHAR) END AS ${col}`
   })
   return {
     columns,
     query: EditMergeQuery(columns, mapped, table.name, table.editTable, table.mergeId),
   }
 }
+
+// StopTimesView's rows, each with its place in the imported file as export_rank (an edited trip's
+// rows have none). They come from the view's two tables, because the view needs too much memory for a
+// whole file: each of its NOT EXISTS copies the table first, 2.6 GB of the app's 3 GB for the 5.4
+// million stop times of MBTA. tests/gtfs-fixes-wasm.test.mjs checks that they are the view's rows.
+export const stopTimesRows = (columns: readonly string[]) => `
+  SELECT TRY_CAST(row_id AS BIGINT) AS export_rank, ${columns.join(", ")}
+  FROM EditStopTimesTable WHERE status IN ('new', 'edit', 'new edit')
+  UNION ALL
+  SELECT st.row_id, ${columns.map((column) => `st.${column}`).join(", ")} FROM stop_times st
+  ANTI JOIN (SELECT trip_id FROM EditStopTimesTable WHERE status = 'new edit') whole
+    ON whole.trip_id = st.trip_id
+  ANTI JOIN (
+    SELECT TRY_CAST(row_id AS BIGINT) AS row_id FROM EditStopTimesTable
+    WHERE status IN ('deleted', 'edit')
+  ) own ON own.row_id = st.row_id`
+
+// The file's order, the edited trips first. Without it DuckDB gives a join's rows in any order: a part
+// of the file with few rows left can come after the next one, which cuts a trip that has no edit in
+// two (unsorted_stop_times).
+export const STOP_TIMES_ORDER = "ORDER BY export_rank NULLS FIRST, trip_id, stop_sequence"
+
+// The export's query for a whole file that has a merged *View.
+export const viewExportQuery = (view: string, columns: readonly string[]) =>
+  view === "StopTimesView"
+    ? `SELECT ${columns.join(", ")} FROM (${stopTimesRows(columns)}) ${STOP_TIMES_ORDER}`
+    : `SELECT ${columns.join(", ")} FROM ${view}`

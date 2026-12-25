@@ -1,5 +1,6 @@
 // Reports for a validation run, in the shapes gtfs-tools writes (`gtfs-tools validate --format json`
 // and `--format csv`), so a report from the browser and one from gtfs-tools read the same.
+import type { NoticeFix } from "./fixes"
 
 export type Severity = "ERROR" | "WARNING" | "INFO"
 
@@ -19,6 +20,8 @@ export type NoticeRow = {
   // "edit": found when an edit was saved, by rechecking the edited rows; row numbers in the notice
   // refer to the rechecked rows, not the imported file. Not part of the downloads.
   origin?: "edit"
+  // The edits that fix the notice, when the app can make them (fixes.ts). Not part of the downloads.
+  fix?: NoticeFix
 }
 
 export type Counts = { errors: number; warnings: number; infos: number }

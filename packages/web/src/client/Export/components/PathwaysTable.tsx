@@ -151,7 +151,8 @@ const PathwaysTable = ({ FileTypes, setFileTypes }) => {
 
   const hasData = useMemo(() => tableData.length > 0, [tableData])
 
-  const hasDataRef = useRef(hasData)
+  // What the page was told: nothing yet, also when it opens again and the rows are still cached.
+  const hasDataRef = useRef(false)
   const setFileTypesRef = useRef(setFileTypes)
   setFileTypesRef.current = setFileTypes
   useEffect(() => {
