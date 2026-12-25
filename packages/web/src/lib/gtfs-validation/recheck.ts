@@ -36,7 +36,7 @@ import {
 } from "./leftOut"
 import { applyRecheck, duplicateGroups, replaceAllNotices } from "./recheckMerge"
 import type { RecheckRunner } from "./recheckRunner"
-import { getRecheckState, recheckFinished, recheckStarted } from "./recheckState"
+import { recheckFinished, recheckStarted, trialFinished, trialStarted } from "./recheckState"
 import { countNotices, summarize, type NoticeRow } from "./report"
 import { getValidationStatus, setValidationStatus, type StoredValidation } from "./status"
 
@@ -1149,7 +1149,7 @@ export const recheckTrial = (
       signal?.addEventListener("abort", stop, { once: true })
       if (signal?.aborted) stop()
       current = controller
-      recheckStarted()
+      trialStarted()
       let conn: any = null
       try {
         const start = getValidationStatus()
@@ -1182,7 +1182,7 @@ export const recheckTrial = (
         signal?.removeEventListener("abort", stop)
         if (current === controller) current = null
         await conn?.close?.().catch(() => {})
-        recheckFinished(getRecheckState().lastError)
+        trialFinished()
       }
     }
     trials.push({ run, drop: () => reject(stopped()) })

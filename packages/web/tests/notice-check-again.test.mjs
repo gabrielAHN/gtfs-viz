@@ -116,7 +116,7 @@ test("a notice the check finds again stays as it was; the others stay", async ()
   assert.deepEqual(after.outcome.notices, [linked, other])
   assert.equal(m.noticeKey(after.outcome.notices[0]), m.noticeKey(linked), "same key")
   assert.equal("outdated" in after, false)
-  assert.deepEqual(m.getRecheckState(), { running: 0, lastError: null })
+  assert.deepEqual(m.getRecheckState(), { running: 0, trials: 0, lastError: null })
 })
 
 test("a notice the check no longer finds goes; the notices about other stops stay", async () => {
@@ -154,7 +154,7 @@ test("a failed check keeps the notices, marks the report out of date and says wh
   const after = m.getValidationStatus()
   assert.deepEqual(after.outcome.notices, [linked])
   assert.deepEqual(after.outdated, { reason: "Rechecking an edit failed: Out of memory" })
-  assert.deepEqual(m.getRecheckState(), { running: 0, lastError: "Out of memory" })
+  assert.deepEqual(m.getRecheckState(), { running: 0, trials: 0, lastError: "Out of memory" })
 })
 
 test("nothing to check: no connection, no subjects, or a report that cannot be rechecked", async () => {

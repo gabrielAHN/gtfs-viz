@@ -5,11 +5,15 @@ import { useSyncExternalStore } from "react"
 export type RecheckState = {
   // Rechecks running now (saves can overlap).
   running: number
+  // Those of them that check edits not saved yet (recheckTrial): the report stays as it is.
+  trials: number
   // Why the last recheck could not run, or null when it ran.
   lastError: string | null
 }
 
-let state: RecheckState = { running: 0, lastError: null }
+const IDLE: RecheckState = { running: 0, trials: 0, lastError: null }
+
+let state = IDLE
 const listeners = new Set<() => void>()
 
 const emit = () => {
@@ -24,12 +28,26 @@ export const recheckStarted = (): void => {
 }
 
 export const recheckFinished = (error: string | null = null): void => {
-  state = { running: Math.max(0, state.running - 1), lastError: error }
+  state = { ...state, running: Math.max(0, state.running - 1), lastError: error }
+  emit()
+}
+
+export const trialStarted = (): void => {
+  state = { ...state, running: state.running + 1, trials: state.trials + 1 }
+  emit()
+}
+
+export const trialFinished = (): void => {
+  state = {
+    ...state,
+    running: Math.max(0, state.running - 1),
+    trials: Math.max(0, state.trials - 1),
+  }
   emit()
 }
 
 export const resetRecheckState = (): void => {
-  state = { running: 0, lastError: null }
+  state = IDLE
   emit()
 }
 

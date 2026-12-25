@@ -212,15 +212,17 @@ export default function ValidationReportView({
       ? outcome.counts
       : null
 
-  // The notices with a fix, by code: only the Validation page can fix the feed it shows.
+  // The notices with a fix, by code: only the Validation page can fix the feed it shows, and not from
+  // a report that may be out of date (a fix's reason can be gone).
+  const canFix = inFeed && !validation.outdated
   const fixable = useMemo(() => {
     const byCode = new Map<string, number>()
-    for (const row of inFeed && notices ? notices : []) {
+    for (const row of canFix && notices ? notices : []) {
       if (!isFixable(row, validation.leftOut ?? [])) continue
       byCode.set(row.code, (byCode.get(row.code) ?? 0) + 1)
     }
     return byCode
-  }, [inFeed, notices, validation.leftOut])
+  }, [canFix, notices, validation.leftOut])
   const fixableCount = [...fixable.values()].reduce((sum, count) => sum + count, 0)
 
   const codeShown = code && rows.some((row) => row.code === code) ? code : null
@@ -402,6 +404,7 @@ export default function ValidationReportView({
                             code={row.code}
                             rows={byCode.get(row.code) ?? []}
                             inFeed={inFeed}
+                            canFix={canFix}
                             leftOut={validation.leftOut ?? []}
                             selected={row.code === codeShown ? notice : null}
                           />

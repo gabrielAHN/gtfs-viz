@@ -227,6 +227,19 @@ test("the words for a plan", () => {
   )
   const skipped = ["B.", "A.", "B."].map((reason) => ({ notice: null, reason }))
   assert.deepEqual(m.skippedLines({ skipped }), ["2 notices: B.", "1 notice: A."])
+
+  // Capitals hide how a name is spelled.
+  const name = { ...stop, codes: ["mixed_case_recommended_field"] }
+  const other = { ...stop, codes: ["same_name_and_description_for_stop"] }
+  assert.equal(m.spellingNote({ edits: [other] }), null)
+  assert.equal(
+    m.spellingNote({ edits: [name, other] }),
+    "For 1 name the fix is the likeliest spelling: check it before you save.",
+  )
+  assert.equal(
+    m.spellingNote({ edits: Array.from({ length: 1200 }, () => name) }),
+    "For 1,200 names the fix is the likeliest spelling: check them before you save.",
+  )
 })
 
 test("the words for a check", () => {
@@ -384,54 +397,113 @@ test("a check knows a notice that quotes a fixed value", () => {
   )
 })
 
-test("a check counts a group's notices, not the pairs they name", () => {
+test("a check compares which rows are duplicates, not the pairs the notices name", () => {
   const report = (notices) => ({ outcome: { status: "complete", notices } })
-  const pair = (code, first, later) => ({
+  const pair = (code, id, first, later, extra = {}) => ({
     code,
     severity: "WARNING",
-    filename: "trips.txt",
+    filename: null,
     csvRowNumber: null,
-    notice: JSON.stringify({ first, later }),
+    notice: JSON.stringify({ [`${id}1`]: first, [`${id}2`]: later, ...extra }),
   })
-  const trips = (first, ...later) => later.map((id) => pair("duplicate_trips", first, id))
+  const trips = (first, ...later) =>
+    later.map((trip) => pair("duplicate_trips", "tripId", first, trip))
+  const routes = (name, first, ...later) =>
+    later.map((route) =>
+      pair("duplicate_route_name", "routeId", first, route, { routeLongName: name }),
+    )
   const planned = notice("missing_trip_edge", "stop_times.txt", 2)
+  const check = (before, after) => {
+    const { fixed, left, ...rest } = m.compareReports(report([planned, ...before]), report(after), [
+      planned,
+    ])
+    assert.deepEqual({ fixed, left }, { fixed: 1, left: 0 })
+    return rest
+  }
+  const added = (code, count) => [{ code, severity: "WARNING", count }]
+
+  assert.deepEqual(
+    check(trips("A", "B", "C", "D"), trips("B", "C", "D")),
+    { added: [], alsoFixed: 1 },
+    "A, the first trip of four, is no duplicate any more: B is now the first of three",
+  )
+  assert.deepEqual(
+    check(trips("A", "B", "C"), trips("C", "A", "B")),
+    { added: [], alsoFixed: 0 },
+    "the same trips in another order",
+  )
+  assert.deepEqual(
+    check(trips("A", "B"), trips("C", "A", "B")),
+    { added: added("duplicate_trips", 1), alsoFixed: 0 },
+    "one more duplicate than before",
+  )
+  assert.deepEqual(
+    check(routes("MAIN", "R5", "R7"), routes("Main", "R5", "R6")),
+    { added: added("duplicate_route_name", 1), alsoFixed: 1 },
+    "R5 is no duplicate of R7 any more, but one of R6",
+  )
+  assert.deepEqual(
+    check(routes("MAIN", "R5", "R7"), routes("Main", "R5", "R7")),
+    { added: [], alsoFixed: 0 },
+    "both routes with the new name",
+  )
+  assert.deepEqual(
+    check([...trips("A", "B"), ...trips("C", "D")], trips("A", "B", "C", "D")),
+    { added: added("duplicate_trips", 1), alsoFixed: 0 },
+    "two groups become one",
+  )
+  assert.deepEqual(
+    check(trips("A", "B", "C", "D"), [...trips("A", "B"), ...trips("C", "D")]),
+    { added: [], alsoFixed: 1 },
+    "one group becomes two",
+  )
+  assert.deepEqual(
+    check(trips("A", "B"), routes("Main", "A", "B")),
+    { added: added("duplicate_route_name", 1), alsoFixed: 1 },
+    "two codes do not make up for each other",
+  )
+})
+
+test("a check knows a pair of rows named the other way round", () => {
+  const report = (notices) => ({ outcome: { status: "complete", notices } })
+  const row = (code, fields) => ({
+    code,
+    severity: "WARNING",
+    filename: null,
+    csvRowNumber: null,
+    notice: JSON.stringify(fields),
+  })
+  const close = (stopId1, stopId2) =>
+    row("stops_too_close", { stopId1, stopLat1: 40.75, stopId2, stopLat2: 40.75001 })
+  const overlap = (tripIdA, serviceIdA, tripIdB, serviceIdB) =>
+    row("block_trips_with_overlapping_stop_times", {
+      tripIdA,
+      serviceIdA,
+      tripIdB,
+      serviceIdB,
+      blockId: "B1",
+      intersection: "20261201",
+    })
+  const planned = notice("mixed_case_recommended_field", "stops.txt", 3)
   const check = (before, after) =>
     m.compareReports(report([planned, ...before]), report(after), [planned])
-  // A, the first trip of four, is no duplicate any more: B is now the first of three.
-  assert.deepEqual(check(trips("A", "B", "C", "D"), trips("B", "C", "D")), {
-    fixed: 1,
-    left: 0,
-    added: [],
-    alsoFixed: 1,
-  })
-  // The same trips in another order.
-  assert.deepEqual(check(trips("A", "B", "C"), trips("C", "A", "B")), {
+  // An edited row moves to the top of the export, so the validator reads it first.
+  assert.deepEqual(check([close("S0", "S1")], [close("S1", "S0")]), {
     fixed: 1,
     left: 0,
     added: [],
     alsoFixed: 0,
   })
-  // One more duplicate than before.
-  assert.deepEqual(check(trips("A", "B"), trips("C", "A", "B")), {
+  assert.deepEqual(check([overlap("T1", "WK", "T2", "SA")], [overlap("T2", "SA", "T1", "WK")]), {
     fixed: 1,
     left: 0,
-    added: [{ code: "duplicate_trips", severity: "WARNING", count: 1 }],
+    added: [],
     alsoFixed: 0,
   })
-  // Two codes do not make up for each other, and other codes are compared one by one.
-  assert.deepEqual(check(trips("A", "B"), [pair("duplicate_route_name", "A", "B")]), {
+  assert.deepEqual(check([close("S0", "S1")], [close("S1", "S2")]), {
     fixed: 1,
     left: 0,
-    added: [{ code: "duplicate_route_name", severity: "WARNING", count: 1 }],
+    added: [{ code: "stops_too_close", severity: "WARNING", count: 1 }],
     alsoFixed: 1,
   })
-  assert.deepEqual(
-    check([pair("stops_too_close", "A", "B")], [pair("stops_too_close", "B", "C")]),
-    {
-      fixed: 1,
-      left: 0,
-      added: [{ code: "stops_too_close", severity: "WARNING", count: 1 }],
-      alsoFixed: 1,
-    },
-  )
 })

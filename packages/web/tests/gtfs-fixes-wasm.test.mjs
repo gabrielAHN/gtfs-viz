@@ -446,7 +446,8 @@ test("every fix the app offers clears its notice", { skip, timeout: 3_600_000 },
       assert.deepEqual(result.exportChangedByChecks, [])
 
       const { all } = result
-      if (!all.edits.length) return
+      if (result.fixable.length === 0) return
+      assert.ok(all.edits.length > 0, "Fix all has edits")
       assert.deepEqual(all.skipped, [])
       assert.equal(all.planned.length, result.fixable.length)
       assert.equal(all.check.left, 0, "Fix all leaves notices")

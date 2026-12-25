@@ -46,6 +46,14 @@ export const planText = ({ edits }: FixPlan): string => {
   return `${countText(edits.length, "edit")} in ${names}`
 }
 
+// Capitals hide how a name is spelled ("LASALLE"), so the fix of a name can be wrong where any other
+// is what the feed says itself. null for a plan without names.
+export const spellingNote = ({ edits }: FixPlan): string | null => {
+  const names = edits.filter(({ codes }) => codes.includes("mixed_case_recommended_field")).length
+  if (names === 0) return null
+  return `For ${countText(names, "name")} the fix is the likeliest spelling: check ${names === 1 ? "it" : "them"} before you save.`
+}
+
 // The notices a plan leaves, by reason, most first: "2 notices: Its row is not in the open feed."
 export const skippedLines = ({ skipped }: FixPlan): string[] => {
   const reasons = new Map<string, number>()

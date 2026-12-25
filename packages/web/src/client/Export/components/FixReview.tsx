@@ -27,7 +27,9 @@ import {
   noticesToFix,
   planText,
   skippedLines,
+  spellingNote,
 } from "@/lib/gtfs-validation/fixText"
+import { useRecheckState } from "@/lib/gtfs-validation/recheckState"
 import { useValidationStatus } from "@/lib/gtfs-validation/status"
 import { cn } from "@/lib/utils"
 import ShowMore from "./ShowMore"
@@ -191,6 +193,8 @@ export default function FixReview({ fix, onSaved }: { fix?: string; onSaved: () 
   const db = duckDB?.db
   const queryClient = useQueryClient()
   const validation = useValidationStatus()
+  const outdated = Boolean(validation?.outdated)
+  const { running: rechecks, trials } = useRecheckState()
   const all = fix === FIX_ALL
   const notices = useMemo(
     () =>
@@ -211,6 +215,8 @@ export default function FixReview({ fix, onSaved }: { fix?: string; onSaved: () 
   const savingRef = useRef(false)
   const checking = useRef<AbortController | null>(null)
   const panel = useRef<HTMLElement>(null)
+  // An edit saved before this one is being checked: the report is about to change.
+  const waiting = rechecks > trials && !saving && !saved
 
   useEffect(
     () =>
@@ -221,7 +227,7 @@ export default function FixReview({ fix, onSaved }: { fix?: string; onSaved: () 
   )
 
   useEffect(() => {
-    if (!conn || notices.length === 0) {
+    if (!conn || notices.length === 0 || outdated || waiting) {
       setPlanned(null)
       return
     }
@@ -240,7 +246,7 @@ export default function FixReview({ fix, onSaved }: { fix?: string; onSaved: () 
       checking.current = null
       setCheck(null)
     }
-  }, [conn, notices, validation?.leftOut, edits])
+  }, [conn, notices, validation?.leftOut, edits, outdated, waiting])
 
   // The page opened for a fix, or a fix was saved: a screen reader and the keyboard start here.
   useEffect(() => {
@@ -331,7 +337,16 @@ export default function FixReview({ fix, onSaved }: { fix?: string; onSaved: () 
           <h2 id="fix-review" className="text-lg font-bold">
             {!all ? "Fix" : fixing > 0 ? `Fix ${countText(fixing, "notice")}` : "Fix all"}
           </h2>
-          {notices.length === 0 ? (
+          {outdated ? (
+            <p className="text-sm" data-testid="fix-outdated">
+              The validation report may be out of date. Validate the edited feed again to see what
+              is left to fix. {back("Back to Validation")}
+            </p>
+          ) : waiting ? (
+            <p role="status" className="text-sm text-muted-foreground" data-testid="fix-waiting">
+              Checking your last edit…
+            </p>
+          ) : notices.length === 0 ? (
             <p className="text-sm" data-testid="fix-none">
               {validation?.fixesDropped
                 ? "This tab could not keep the fixes when it was reloaded. Validate the feed again to find them."
@@ -364,6 +379,11 @@ export default function FixReview({ fix, onSaved }: { fix?: string; onSaved: () 
                       <p className="text-sm text-muted-foreground" data-testid="fix-plan">
                         {`${planText(plan)}, not saved yet.`}
                       </p>
+                      {all && spellingNote(plan) && (
+                        <p className="text-sm" data-testid="fix-spelling">
+                          {spellingNote(plan)}
+                        </p>
+                      )}
                       <EditsTable edits={plan.edits} codes={all} />
                     </>
                   )}

@@ -5,7 +5,9 @@
 //   tables have no column for), S2 one in stop_url (same_stop_and_route_url); ST2 is a station inside a
 //   station; R1's name repeats its short name and its text cannot be read on its color; R2's
 //   description is its short name; T1 has no headsign and T2 no arrival time at its first stop; W1 has
-//   a slope that stairs cannot have; service S3 ends before it starts and S5 runs only on dates.
+//   a slope that stairs cannot have; service S3 ends before it starts and S5 runs only on dates. No fix
+//   for N1, a meter from S1 (stops_too_close names N1 first, the way the file does; once S1 is edited it
+//   comes first), and for ST3, a station without stops.
 // cellsFeedFiles: values that cannot be read (a decimal comma, times without seconds, dates with
 //   dashes, a color with a #, ...), so the validator skips the rules that read their files. It has a
 //   shapes.txt, which the validator asks for once every file parses.
@@ -50,8 +52,11 @@ export const fixesFeedFiles = () => ({
     [
       ["ST1", "Alpha Station", "", "40.7500", "-73.9800", "1", "", ""],
       ["ST2", "Beta Station", "", "40.7600", "-73.9700", "1", "ST1", ""],
+      ["ST3", "Gamma Station", "", "40.7750", "-73.9550", "1", "", ""],
       ["A1", "Alpha Platform", "", "40.7501", "-73.9801", "0", "ST1", ""],
+      ["B1", "Beta Platform", "", "40.7601", "-73.9701", "0", "ST2", ""],
       ["E1", "Alpha Entrance", "", "40.7502", "-73.9802", "2", "ST1", ""],
+      ["N1", "Main Street Plaza", "", "40.74501", "-73.9850", "0", "", ""],
       ["S1", "MAIN STREET", "Main Street", "40.7450", "-73.9850", "0", "", ""],
       ["S2", "Harbor View", "", "40.7650", "-73.9650", "0", "", "https://example.org/r1"],
       ["S3", "Mill Pond", "", "40.7700", "-73.9600", "0", "", ""],
@@ -104,9 +109,11 @@ export const fixesFeedFiles = () => ({
       ["T2", "09:10:00", "09:10:00", "S4", "2"],
       ["T2", "09:30:00", "09:30:00", "S2", "3"],
       ["T3", "10:00:00", "10:00:00", "S3", "1"],
-      ["T3", "10:30:00", "10:30:00", "S2", "2"],
+      ["T3", "10:10:00", "10:10:00", "B1", "2"],
+      ["T3", "10:30:00", "10:30:00", "S2", "3"],
       ["T4", "11:00:00", "11:00:00", "S3", "1"],
-      ["T4", "11:30:00", "11:30:00", "S2", "2"],
+      ["T4", "11:10:00", "11:10:00", "N1", "2"],
+      ["T4", "11:30:00", "11:30:00", "S2", "3"],
     ],
   ),
   "pathways.txt": csv(
@@ -115,7 +122,7 @@ export const fixesFeedFiles = () => ({
   ),
   "calendar.txt": calendar([
     ["SV", ...every("1"), "20260101", "20271231"],
-    ["S3", ...every("1"), "20270630", "20260701"],
+    ["S3", ...every("1"), "20271101", "20260201"],
     ["S5", ...every("0"), "20260101", "20271231"],
   ]),
   "calendar_dates.txt": csv(["service_id", "date", "exception_type"], [["S5", "20261206", "1"]]),

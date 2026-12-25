@@ -525,7 +525,9 @@ const noOpenColumn = async (page) => {
       id: t.getAttribute("data-testid"),
       open: [...t.querySelectorAll("thead th")].some((th) => th.textContent.trim() === "Open"),
       links: [...t.querySelectorAll("a[href]")].filter(
-        (a) => !a.closest("[data-testid=notice-preview], [data-testid=notice-fix]"),
+        (a) =>
+          !a.closest("[data-testid=notice-preview]") &&
+          !a.matches('[data-testid=notice-fix][href^="/export?fix="]'),
       ).length,
       cells: t.querySelectorAll("[data-testid=notice-open-cell]").length,
       toggles: t.querySelectorAll("[data-testid=notice-map-toggle]").length,
@@ -4959,7 +4961,7 @@ try {
           // Its only link is its Fix.
           const links = inlineRows(page, code)
             .nth(i)
-            .locator("a[href]:not([data-testid=notice-fix])")
+            .locator('a[href]:not([data-testid=notice-fix][href^="/export?fix="])')
           assert.equal(await links.count(), 0)
         }
         assert.equal(await table.locator("[data-testid=notice-open-cell]").count(), 0)

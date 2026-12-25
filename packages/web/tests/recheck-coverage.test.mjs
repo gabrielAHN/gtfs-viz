@@ -65,6 +65,23 @@ const files = await Promise.all(
   })),
 )
 
+// A function's body without its recheckTrial(...) calls: those undo what they write.
+const withoutTrials = (body) => {
+  let rest = body
+  for (let at = rest.search(/recheckTrial\s*\(/); at >= 0; ) {
+    let end = rest.indexOf("(", at)
+    let depth = 0
+    do {
+      if (rest[end] === "(") depth += 1
+      if (rest[end] === ")") depth -= 1
+      end += 1
+    } while (depth > 0 && end < rest.length)
+    rest = rest.slice(0, at) + rest.slice(end)
+    at = rest.search(/recheckTrial\s*\(/)
+  }
+  return rest
+}
+
 test("every Edit-table writer is a *Writes function or a helper only they call", () => {
   const problems = []
   let writers = 0
@@ -124,9 +141,9 @@ test("every *Writes function has a recheck wrapper, and only wrappers call it", 
           continue
         // another save that rechecks once for several writes (revertEditRows)
         if (/withRecheck\s*\(|recheckBefore\s*\(/.test(other.body)) continue
-        // a validation of edits that are not saved
-        if (/recheckTrial\s*\(/.test(other.body)) continue
-        if (calls(other.body, d.name)) problems.push(`${rel}: ${other.name} calls ${d.name}`)
+        if (calls(withoutTrials(other.body), d.name)) {
+          problems.push(`${rel}: ${other.name} calls ${d.name}`)
+        }
       }
       for (const file of files) {
         if (file.rel !== rel && calls(file.text, d.name)) {

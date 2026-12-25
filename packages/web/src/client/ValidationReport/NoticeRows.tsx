@@ -52,6 +52,8 @@ type NoticeRowsProps = {
   // Whether the rows open a preview with a link into the imported dataset (the Validation page);
   // the importer's dialog has none.
   inFeed: boolean
+  // Whether a notice with a fix has a Fix button.
+  canFix: boolean
   // The files left out of the import (their rows are not in GTFS Viz).
   leftOut?: readonly string[]
   // A notice key (noticeKey.ts) whose row opens selected; a key no row has selects nothing.
@@ -63,13 +65,14 @@ export default function NoticeRows({
   code,
   rows,
   inFeed,
+  canFix,
   leftOut = [],
   selected = null,
 }: NoticeRowsProps) {
   const [shown, setShown] = useState(NOTICE_PAGE_SIZE)
   const visible = useMemo(() => rows.slice(0, shown), [rows, shown])
   const columns = useMemo(() => noticeColumns(visible), [visible])
-  const fixes = inFeed && visible.some((row) => isFixable(row, leftOut))
+  const fixes = canFix && visible.some((row) => isFixable(row, leftOut))
   const baseId = useId()
   // The notice whose preview is open (a recheck gives new notice objects, which close it).
   const [openRow, setOpenRow] = useState<NoticeRow | null>(null)

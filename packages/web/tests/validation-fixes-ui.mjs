@@ -6,20 +6,26 @@
 //   GTFS_VALIDATION_REPOSITORY=<staged repo> [GTFS_CHROMIUM=<exe>] \
 //     node packages/web/tests/validation-fixes-ui.mjs <new out dir>
 //
-// The feed is helpers/fixes-feed.mjs (16 notices, 13 with a fix, 13 edits), the page clock 2026-12-01.
+// The feed is helpers/fixes-feed.mjs (17 notices, 13 with a fix, 13 edits), the page clock 2026-12-01.
 //   1 the Validation page: Fix all with its count, "1 fixable" on the codes with a fix, a Fix link on the
-//     notices that have one and none on the others; the importer's report has no Fix
+//     notices that have one and none on the others
 //   2 Fix (by keyboard) opens the Edits page: the notice, its fix, the problem next to what fixes it, the
 //     focus on it, nothing saved; a reload shows the same; Cancel goes back to the notice
 //   3 Run validation says the notice is gone and saves nothing; Stop ends one that runs
-//   4 Save: the edit is listed below, the header has its Edits tab, the report loses the notice
+//   4 Save: the edit is listed below, the header has its Edits tab, the report loses the notice, and the
+//     pair of close stops that names the edited stop first now is nothing new
 //   5 a link to a fix the report no longer has says so
-//   6 Fix all: every edit with its notice, Run validation, Save; the report keeps the 3 notices without a
-//     fix and has no Fix all; the Edits page's table says what changed in a column it does not have
+//   6 Fix all: every edit with its notice, Run validation, Save, an export with every edited file; the
+//     report keeps the 4 notices without a fix and has no Fix all; the Edits page's table says what
+//     changed in a column it does not have
 //   7 a value edited in the app after the validation is not overwritten
 //   8 390 px wide: the problem and the fix of every edit are in view, no sideways scroll; the dark
 //     theme
-//   9 170 edits (longFeedFiles): the review and the lists of saved edits show a page at a time
+//   9 170 edits (longFeedFiles): the review and the lists of saved edits show a page at a time, and the
+//     keyboard stays in the list after its last page; Fix all asks to check the names it writes
+//  10 a report that may be out of date offers no fixes until Validate again; a fix opened while the last
+//     edit is checked waits for it
+//  11 the importer's report (a feed without stops.txt) has no Fix
 // Writes <out>/result.json and the screenshots.
 import assert from "node:assert/strict"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
@@ -63,7 +69,7 @@ const server = await createServer({
 const DAY = new Date(2026, 11, 1, 12, 0, 0)
 const MIXED = "mixed_case_recommended_field"
 const FIXABLE = 13
-const NOTICES = 16
+const NOTICES = 17
 const result = { scenarios: [], errors: [], console: [] }
 let browser
 let page
@@ -136,7 +142,8 @@ const showing = (list) =>
     .filter({ visible: true })
     .innerText()
 const moreButton = (list) => list.getByRole("button", { name: /^Show \d+ more$/ })
-const importFeed = async (file = "fixes.zip") => {
+const focused = () => page.evaluate(() => document.activeElement?.textContent.trim())
+const openApp = async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } })
   page = await context.newPage()
   page.on("pageerror", (error) => result.errors.push(String(error)))
@@ -147,7 +154,11 @@ const importFeed = async (file = "fixes.zip") => {
   await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/`)
   await page.getByRole("button", { name: "Choose file", exact: true }).waitFor({ timeout: 180_000 })
   await page.waitForTimeout(4000)
-  await page.locator('input[type="file"]').setInputFiles(join(outDir, file))
+}
+const choose = (file) => page.locator('input[type="file"]').setInputFiles(join(outDir, file))
+const importFeed = async (file = "fixes.zip") => {
+  await openApp()
+  await choose(file)
   await page.waitForURL((url) => url.pathname !== "/", { timeout: 180_000 })
   await page.getByRole("button", { name: /^File/ }).waitFor({ timeout: 60_000 })
   await page.waitForTimeout(1500)
@@ -157,9 +168,10 @@ try {
   for (const [file, files] of [
     ["fixes.zip", fixesFeedFiles()],
     ["long.zip", longFeedFiles()],
+    ["no-stops.zip", { ...fixesFeedFiles(), "stops.txt": null }],
   ]) {
     const zip = new JSZip()
-    for (const [name, text] of Object.entries(files)) zip.file(name, text)
+    for (const [name, text] of Object.entries(files)) if (text !== null) zip.file(name, text)
     await writeFile(join(outDir, file), await zip.generateAsync({ type: "nodebuffer" }))
   }
   await server.listen()
@@ -200,7 +212,7 @@ try {
     assert.deepEqual(await edits(), ["stop S1 stops.txt | Stop Name | MAIN STREET | Main Street"])
     assert.equal(
       await review().getByTestId("fix-description").innerText(),
-      "Fix: Write the text in mixed case.",
+      "Fix: Write the text in mixed case. Check how its names are spelled.",
     )
     assert.equal(
       await review().getByTestId("fix-plan").innerText(),
@@ -263,6 +275,7 @@ try {
     const left = await storedNotices()
     assert.equal(left.length, NOTICES - 1)
     assert.ok(!left.some(({ code }) => code === MIXED))
+    assert.ok(left.some(({ code }) => code === "stops_too_close"))
     await review().getByRole("link", { name: "Back to Validation" }).click()
     await page.getByTestId("fix-all").waitFor()
     assert.match(
@@ -309,6 +322,9 @@ try {
       ["Start Date", "End Date"],
       "a row's edits are in the order of its file's columns",
     )
+    assert.equal(await review().getByTestId("fix-spelling").count(), 0, "no name to check")
+    // The edit saved in 4 can still be exported while others are reviewed.
+    await page.getByRole("button", { name: "Export Edit Files" }).waitFor()
     await shot("6-fix-all")
     await review().getByRole("button", { name: "Run validation" }).click()
     await review().getByTestId("fix-check").waitFor({ timeout: 120_000 })
@@ -322,10 +338,26 @@ try {
     await review().getByTestId("fix-check").waitFor({ timeout: 120_000 })
     assert.equal(await review().getByTestId("fix-check").getAttribute("data-good"), "true")
     await shot("6-saved")
+    // The export has every edited file, stops.txt too: it had an edit when the page was opened again.
+    const [download] = await Promise.all([
+      page.waitForEvent("download", { timeout: 60_000 }),
+      page.getByRole("button", { name: "Export Edit Files" }).click(),
+    ])
+    const exported = await JSZip.loadAsync(await readFile(await download.path()))
+    assert.deepEqual(
+      Object.values(exported.files)
+        .filter(({ dir }) => !dir)
+        .map(({ name }) => name)
+        .sort(),
+      ["calendar", "pathways", "routes", "stop_times", "stops", "trips"].map(
+        (table) => `edited_gtfs/${table}.csv`,
+      ),
+    )
     const left = (await storedNotices()).map(({ code }) => code).sort()
     assert.deepEqual(left, [
       "missing_recommended_field",
       "missing_recommended_file",
+      "stops_too_close",
       "unused_station",
     ])
     await review().getByRole("link", { name: "Back to Validation" }).click()
@@ -428,9 +460,14 @@ try {
     await review().getByTestId("fix-edit").first().waitFor()
     assert.equal((await edits()).length, 25)
     assert.equal(await showing(review()), "Showing 25 of 170")
+    assert.equal(
+      await review().getByTestId("fix-spelling").innerText(),
+      "For 110 names the fix is the likeliest spelling: check them before you save.",
+    )
     await moreButton(review()).click()
     assert.equal((await edits()).length, 50)
     assert.equal(await showing(review()), "Showing 50 of 170")
+    assert.match(await focused(), /^Show 25 more$/)
     await review().getByRole("button", { name: "Save", exact: true }).click()
     await review().getByRole("heading", { name: "Saved 170 edits" }).waitFor({ timeout: 60_000 })
     await review().getByTestId("fix-check").waitFor({ timeout: 120_000 })
@@ -444,10 +481,12 @@ try {
     assert.equal(await views(), 100)
     assert.equal(await showing(stops), "Showing 100 of 110")
     await shot("9-by-category")
-    await moreButton(stops).click()
-    assert.equal(await views(), 110)
+    await moreButton(stops).focus()
+    await page.keyboard.press("Enter")
     assert.equal(await showing(stops), "Showing 110 of 110")
+    assert.equal(await views(), 110)
     assert.equal(await moreButton(stops).count(), 0, "no more to show")
+    assert.equal(await focused(), "Showing 110 of 110", "the keyboard stays in the list")
 
     await nav("/export?view=table")
     const file = page.getByRole("button", { name: /^stop_times\.txt/ })
@@ -461,6 +500,69 @@ try {
     await moreButton(page).click()
     assert.equal(await compare.count(), 60)
     assert.equal(await showing(page), "Showing 60 of 60")
+  })
+
+  await scenario("10 no fixes from a report that may be out of date", async () => {
+    await page.context().close()
+    await importFeed()
+    await nav("/validation")
+    const all = page.getByTestId("fix-all")
+    await all.waitFor()
+    // What a recheck that fails leaves (recheck.ts markOutdated).
+    await page.evaluate(async () => {
+      const status = await import("/lib/gtfs-validation/status.ts")
+      const stored = status.getValidationStatus()
+      status.setValidationStatus({ ...stored, outdated: { reason: "The recheck failed." } })
+    })
+    const again = page.getByRole("button", { name: "Validate again" })
+    await again.waitFor()
+    assert.equal(await all.count(), 0)
+    await openCode(MIXED)
+    assert.equal(await fixLinks(MIXED).count(), 0)
+    assert.equal(await page.getByTestId("code-fixable").count(), 0)
+    await nav("/export?fix=all")
+    await review().getByTestId("fix-outdated").waitFor()
+    assert.equal(await review().getByRole("button").count(), 0, "nothing to save")
+    await shot("10-outdated")
+    await review().getByRole("link", { name: "Back to Validation" }).click()
+    await again.click()
+    await all.waitFor({ timeout: 120_000 })
+    assert.match(await all.innerText(), new RegExp(`${FIXABLE} of ${NOTICES} notices`))
+
+    // A save whose recheck runs.
+    const recheck = (step) =>
+      page.evaluate(async (name) => {
+        const state = await import("/lib/gtfs-validation/recheckState.ts")
+        state[name]()
+      }, step)
+    await recheck("recheckStarted")
+    await page.getByRole("link", { name: "Fix all", exact: true }).click()
+    await review().getByTestId("fix-waiting").waitFor()
+    assert.equal(await review().getByRole("button").count(), 0)
+    await recheck("recheckFinished")
+    await review().getByTestId("fix-edit").first().waitFor()
+    assert.equal((await edits()).length, FIXABLE)
+  })
+
+  await scenario("11 the importer's report has no Fix", async () => {
+    await page.context().close()
+    await openApp()
+    await choose("no-stops.zip")
+    const dialog = page.getByRole("dialog", { name: "Validation report" })
+    await dialog.waitFor({ timeout: 180_000 })
+    const code = "route_long_name_contains_short_name"
+    const fixable = await page.evaluate(
+      () =>
+        JSON.parse(sessionStorage.getItem("gtfs_validation_status")).outcome.notices.filter(
+          (notice) => notice.fix,
+        ).length,
+    )
+    assert.ok(fixable > 0, "the report has notices with a fix")
+    await dialog.getByRole("button", { name: `Show notices of ${code}`, exact: true }).click()
+    await dialog.getByTestId(`notices-${code}`).waitFor()
+    for (const id of ["notice-fix", "fix-all", "code-fixable"])
+      assert.equal(await dialog.getByTestId(id).count(), 0, id)
+    await shot("11-importer")
   })
 } catch (error) {
   result.failure = String(error?.stack || error)

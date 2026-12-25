@@ -5,7 +5,7 @@
 import { downloaded } from "@/lib/extensions"
 import { EXPORT_FILES, exportSources } from "@/lib/duckdb/DataExporting/subFeed"
 import { executeQuery, OTHER_FIELDS, toSqlString } from "@/lib/duckdb/QueryHelper"
-import { noticePlace } from "@/lib/gtfs-validation/entities"
+import { entityKey, noticePlace, noticeSubjects } from "@/lib/gtfs-validation/entities"
 import { FIX_KEY_COLUMNS, fixEditsOf, type KeyedEdit } from "@/lib/gtfs-validation/fixes"
 import {
   recheckAfterSave,
@@ -436,30 +436,65 @@ const missingFrom = (some: readonly NoticeRow[], others: readonly NoticeRow[]) =
 
 const SEVERITY_ORDER = ["ERROR", "WARNING", "INFO"]
 
-// Codes that report each later row of a group against its first. The pairs they name change with the
-// first row (an edited row moves to the top of the export); only their number says that a duplicate
-// went or came.
+// Codes that report each later row of a group of duplicates against its first. The pairs they name
+// change with the first row (an edited row moves to the top of the export); which rows are duplicates
+// of each other does not.
 const GROUP_CODES = ["duplicate_route_name", "duplicate_trips"]
 
-const placeOf = (notice: NoticeRow) =>
-  GROUP_CODES.includes(notice.code) ? notice.code : noticePlace(notice)
+type Pair = [first: string, later: string]
+
+const duplicatePair = (notice: NoticeRow): Pair | null => {
+  if (!GROUP_CODES.includes(notice.code)) return null
+  const rows = noticeSubjects(notice).map((ref) => `${notice.code} ${entityKey(ref)}`)
+  return rows.length === 2 ? [rows[0], rows[1]] : null
+}
+
+const splitDuplicates = (notices: readonly NoticeRow[]) => ({
+  duplicates: notices.filter((notice) => duplicatePair(notice)),
+  others: notices.filter((notice) => !duplicatePair(notice)),
+})
+
+// The duplicate notices of `some` whose rows are not duplicates of each other in `others`, one for
+// each row (or group) that joins another.
+const newDuplicates = (some: readonly NoticeRow[], others: readonly NoticeRow[]) => {
+  const groupOf = new Map<string, string>()
+  const group = (row: string) => {
+    let name = row
+    for (let next = groupOf.get(name); next !== undefined; next = groupOf.get(name)) name = next
+    if (name !== row) groupOf.set(row, name)
+    return name
+  }
+  const joins = (notice: NoticeRow) => {
+    const [first, later] = duplicatePair(notice)!.map(group)
+    if (first !== later) groupOf.set(later, first)
+    return first !== later
+  }
+  others.forEach(joins)
+  return some.filter(joins)
+}
 
 export const compareReports = (
   before: StoredValidation | null,
   after: StoredValidation | null,
   notices: readonly NoticeRow[],
 ): FixCheck => {
-  const went = missingFrom(noticesOf(before), noticesOf(after))
+  const old = splitDuplicates(noticesOf(before))
+  const now = splitDuplicates(noticesOf(after))
+  const went = missingFrom(old.others, now.others)
   // Those found again with other values neither went nor are new.
   const again = new Set<NoticeRow>()
-  const wentAt = groupBy(went, placeOf)
-  const fresh = missingFrom(noticesOf(after), noticesOf(before)).filter((notice) => {
-    const place = placeOf(notice)
+  const wentAt = groupBy(went, noticePlace)
+  const freshOthers = missingFrom(now.others, old.others).filter((notice) => {
+    const place = noticePlace(notice)
     const same = place === null ? undefined : wentAt.get(place)?.pop()
     if (same) again.add(same)
     return !same
   })
-  const gone = went.filter((notice) => !again.has(notice))
+  const fresh = [...freshOthers, ...newDuplicates(now.duplicates, old.duplicates)]
+  const gone = [
+    ...went.filter((notice) => !again.has(notice)),
+    ...newDuplicates(old.duplicates, now.duplicates),
+  ]
   const left = missingFrom(notices, gone).length
   const fixed = notices.length - left
   const added = [...groupBy(fresh, (notice) => notice.code)].map(([code, found]) => ({

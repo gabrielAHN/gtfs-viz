@@ -384,11 +384,15 @@ const PLACE_FIELD =
   /Ids?[\dAB]?$|Sequence\d?$|[fF]ieldName\d?$|[fF]ilename$|^fieldValue\d$|^specifiedField$/
 
 // Where a notice's problem is: two notices of the same place are the same problem, whatever values
-// they quote. null when the notice names no entity.
+// they quote and whichever of two rows they name first (stopId1 and stopId2 are in the order of the
+// file, and an edited row moves to the top of the export). null when the notice names no entity.
 export const noticePlace = (row: NoticeRow): string | null => {
   const subjects = noticeSubjects(row)
   if (subjects.length === 0) return null
-  const fields = Object.entries(noticeFields(row)).filter(([name]) => PLACE_FIELD.test(name))
+  const fields = Object.entries(noticeFields(row))
+    .filter(([name]) => PLACE_FIELD.test(name))
+    .map(([name, value]) => JSON.stringify([name.replace(/[\dAB]$/, ""), value]))
+    .sort()
   return JSON.stringify([row.code, subjects.map(entityKey).sort(), rowPosition(row), fields])
 }
 

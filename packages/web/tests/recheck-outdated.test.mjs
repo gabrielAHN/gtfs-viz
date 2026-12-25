@@ -109,7 +109,7 @@ test("a failed recheck keeps the notices and marks the report out of date", asyn
   assert.deepEqual(after.outcome.notices, [close("A", "B")])
   assert.deepEqual(kept().outdated, after.outdated)
   assert.equal(m.statusBadge(after).label, "Validation: 0 errors, 1 warning (may be out of date)")
-  assert.deepEqual(m.getRecheckState(), { running: 0, lastError: "Out of memory" })
+  assert.deepEqual(m.getRecheckState(), { running: 0, trials: 0, lastError: "Out of memory" })
 })
 
 test("later rechecks keep the mark; Validate again validates the whole feed and clears it", async () => {
@@ -238,7 +238,7 @@ test("an import stops a running Validate again and drops the saves queued behind
   assert.equal(seen[0].resolveRowKeys, true)
   assert.equal(seen[0].signal.aborted, true)
   assert.equal(m.getValidationStatus(), null)
-  assert.deepEqual(m.getRecheckState(), { running: 0, lastError: null })
+  assert.deepEqual(m.getRecheckState(), { running: 0, trials: 0, lastError: null })
 })
 
 test("a save waits 15 s for its recheck, or until it is done", async (t) => {
@@ -294,7 +294,7 @@ test("a stopped recheck marks the report it was about out of date, not failed", 
   const after = m.getValidationStatus()
   assert.deepEqual(after.outdated, { reason: "Rechecking an edit was stopped." })
   assert.deepEqual(after.outcome.notices, [close("A", "B")])
-  assert.deepEqual(m.getRecheckState(), { running: 0, lastError: null })
+  assert.deepEqual(m.getRecheckState(), { running: 0, trials: 0, lastError: null })
   // With nothing running, a stop is a no-op.
   await m.stopRechecks()
   assert.equal(m.getValidationStatus(), after)
