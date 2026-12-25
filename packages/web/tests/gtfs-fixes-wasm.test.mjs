@@ -35,6 +35,7 @@ import {
   idsFeedFiles,
   rowsFeedFiles,
   sharedIdsFeedFiles,
+  twinTripsFeedFiles,
 } from "./helpers/fixes-feed.mjs"
 import { startWasmPage } from "./helpers/wasm-page.mjs"
 
@@ -54,18 +55,18 @@ import { checkFixes, planFixes, saveFixes } from "@/lib/duckdb/DataEditing/fixEd
 import { mutationEditStationFn, revertEditRows } from "@/lib/duckdb/DataEditing/editingFn"
 import { mutationEditRouteFn } from "@/lib/duckdb/DataEditing/editRoutes"
 import {
-  fetchServiceTripStopTimesData, saveStopTimesEdits, saveTripEdit,
+  deleteTripCascade, fetchServiceTripStopTimesData, saveStopTimesEdits, saveTripEdit,
 } from "@/lib/duckdb/DataFetching/fetchRouteData"
 window.__app = {
   JSZip, setupGTFSData, importGTFSFromZip, buildFeed, memoryFeedRunner, configureRecheckRunner,
   rechecksIdle, revalidateAll, getValidationStatus, setValidationStatus, fixEditsOf, isFixable,
   checkFixes, planFixes, saveFixes, mutationEditStationFn, revertEditRows, mutationEditRouteFn,
-  saveTripEdit, saveStopTimesEdits, fetchServiceTripStopTimesData, FIX_KEY_COLUMNS,
+  saveTripEdit, saveStopTimesEdits, fetchServiceTripStopTimesData, deleteTripCascade, FIX_KEY_COLUMNS,
 }
 `
 
 // The page side: everything below runs in Chromium.
-async function pageRun({ files, date, label, each, forms, byHand, ids, sharedIds }) {
+async function pageRun({ files, date, label, each, forms, byHand, ids, sharedIds, twinTrips }) {
   const app = window.__app
   const duckdb = await import("/duckdb/duckdb-browser.mjs")
   const worker = new Worker("/duckdb/duckdb-browser-eh.worker.js")
@@ -133,6 +134,10 @@ async function pageRun({ files, date, label, each, forms, byHand, ids, sharedIds
     }
     if (sharedIds) {
       result.sharedIds = await sharedIds_()
+      return result
+    }
+    if (twinTrips) {
+      result.twinTrips = await twinTrips_()
       return result
     }
 
@@ -399,6 +404,29 @@ async function pageRun({ files, date, label, each, forms, byHand, ids, sharedIds
     return out
   }
 
+  // t8 goes past midnight. T8 is deleted, then only its stop times are reverted (Skipped stops on Edits &
+  // Export): they can be stop times of t8, which no edit is about.
+  async function twinTrips_() {
+    const report = () => {
+      const { outcome, outdated = null, fixesDropped = false } = app.getValidationStatus()
+      const notice = outcome.notices.find(
+        ({ code }) => code === "stop_time_with_arrival_before_previous_departure_time",
+      )
+      return { fix: app.fixEditsOf(notice)?.[0].newValue ?? null, fixesDropped, outdated }
+    }
+    const out = { imported: report() }
+    await app.deleteTripCascade(conn, "T8")
+    await app.rechecksIdle()
+    await app.revalidateAll(conn)
+    out.deleted = report()
+    await app.revertEditRows(conn, [{ table: "EditStopTimesTable", field: "trip_id", value: "T8" }])
+    await app.rechecksIdle()
+    out.reverted = report()
+    await app.revalidateAll(conn)
+    out.validatedAgain = report()
+    return out
+  }
+
   // T1's headsign waits until T2 has one stop time for each stop_sequence. The trip page numbers the
   // stop times it saves, which it does when one of them has another stop or time.
   async function sharedIds_() {
@@ -486,6 +514,7 @@ const feeds = async () => {
       { name: "an edit by hand", files: fixesFeedFiles(), date: FIXES_DATE, byHand: true },
       { name: "ids", files: idsFeedFiles(), date: FIXES_DATE, ids: true },
       { name: "shared ids", files: sharedIdsFeedFiles(), date: FIXES_DATE, sharedIds: true },
+      { name: "twin trips", files: twinTripsFeedFiles(), date: FIXES_DATE, twinTrips: true },
       // Its name in capitals gets a fix once the save has made every row readable.
       {
         name: "cells",
@@ -554,6 +583,7 @@ test("every fix the app offers clears its notice", { skip, timeout: 3_600_000 },
           byHand: feed.byHand === true,
           ids: feed.ids === true,
           sharedIds: feed.sharedIds === true,
+          twinTrips: feed.twinTrips === true,
         })
       } finally {
         await close()
@@ -582,6 +612,16 @@ test("every fix the app offers clears its notice", { skip, timeout: 3_600_000 },
           imported: { fix: "Old Orchard", fixesDropped: false, outdated: null },
           edited: { fix: null, fixesDropped: true, outdated: null },
           validatedAgain: { fix: "New Orchard", fixesDropped: false, outdated: null },
+        })
+        return
+      }
+      if (result.twinTrips) {
+        const now = (fix, fixesDropped) => ({ fix, fixesDropped, outdated: null })
+        assert.deepEqual(result.twinTrips, {
+          imported: now("24:20:00", false),
+          deleted: now("24:20:00", false),
+          reverted: now(null, true),
+          validatedAgain: now(null, false),
         })
         return
       }

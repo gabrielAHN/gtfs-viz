@@ -143,58 +143,111 @@ export const fixEditsOf = (notice: NoticeRow): KeyedEdit[] | null => {
 export const isFixable = (notice: NoticeRow, leftOut: readonly string[]): boolean =>
   fixEditsOf(notice)?.every((edit) => !leftOut.includes(edit.filename)) ?? false
 
+// What a validation read: the whole feed, or a part of it after fixes of the report were saved, or after an
+// edit by hand.
+export type FixSource = "whole feed" | "after fixes" | "after an edit"
+
 // The codes whose fix can be a wrong answer from a part of the feed. A recheck has the edited rows and
-// what their rules read, not the other ids, nor the stop times of the other trips.
+// what their rules read, not the other ids and names, nor the stop times of the other trips.
 const NEEDS_WHOLE_FEED: ReadonlySet<string> = new Set([
+  // An exit gate becomes one-way unless a pathway leads to a stop that is not there.
+  "bidirectional_exit_gate",
   // An id is replaced by the only similar one.
   "foreign_key_violation",
   // A route loses its continuous pickup when no other trip of it needs one.
   "forbidden_continuous_pickup_drop_off",
   // A headsign comes from where the route's other trips go.
   "missing_recommended_field",
-  // A name in capitals is spelled as the feed's other names are.
+  // A name in capitals is spelled as the feed's other names are, also where it is given to a platform or
+  // moved in a route.
+  "missing_stop_name",
   "mixed_case_recommended_field",
-  // A station loses its parent when no trip stops there. A stop deleted by hand leaves its stop times,
-  // which can be the station's when the two ids differ only in how they are written.
+  "route_long_name_contains_short_name",
+  "route_short_name_too_long",
+  // A service without a weekday leaves calendar.txt when another service has one.
+  "service_has_no_active_day_of_the_week",
+  // A station loses its parent, and a parent becomes a station, when no trip stops there.
   "station_with_parent_station",
-  // A parent becomes a station when no trip stops there.
   "wrong_parent_location_type",
 ])
 
-const sameFix = (a: NoticeFix | undefined, b: NoticeFix | undefined) =>
-  a === b || JSON.stringify(a) === JSON.stringify(b)
+// The codes whose fix reads the stop times of its trip. A recheck has them all, and those of an unknown
+// trip id that can be the trip's. But an edit by hand can make a trip id unknown, and then the stop times
+// of a trip it is not about can be one more.
+const NEEDS_WHOLE_TRIP: ReadonlySet<string> = new Set([
+  "start_and_end_range_out_of_order",
+  "stop_time_with_arrival_before_previous_departure_time",
+  "trip_distance_exceeds_shape_distance",
+  "trip_distance_exceeds_shape_distance_below_threshold",
+])
 
-// The fix of a notice only a recheck has. `partial`: the recheck read a part of the feed.
-export const fixOfNew = (row: NoticeRow, partial: boolean): NoticeFix | undefined =>
-  partial && NEEDS_WHOLE_FEED.has(row.code) ? undefined : row.fix
+// Whether a fix is known from what the validation read. The other codes' fixes read their own row only.
+const isKnownFrom = (source: FixSource, code: string): boolean =>
+  source === "whole feed" ||
+  !(NEEDS_WHOLE_FEED.has(code) || (source === "after an edit" && NEEDS_WHOLE_TRIP.has(code)))
+
+// The fix of a notice only a recheck has.
+export const fixOfNew = (row: NoticeRow, source: FixSource): NoticeFix | undefined =>
+  isKnownFrom(source, row.code) ? row.fix : undefined
 
 const withFix = (row: NoticeRow, fix: NoticeFix | undefined): NoticeRow => {
-  if (sameFix(row.fix, fix)) return row
+  if (row.fix === fix || JSON.stringify(row.fix) === JSON.stringify(fix)) return row
   const next: NoticeRow = { ...row }
   if (fix) next.fix = fix
   else delete next.fix
   return next
 }
 
-// A stored notice a recheck finds again, with the recheck's fix: the notice is the same, but what
-// fixes it may read other rows, which the edit changed. The stored object itself when nothing changed.
-export const withFixOf = (stored: NoticeRow, again: NoticeRow, partial: boolean): NoticeRow =>
-  partial && NEEDS_WHOLE_FEED.has(stored.code) ? stored : withFix(stored, again.fix)
+// `fix` with the values to replace that `now` found: a saved fix can have changed one of them on the way
+// to `fix`'s new value (the spaces around a name in capitals).
+const withOldValues = (fix: NoticeFix, now: NoticeFix): NoticeFix => {
+  const cell = ({ filename, key, field }: FixEdit) => JSON.stringify([filename, key, field])
+  const values = new Map(now.edits.map((edit) => [cell(edit), edit.oldValue]))
+  const edits = fix.edits.map((edit) => {
+    const oldValue = values.get(cell(edit))
+    return oldValue === undefined ? edit : { ...edit, oldValue }
+  })
+  return { ...fix, edits }
+}
 
-// A stored notice after an edit by hand. What a fix that needs the whole feed reads can be anywhere in
-// it, so the edit may have changed that: the notice has none until the whole feed is validated.
-export const withoutOldFix = (row: NoticeRow): NoticeRow =>
-  NEEDS_WHOLE_FEED.has(row.code) ? withFix(row, undefined) : row
+// A stored notice a recheck finds again, or is not about (`again` is `stored`). It takes the recheck's
+// fix when that is known: the notice is the same, but what fixes it may read other rows, which the edit
+// changed. Otherwise it has none after an edit by hand, until the whole feed is validated, and keeps its
+// own after fixes, which change nothing that the report's other fixes read. The stored object itself when
+// nothing changed.
+export const withFixOf = (stored: NoticeRow, again: NoticeRow, source: FixSource): NoticeRow => {
+  if (isKnownFrom(source, stored.code)) return withFix(stored, again.fix)
+  if (source === "after an edit") return withFix(stored, undefined)
+  if (again === stored || !stored.fix || !again.fix) return stored
+  return withFix(stored, withOldValues(stored.fix, again.fix))
+}
 
 // Whether fixes of other notices can have waited until `row` was gone. An id that its file does not
 // have can be a route's, stop's or trip's written differently, so its row can be one more of theirs.
-// Of two rows with one key, only a person knows which is right.
+// Of two rows with one key, only a person knows which is right. A parent that is no station yet cannot be
+// the one that another stop's unknown parent_station means.
 export const holdsBackFixes = (row: NoticeRow): boolean =>
   row.code === "duplicate_key" ||
+  row.code === "wrong_parent_location_type" ||
   (row.code === "foreign_key_violation" &&
     ["routes.txt", "stops.txt", "trips.txt"].includes(String(noticeFields(row).parentFilename)))
 
-// Whether only a validation of the whole feed can tell the fix of `row`: it has none, but one of
-// `others`, the same notice before the recheck and in it, does.
-export const lacksFix = (row: NoticeRow, ...others: NoticeRow[]): boolean =>
-  !row.fix && NEEDS_WHOLE_FEED.has(row.code) && others.some((other) => other.fix)
+// The parent files whose ids a fix writes as they are there.
+const FIXED_PARENTS = /^(calendar|routes|shapes|stops|trips)\.txt/
+
+// Whether a validation of the whole feed may find a fix of `row` that this one could not.
+export const mayLackFix = (row: NoticeRow, source: FixSource): boolean => {
+  if (isKnownFrom(source, row.code)) return false
+  const { childFieldName, fieldName, parentFilename } = noticeFields(row)
+  const filename = noticeFilename(row) ?? ""
+  switch (row.code) {
+    case "foreign_key_violation":
+      return canEditInApp(filename, text(childFieldName)) && FIXED_PARENTS.test(`${parentFilename}`)
+    case "missing_recommended_field":
+      return fieldName === "trip_headsign"
+    case "start_and_end_range_out_of_order":
+      return filename === "stop_times.txt"
+    default:
+      return true
+  }
+}

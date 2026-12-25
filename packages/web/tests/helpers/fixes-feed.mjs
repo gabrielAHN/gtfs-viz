@@ -1,4 +1,4 @@
-// Six GTFS feeds whose notices the app can fix (gtfs-fixes-wasm.test.mjs, validation-fixes-ui.mjs).
+// GTFS feeds whose notices the app can fix (gtfs-fixes-wasm.test.mjs, validation-fixes-ui.mjs).
 //
 // fixesFeedFiles: every value parses. S1 has two notices on its row (MAIN STREET:
 //   mixed_case_recommended_field; same_name_and_description_for_stop, in stop_desc, a column the Edit
@@ -27,6 +27,8 @@
 //   can be T9 or a trip that is missing: T9 goes past midnight, and has no fix for its times.
 // sharedIdsFeedFiles: two stop times of T2 with one stop_sequence. If the wrong one is S4's, T2 shows
 //   Old Orchard and ends at S3, as T1 does: T1 has no headsign, and no fix for that.
+// twinTripsFeedFiles: two trips whose ids differ only in their case. t8 goes past midnight, which has a
+//   fix as long as trips.txt has both.
 const csv = (header, rows) =>
   [header, ...rows]
     .map((row) =>
@@ -226,6 +228,26 @@ export const idsFeedFiles = () => ({
     ],
   ),
   "calendar.txt": calendar([["SV", ...every("1"), "20260101", "20271231"]]),
+})
+
+export const twinTripsFeedFiles = () => ({
+  ...idsFeedFiles(),
+  "trips.txt": csv(
+    ["route_id", "service_id", "trip_id", "trip_headsign"],
+    [
+      ["R1", "SV", "T8", "Third Stop"],
+      ["R2", "SV", "t8", "Old Orchard"],
+    ],
+  ),
+  "stop_times.txt": csv(
+    ["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence"],
+    [
+      ["T8", "08:00:00", "08:00:00", "S1", "1"],
+      ["T8", "08:20:00", "08:20:00", "S3", "2"],
+      ["t8", "23:50:00", "23:50:00", "S1", "1"],
+      ["t8", "00:20:00", "00:20:00", "S4", "2"],
+    ],
+  ),
 })
 
 export const sharedIdsFeedFiles = () => ({
