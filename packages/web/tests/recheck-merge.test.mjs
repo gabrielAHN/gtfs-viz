@@ -578,23 +578,31 @@ test("a trip's duplicate_trips groups are all of their trips", () => {
 })
 
 test("a notice found again takes the recheck's fix and stays what it was", () => {
-  const before = stored([fixed(missingName("S1", 2), "B"), fixed(expired, "same")])
+  // The name of its station: a recheck has every row of stops.txt.
+  const nameless = (id, row) =>
+    notice(
+      "missing_stop_name",
+      "ERROR",
+      { csvRowNumber: row, stopId: id },
+      { filename: "stops.txt", csvRowNumber: row, rowKey: { stop_id: id } },
+    )
+  const before = stored([fixed(nameless("S1", 2), "B"), fixed(expired, "same")])
   const frozen = JSON.stringify(before)
   const affected = [{ kind: "stop", id: "S1" }]
-  const changed = m.applyRecheck(before, affected, [fixed(missingName("S1", 9), "C")])
+  const changed = m.applyRecheck(before, affected, [fixed(nameless("S1", 9), "C")])
   assert.equal(JSON.stringify(before), frozen, "stored is not mutated")
   assert.deepEqual(newValues(changed), ["C", "same"])
   assert.equal(changed.outcome.notices[0].origin, undefined)
   assert.equal(changed.outcome.notices[0].csvRowNumber, 2)
 
-  const same = m.applyRecheck(before, affected, [fixed(missingName("S1", 9), "B")])
+  const same = m.applyRecheck(before, affected, [fixed(nameless("S1", 9), "B")])
   assert.equal(same.outcome.notices[0], before.outcome.notices[0])
 
   // Its fix no longer holds (the edit took what it needed).
-  const gone = m.applyRecheck(before, affected, [missingName("S1", 9)])
+  const gone = m.applyRecheck(before, affected, [nameless("S1", 9)])
   assert.equal("fix" in gone.outcome.notices[0], false)
-  const found = m.applyRecheck(stored([missingName("S1", 2)]), affected, [
-    fixed(missingName("S1", 9), "D"),
+  const found = m.applyRecheck(stored([nameless("S1", 2)]), affected, [
+    fixed(nameless("S1", 9), "D"),
   ])
   assert.deepEqual(newValues(found), ["D"])
 })
@@ -625,6 +633,52 @@ test("a fix that needs the whole feed comes from a validation of the whole feed 
   const affected = ["S1", "s1", "s4"].map((id) => ({ kind: "stop", id }))
   assert.deepEqual(newValues(m.applyRecheck(before, affected, rows)), ["Main St", "S1", null])
   assert.deepEqual(newValues(m.replaceAllNotices(before, rows)), ["main st", "S2", "S4"])
+
+  // The other trips of a route are not in it either: where they go (a headsign), whether one needs the
+  // route's continuous pickup, and whether one stops at the parent that would become a station.
+  const headsign = (id, row) =>
+    notice(
+      "missing_recommended_field",
+      "WARNING",
+      { filename: "trips.txt", csvRowNumber: row, fieldName: "trip_headsign" },
+      { filename: "trips.txt", csvRowNumber: row, rowKey: { trip_id: id } },
+    )
+  const continuous = (id, row) =>
+    notice("forbidden_continuous_pickup_drop_off", "ERROR", {
+      routeCsvRowNumber: 2,
+      tripId: id,
+      stopTimeCsvRowNumber: row,
+      startPickupDropOffWindow: "08:00:00",
+      endPickupDropOffWindow: "09:00:00",
+    })
+  const parent = (id, row) =>
+    notice("wrong_parent_location_type", "ERROR", {
+      csvRowNumber: row,
+      stopId: id,
+      parentCsvRowNumber: 9,
+      parentStation: "P",
+      expectedLocationType: 1,
+    })
+  for (const [make, kind] of [
+    [headsign, "trip"],
+    [continuous, "trip"],
+    [parent, "stop"],
+  ]) {
+    const { code } = make("A", 2)
+    const report = stored([fixed(make("A", 2), "whole feed"), make("B", 3)])
+    const found = ["A", "B", "C"].map((id, i) => fixed(make(id, i + 2), "part of it"))
+    const ids = ["A", "B", "C"].map((id) => ({ kind, id }))
+    assert.deepEqual(
+      newValues(m.applyRecheck(report, ids, found)),
+      ["whole feed", null, null],
+      code,
+    )
+    assert.deepEqual(
+      newValues(m.replaceAllNotices(report, found)),
+      ["part of it", "part of it", "part of it"],
+      code,
+    )
+  }
 })
 
 test("a validation of the whole feed ends the marks of a report that lost its fixes", () => {

@@ -277,7 +277,7 @@ export default function FixReview({ fix, onSaved }: { fix?: string; onSaved: () 
   }
 
   const save = async () => {
-    if (!plan) return
+    if (!plan || savingRef.current) return
     savingRef.current = true
     setSaving(true)
     setSaveError(null)
@@ -344,7 +344,7 @@ export default function FixReview({ fix, onSaved }: { fix?: string; onSaved: () 
             </p>
           ) : waiting ? (
             <p role="status" className="text-sm text-muted-foreground" data-testid="fix-waiting">
-              Checking your last edit…
+              Bringing the validation report up to date…
             </p>
           ) : notices.length === 0 ? (
             <p className="text-sm" data-testid="fix-none">

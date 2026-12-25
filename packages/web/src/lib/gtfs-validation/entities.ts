@@ -389,11 +389,16 @@ const PLACE_FIELD =
 export const noticePlace = (row: NoticeRow): string | null => {
   const subjects = noticeSubjects(row)
   if (subjects.length === 0) return null
-  const fields = Object.entries(noticeFields(row))
-    .filter(([name]) => PLACE_FIELD.test(name))
-    .map(([name, value]) => JSON.stringify([name.replace(/[\dAB]$/, ""), value]))
-    .sort()
-  return JSON.stringify([row.code, subjects.map(entityKey).sort(), rowPosition(row), fields])
+  // The fields of each of its rows, by the end of their names: stopId1 goes with stopSequence1.
+  const rows = new Map<string, string[]>()
+  for (const [name, value] of Object.entries(noticeFields(row))) {
+    if (!PLACE_FIELD.test(name)) continue
+    const which = /[\dAB]$/.exec(name)?.[0] ?? ""
+    const field = JSON.stringify([name.slice(0, name.length - which.length), value])
+    rows.set(which, [...(rows.get(which) ?? []), field])
+  }
+  const places = [...rows.values()].map((fields) => JSON.stringify(fields.sort())).sort()
+  return JSON.stringify([row.code, subjects.map(entityKey).sort(), rowPosition(row), places])
 }
 
 // "stop S1", "trip T1", ...: how the app names a subject in text.

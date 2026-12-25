@@ -5,9 +5,10 @@
 //   tables have no column for), S2 one in stop_url (same_stop_and_route_url); ST2 is a station inside a
 //   station; R1's name repeats its short name and its text cannot be read on its color; R2's
 //   description is its short name; T1 has no headsign and T2 no arrival time at its first stop; W1 has
-//   a slope that stairs cannot have; service S3 ends before it starts and S5 runs only on dates. No fix
-//   for N1, a meter from S1 (stops_too_close names N1 first, the way the file does; once S1 is edited it
-//   comes first), and for ST3, a station without stops.
+//   a slope that stairs cannot have; service S5 runs only on dates. No fix for service S3, which ends
+//   before it starts (one of its dates can have the wrong year); N1, a meter from S1 (stops_too_close
+//   names N1 first, the way the file does; once S1 is edited it comes first); and ST3, a station
+//   without stops.
 // cellsFeedFiles: values that cannot be read (a decimal comma, times without seconds, dates with
 //   dashes, a color with a #, ...), so the validator skips the rules that read their files. It has a
 //   shapes.txt, which the validator asks for once every file parses.

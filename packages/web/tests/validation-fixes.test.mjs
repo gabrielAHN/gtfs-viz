@@ -458,6 +458,11 @@ test("a check compares which rows are duplicates, not the pairs the notices name
     "one group becomes two",
   )
   assert.deepEqual(
+    check([...trips("A", "B"), ...trips("C", "D")], [...trips("A", "C"), ...trips("B", "D")]),
+    { added: added("duplicate_trips", 2), alsoFixed: 2 },
+    "two groups swap a trip",
+  )
+  assert.deepEqual(
     check(trips("A", "B"), routes("Main", "A", "B")),
     { added: added("duplicate_route_name", 1), alsoFixed: 1 },
     "two codes do not make up for each other",
@@ -504,6 +509,21 @@ test("a check knows a pair of rows named the other way round", () => {
     fixed: 1,
     left: 0,
     added: [{ code: "stops_too_close", severity: "WARNING", count: 1 }],
+    alsoFixed: 1,
+  })
+  // The fields of one of the two rows stay together: here each stop is at the other's place.
+  const fast = (stopId1, stopSequence1, stopId2, stopSequence2) =>
+    row("fast_travel_between_consecutive_stops", {
+      tripId: "T1",
+      stopId1,
+      stopSequence1,
+      stopId2,
+      stopSequence2,
+    })
+  assert.deepEqual(check([fast("S1", 1, "S2", 2)], [fast("S2", 1, "S1", 2)]), {
+    fixed: 1,
+    left: 0,
+    added: [{ code: "fast_travel_between_consecutive_stops", severity: "WARNING", count: 1 }],
     alsoFixed: 1,
   })
 })

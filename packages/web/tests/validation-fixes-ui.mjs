@@ -6,7 +6,7 @@
 //   GTFS_VALIDATION_REPOSITORY=<staged repo> [GTFS_CHROMIUM=<exe>] \
 //     node packages/web/tests/validation-fixes-ui.mjs <new out dir>
 //
-// The feed is helpers/fixes-feed.mjs (17 notices, 13 with a fix, 13 edits), the page clock 2026-12-01.
+// The feed is helpers/fixes-feed.mjs (17 notices, 12 with a fix, 11 edits), the page clock 2026-12-01.
 //   1 the Validation page: Fix all with its count, "1 fixable" on the codes with a fix, a Fix link on the
 //     notices that have one and none on the others
 //   2 Fix (by keyboard) opens the Edits page: the notice, its fix, the problem next to what fixes it, the
@@ -16,7 +16,7 @@
 //     pair of close stops that names the edited stop first now is nothing new
 //   5 a link to a fix the report no longer has says so
 //   6 Fix all: every edit with its notice, Run validation, Save, an export with every edited file; the
-//     report keeps the 4 notices without a fix and has no Fix all; the Edits page's table says what
+//     report keeps the 5 notices without a fix and has no Fix all; the Edits page's table says what
 //     changed in a column it does not have
 //   7 a value edited in the app after the validation is not overwritten
 //   8 390 px wide: the problem and the fix of every edit are in view, no sideways scroll; the dark
@@ -68,8 +68,10 @@ const server = await createServer({
 
 const DAY = new Date(2026, 11, 1, 12, 0, 0)
 const MIXED = "mixed_case_recommended_field"
-const FIXABLE = 13
+const FIXABLE = 12
 const NOTICES = 17
+// One less than the notices: two are about the same empty arrival time.
+const EDITS = 11
 const result = { scenarios: [], errors: [], console: [] }
 let browser
 let page
@@ -212,7 +214,7 @@ try {
     assert.deepEqual(await edits(), ["stop S1 stops.txt | Stop Name | MAIN STREET | Main Street"])
     assert.equal(
       await review().getByTestId("fix-description").innerText(),
-      "Fix: Write the text in mixed case. Check how its names are spelled.",
+      "Fix: Write the text in mixed case. This is its likeliest spelling: check it.",
     )
     assert.equal(
       await review().getByTestId("fix-plan").innerText(),
@@ -302,7 +304,7 @@ try {
       `Fix ${FIXABLE - 1} notices`,
     )
     const rows = await edits()
-    assert.equal(rows.length, 12)
+    assert.equal(rows.length, EDITS - 1)
     assert.ok(
       rows.some((row) =>
         /^trip T2, sequence 1 stop_times\.txt \| Arrival \| empty \| 09:00:00 \| .*Missing trip edge/.test(
@@ -318,8 +320,8 @@ try {
       "a deleted row",
     )
     assert.deepEqual(
-      rows.filter((row) => row.startsWith("service S3")).map((row) => row.split(" | ")[1]),
-      ["Start Date", "End Date"],
+      rows.filter((row) => row.startsWith("route R1 ")).map((row) => row.split(" | ")[1]),
+      ["Route Long Name", "Route Text Color"],
       "a row's edits are in the order of its file's columns",
     )
     assert.equal(await review().getByTestId("fix-spelling").count(), 0, "no name to check")
@@ -330,11 +332,15 @@ try {
     await review().getByTestId("fix-check").waitFor({ timeout: 120_000 })
     assert.match(
       await review().getByTestId("fix-check").innerText(),
-      /^Validation no longer finds these 12 notices and finds nothing new\./,
+      new RegExp(
+        `^Validation no longer finds these ${FIXABLE - 1} notices and finds nothing new\\.`,
+      ),
     )
     await shot("6-checked")
     await review().getByRole("button", { name: "Save", exact: true }).click()
-    await review().getByRole("heading", { name: "Saved 12 edits" }).waitFor({ timeout: 60_000 })
+    await review()
+      .getByRole("heading", { name: `Saved ${EDITS - 1} edits` })
+      .waitFor({ timeout: 60_000 })
     await review().getByTestId("fix-check").waitFor({ timeout: 120_000 })
     assert.equal(await review().getByTestId("fix-check").getAttribute("data-good"), "true")
     await shot("6-saved")
@@ -357,6 +363,7 @@ try {
     assert.deepEqual(left, [
       "missing_recommended_field",
       "missing_recommended_file",
+      "start_and_end_range_out_of_order",
       "stops_too_close",
       "unused_station",
     ])
@@ -541,7 +548,7 @@ try {
     assert.equal(await review().getByRole("button").count(), 0)
     await recheck("recheckFinished")
     await review().getByTestId("fix-edit").first().waitFor()
-    assert.equal((await edits()).length, FIXABLE)
+    assert.equal((await edits()).length, EDITS)
   })
 
   await scenario("11 the importer's report has no Fix", async () => {

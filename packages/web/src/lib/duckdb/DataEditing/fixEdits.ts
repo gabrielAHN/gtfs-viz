@@ -454,23 +454,39 @@ const splitDuplicates = (notices: readonly NoticeRow[]) => ({
   others: notices.filter((notice) => !duplicatePair(notice)),
 })
 
-// The duplicate notices of `some` whose rows are not duplicates of each other in `others`, one for
-// each row (or group) that joins another.
-const newDuplicates = (some: readonly NoticeRow[], others: readonly NoticeRow[]) => {
-  const groupOf = new Map<string, string>()
-  const group = (row: string) => {
-    let name = row
-    for (let next = groupOf.get(name); next !== undefined; next = groupOf.get(name)) name = next
-    if (name !== row) groupOf.set(row, name)
+// Groups that start as one member each. `join` puts two together and says whether they were apart.
+const joinedGroups = () => {
+  const parent = new Map<string, string>()
+  const group = (member: string) => {
+    let name = member
+    for (let next = parent.get(name); next !== undefined; next = parent.get(name)) name = next
+    if (name !== member) parent.set(member, name)
     return name
   }
-  const joins = (notice: NoticeRow) => {
-    const [first, later] = duplicatePair(notice)!.map(group)
-    if (first !== later) groupOf.set(later, first)
+  const join = (a: string, b: string) => {
+    const [first, later] = [group(a), group(b)]
+    if (first !== later) parent.set(later, first)
     return first !== later
   }
-  others.forEach(joins)
-  return some.filter(joins)
+  return { group, join }
+}
+
+const duplicateGroupsOf = (notices: readonly NoticeRow[]) => {
+  const groups = joinedGroups()
+  for (const notice of notices) groups.join(...duplicatePair(notice)!)
+  return groups.group
+}
+
+// The duplicate notices of `some` whose rows are not duplicates of each other in `others`: in each
+// group, one for each row (or group of `others`) that joins another there.
+const newDuplicates = (some: readonly NoticeRow[], others: readonly NoticeRow[]) => {
+  const now = duplicateGroupsOf(some)
+  const old = duplicateGroupsOf(others)
+  const met = joinedGroups()
+  return some.filter((notice) => {
+    const [first, later] = duplicatePair(notice)!
+    return met.join(`${now(first)}\n${old(first)}`, `${now(first)}\n${old(later)}`)
+  })
 }
 
 export const compareReports = (

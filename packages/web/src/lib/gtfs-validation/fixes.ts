@@ -143,21 +143,32 @@ export const fixEditsOf = (notice: NoticeRow): KeyedEdit[] | null => {
 export const isFixable = (notice: NoticeRow, leftOut: readonly string[]): boolean =>
   fixEditsOf(notice)?.every((edit) => !leftOut.includes(edit.filename)) ?? false
 
-// The codes whose fix reads the whole feed: an id is replaced by the only similar one, and names are
-// recased in the style of the feed's other names. A recheck of the edited rows does not have it all.
-const ONLY_SIMILAR_ID = "foreign_key_violation"
+// The codes whose fix can be a wrong answer from a part of the feed. A recheck has the edited rows and
+// what their rules read, not the other ids, nor the stop times of the other trips.
+const WRONG_FROM_A_PART: ReadonlySet<string> = new Set([
+  // An id is replaced by the only similar one.
+  "foreign_key_violation",
+  // A route loses its continuous pickup when no other trip of it needs one.
+  "forbidden_continuous_pickup_drop_off",
+  // A headsign comes from where the route's other trips go.
+  "missing_recommended_field",
+  // A parent becomes a station when no trip stops there.
+  "wrong_parent_location_type",
+])
+
+// With those whose fix only gets better with the whole feed: names are recased in the style of its
+// other names.
 const NEEDS_WHOLE_FEED: ReadonlySet<string> = new Set([
-  ONLY_SIMILAR_ID,
+  ...WRONG_FROM_A_PART,
   "mixed_case_recommended_field",
 ])
 
 const sameFix = (a: NoticeFix | undefined, b: NoticeFix | undefined) =>
   a === b || JSON.stringify(a) === JSON.stringify(b)
 
-// The fix of a notice only a recheck has. `partial`: the recheck read the edited rows and what they
-// need, not the whole feed, so an id that looks like the only similar one may not be.
+// The fix of a notice only a recheck has. `partial`: the recheck read a part of the feed.
 export const fixOfNew = (row: NoticeRow, partial: boolean): NoticeFix | undefined =>
-  partial && row.code === ONLY_SIMILAR_ID ? undefined : row.fix
+  partial && WRONG_FROM_A_PART.has(row.code) ? undefined : row.fix
 
 // A stored notice a recheck finds again, with the recheck's fix: the notice is the same, but what
 // fixes it may read other rows, which the edit changed. The stored object itself when nothing changed.
