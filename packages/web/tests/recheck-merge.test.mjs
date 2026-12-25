@@ -555,6 +555,28 @@ const fixed = (row, newValue) => ({
 })
 const newValues = (value) => value.outcome.notices.map((row) => row.fix?.edits[0].newValue ?? null)
 
+test("a trip's duplicate_trips groups are all of their trips", () => {
+  const duplicate = (first, later) =>
+    notice("duplicate_trips", "WARNING", {
+      csvRowNumber1: 2,
+      tripId1: first,
+      csvRowNumber2: 3,
+      tripId2: later,
+    })
+  const notices = [
+    duplicate("A", "B"),
+    duplicate("A", "C"),
+    duplicate("X", "Y"),
+    notice("block_trips_with_overlapping_stop_times", "ERROR", { tripIdA: "A", tripIdB: "Z" }),
+  ]
+  const groups = (...trips) => [...m.duplicateGroups(notices, trips)].sort()
+  assert.deepEqual(groups("A"), ["A", "B", "C"], "of the first trip")
+  assert.deepEqual(groups("C"), ["A", "B", "C"], "of a later one")
+  assert.deepEqual(groups("B", "Y"), ["A", "B", "C", "X", "Y"])
+  assert.deepEqual(groups("Z"), [], "only duplicate_trips has groups")
+  assert.deepEqual(groups(), [])
+})
+
 test("a notice found again takes the recheck's fix and stays what it was", () => {
   const before = stored([fixed(missingName("S1", 2), "B"), fixed(expired, "same")])
   const frozen = JSON.stringify(before)

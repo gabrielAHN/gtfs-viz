@@ -241,6 +241,44 @@ test("an import stops a running Validate again and drops the saves queued behind
   assert.deepEqual(m.getRecheckState(), { running: 0, lastError: null })
 })
 
+test("a save waits 15 s for its recheck, or until it is done", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  for (const [waitMs, resolvesFirst] of [
+    [undefined, true],
+    [null, false],
+  ]) {
+    let started
+    const begun = new Promise((resolve) => (started = resolve))
+    let finish
+    m.configureRecheckRunner(
+      (label, files, date) =>
+        new Promise((resolve) => {
+          finish = () => resolve({ ...complete([]), label, date })
+          started()
+        }),
+    )
+    m.setValidationStatus(stored([close("A", "B")]))
+    const before = m.getValidationStatus()
+    const pending = await m.recheckBefore(conn, { stops: ["A"] })
+    let resolved = false
+    const saving = m.recheckAfterSave(pending, waitMs).then(() => (resolved = true))
+    await begun
+    t.mock.timers.tick(14_999)
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(resolved, false)
+    t.mock.timers.tick(60_000)
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(resolved, resolvesFirst)
+    // Still running: the report is the one from before the save.
+    assert.equal(m.getValidationStatus(), before)
+    assert.equal(m.getRecheckState().running, 1)
+    finish()
+    await saving
+    await m.rechecksIdle()
+    assert.deepEqual(m.getValidationStatus().outcome.notices, [])
+  }
+})
+
 test("a stopped recheck marks the report it was about out of date, not failed", async () => {
   const seen = []
   let started

@@ -34,7 +34,7 @@ import {
   recheckLeftOut,
   validatedNotImported,
 } from "./leftOut"
-import { applyRecheck, replaceAllNotices } from "./recheckMerge"
+import { applyRecheck, duplicateGroups, replaceAllNotices } from "./recheckMerge"
 import type { RecheckRunner } from "./recheckRunner"
 import { getRecheckState, recheckFinished, recheckStarted } from "./recheckState"
 import { countNotices, summarize, type NoticeRow } from "./report"
@@ -326,11 +326,12 @@ const addAll = (set: Set<string>, values: Iterable<string | null | undefined>) =
 // The affected set A for a scope: every entity whose notices the edit can change. Worked out from
 // the gtfs extension's rules (sql/validate_rules_*.sql); a notice is replaced when one of its
 // subjects (entities.ts NOTICE_SUBJECTS) is in A, so A must hold, for every notice the edit can
-// change, at least one of its subjects. The rule families and why:
+// change, at least one of its subjects. `notices`: the report's now. The rule families and why:
 export const expandAffected = async (
   conn: any,
   scope: Scope,
   sources: Record<string, ExportSource>,
+  notices: readonly NoticeRow[],
 ): Promise<Context> => {
   const { seeds, before } = scope
   const after = await takeSnapshot(conn, seeds, sources)
@@ -388,6 +389,12 @@ export const expandAffected = async (
       addAll(blocks, snap.blocks)
     }
   }
+
+  // Its duplicates (duplicate_trips reports the trips of a group, same service and same stop times,
+  // against its first one): it can leave a group, join one, or become its first, as an edited row
+  // moves to the top of the export, and then the notices between the others change too. The trips of
+  // its groups in the report join here; the ones it equals now, with the context below.
+  addAll(A.trips, duplicateGroups(notices, seeds.trips))
 
   // A route: routes with the same names (duplicate_route_name reports a group's later rows against
   // its first; an edited row moves to the top of the export). When its type changes or it appears
@@ -535,19 +542,53 @@ export const expandAffected = async (
   // complete. stop_times: every row of A's trips, of their block mates
   // (block_trips_with_overlapping_stop_times pairs a trip of A with them) and of the trips that can
   // be duplicates of one of them (duplicate_trips: same service, same stop times; candidates share
-  // service, row count, first and last stop_id and the sums of their times), plus one row for each
-  // stop of A (stop_without_stop_time, location_with_unexpected_stop_time: is the stop used).
-  // shapes: the shapes of A and of A's trips.
+  // service, row count, first and last stop_id and the sums of their times), plus one trip through
+  // each stop of A (stop_without_stop_time, location_with_unexpected_stop_time: is the stop used).
+  // Whole trips: a part of one can equal a trip of A. shapes: the shapes of A and of A's trips.
   const full = new Set(A.trips)
   let contextTrips = 0
   if (A.trips.size && trips) {
-    const tripList = inList(A.trips)
-    const own = await rowsOf(
-      conn,
-      `SELECT DISTINCT trip_id, service_id, ${col(sources, "trips", "shape_id")} AS shape_id,
-              ${col(sources, "trips", "block_id")} AS block_id
-       FROM ${trips} t WHERE trip_id IN ${tripList}`,
-    )
+    const tripRows = (ids: Iterable<string>) =>
+      rowsOf(
+        conn,
+        `SELECT DISTINCT trip_id, service_id, ${col(sources, "trips", "shape_id")} AS shape_id,
+                ${col(sources, "trips", "block_id")} AS block_id
+         FROM ${trips} t WHERE trip_id IN ${inList(ids)}`,
+      )
+    const own = await tripRows(A.trips)
+    const services = clean(own.map((row) => text(row.service_id)))
+    if (services.length && stopTimes) {
+      const secs = (column: string) =>
+        `coalesce(TRY_CAST(split_part(${column}, ':', 1) AS BIGINT) * 3600 + TRY_CAST(split_part(${column}, ':', 2) AS BIGINT) * 60 + TRY_CAST(split_part(${column}, ':', 3) AS BIGINT), -1)`
+      const rows = await rowsOf(
+        conn,
+        `WITH cand AS (SELECT DISTINCT trip_id, service_id FROM ${trips} t WHERE service_id IN ${inList(services)}),
+         sig AS (
+           SELECT st.trip_id, count(*) AS n, min(st.stop_id) AS lo, max(st.stop_id) AS hi,
+                  sum(${secs("st.arrival_time")}) AS a, sum(${secs("st.departure_time")}) AS d
+           FROM ${stopTimes} st WHERE st.trip_id IN (SELECT trip_id FROM cand)
+           GROUP BY st.trip_id
+         ),
+         keyed AS (SELECT c.trip_id, c.service_id, s.n, s.lo, s.hi, s.a, s.d FROM cand c JOIN sig s USING (trip_id))
+         SELECT k.trip_id, bool_or(a.trip_id IN ${inList(seeds.trips)}) AS of_seed
+         FROM keyed k JOIN keyed a
+           ON a.service_id = k.service_id AND a.n = k.n AND a.lo IS NOT DISTINCT FROM k.lo
+          AND a.hi IS NOT DISTINCT FROM k.hi AND a.a = k.a AND a.d = k.d
+         WHERE a.trip_id IN ${inList(A.trips)} AND k.trip_id <> a.trip_id
+         GROUP BY k.trip_id`,
+      )
+      addAll(
+        full,
+        rows.map((row) => text(row.trip_id)),
+      )
+      const joining = clean(
+        rows.filter((row) => row.of_seed === true).map((row) => text(row.trip_id)),
+      ).filter((id) => !A.trips.has(id))
+      if (joining.length) {
+        addAll(A.trips, joining)
+        own.push(...(await tripRows(joining)))
+      }
+    }
     const shapes = new Set<string>()
     addAll(
       shapes,
@@ -564,30 +605,6 @@ export const expandAffected = async (
         mates.map((row) => text(row.trip_id)),
       )
     }
-    const services = clean(own.map((row) => text(row.service_id)))
-    if (services.length && stopTimes) {
-      const secs = (column: string) =>
-        `coalesce(TRY_CAST(split_part(${column}, ':', 1) AS BIGINT) * 3600 + TRY_CAST(split_part(${column}, ':', 2) AS BIGINT) * 60 + TRY_CAST(split_part(${column}, ':', 3) AS BIGINT), -1)`
-      const rows = await rowsOf(
-        conn,
-        `WITH cand AS (SELECT DISTINCT trip_id, service_id FROM ${trips} t WHERE service_id IN ${inList(services)}),
-         sig AS (
-           SELECT st.trip_id, count(*) AS n, min(st.stop_id) AS lo, max(st.stop_id) AS hi,
-                  sum(${secs("st.arrival_time")}) AS a, sum(${secs("st.departure_time")}) AS d
-           FROM ${stopTimes} st WHERE st.trip_id IN (SELECT trip_id FROM cand)
-           GROUP BY st.trip_id
-         ),
-         keyed AS (SELECT c.trip_id, c.service_id, s.n, s.lo, s.hi, s.a, s.d FROM cand c JOIN sig s USING (trip_id))
-         SELECT DISTINCT k.trip_id FROM keyed k JOIN keyed a
-           ON a.service_id = k.service_id AND a.n = k.n AND a.lo IS NOT DISTINCT FROM k.lo
-          AND a.hi IS NOT DISTINCT FROM k.hi AND a.a = k.a AND a.d = k.d
-         WHERE a.trip_id IN ${tripList} AND k.trip_id <> a.trip_id`,
-      )
-      addAll(
-        full,
-        rows.map((row) => text(row.trip_id)),
-      )
-    }
     contextTrips = full.size - A.trips.size
     addAll(shapes, A.shapes)
     return {
@@ -596,7 +613,7 @@ export const expandAffected = async (
       filter: { trips: [...full], markerStops: [...A.stops], shapes: [...shapes] },
     }
   }
-  // No trip of A: stop_times (and shapes, when A has none) would be empty or hold marker rows
+  // No trip of A: stop_times (and shapes, when A has none) would be empty or hold marker trips
   // only, and an empty file does not parse. One filler row (and its shape) of a trip whose route,
   // service, shape and first stop are not in A keeps both files parsing; the rules then say things
   // only about the filler, which the merge leaves out.
@@ -921,9 +938,10 @@ const validateAffected = async (
 ): Promise<StoredValidation> => {
   const leftOut = recheckLeftOut(start)
   const t1 = performance.now()
+  const storedRows = start.outcome.status === "complete" ? (start.outcome.notices ?? []) : []
   const { context, files, expanded } = await feed(async (conn) => {
     const sources = await exportSources(conn, start.leftOut ?? [])
-    const context = await expandAffected(conn, scope, sources)
+    const context = await expandAffected(conn, scope, sources, storedRows)
     const expanded = performance.now()
     return { context, files: await buildFeed(conn, context.filter, sources, leftOut), expanded }
   })
@@ -945,7 +963,6 @@ const validateAffected = async (
   const rows = withRowKeys(dropLeftOutNotices(outcome.notices, leftOut), files)
   stats.notices.sub = rows.length
   const affected = affectedRefs(context.affected)
-  const storedRows = start.outcome.status === "complete" ? (start.outcome.notices ?? []) : []
   if (parseGateHolds(storedRows, rows, affected)) {
     return keepingValidatedNotImported(start, (stored) => applyRecheck(stored, affected, rows))
   }
@@ -1209,10 +1226,14 @@ export const recheckBefore = async (conn: any, seeds: RecheckSeeds): Promise<Pen
 }
 
 // After a save's writes: recheck the affected entities, one recheck at a time (saves queued while
-// one runs join the next). Resolves when the recheck is merged, or after 15 s while it goes on in
-// the background. Never throws: a failed recheck keeps the stored notices and marks the report out
-// of date, as does a save the report cannot follow (its notices were not kept after a reload).
-export const recheckAfterSave = (pending: PendingRecheck | null | undefined): Promise<void> => {
+// one runs join the next). Resolves when the recheck is merged, or after `waitMs` while it goes on in
+// the background (null: no cap). Never throws: a failed recheck keeps the stored notices and marks
+// the report out of date, as does a save the report cannot follow (its notices were not kept after a
+// reload).
+export const recheckAfterSave = (
+  pending: PendingRecheck | null | undefined,
+  waitMs: number | null = RECHECK_SAVE_WAIT_MS,
+): Promise<void> => {
   if (!pending) return Promise.resolve()
   const stored = getValidationStatus()
   if (pending.epoch === null) {
@@ -1222,7 +1243,7 @@ export const recheckAfterSave = (pending: PendingRecheck | null | undefined): Pr
     return Promise.resolve()
   }
   if (!canRecheck(stored) || epochOf(stored) !== pending.epoch) return Promise.resolve()
-  return enqueue(pending)
+  return enqueue(pending, waitMs)
 }
 
 // Validate again (the Validation page, when the report is out of date): the whole edited feed, in
@@ -1298,10 +1319,7 @@ export const recheckSubjects = (conn: any, refs: readonly EntityRef[]): Promise<
 }
 
 // Queues a recheck. Resolves when it is merged, or after `waitMs` while it goes on (null: no cap).
-const enqueue = (
-  pending: PendingRecheck,
-  waitMs: number | null = RECHECK_SAVE_WAIT_MS,
-): Promise<void> => {
+const enqueue = (pending: PendingRecheck, waitMs: number | null): Promise<void> => {
   recheckStarted()
   let done = () => {}
   const finished = new Promise<void>((resolve) => {

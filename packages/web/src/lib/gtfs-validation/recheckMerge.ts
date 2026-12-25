@@ -136,6 +136,25 @@ export const replaceAllNotices = (
   return next
 }
 
+// The trips of the duplicate_trips groups that `trips` are in. Each notice of a group names its first
+// trip and one of the others.
+export const duplicateGroups = (
+  notices: readonly NoticeRow[],
+  trips: Iterable<string>,
+): Set<string> => {
+  const groups = new Map<string, Set<string>>()
+  for (const row of notices) {
+    if (row.code !== "duplicate_trips") continue
+    const ids = noticeSubjects(row).map((ref) => ref.id)
+    const group = groups.get(ids[0]) ?? new Set<string>()
+    for (const id of ids) group.add(id)
+    groups.set(ids[0], group)
+  }
+  const wanted = new Set(trips)
+  const found = [...groups.values()].filter((group) => [...group].some((id) => wanted.has(id)))
+  return new Set(found.flatMap((group) => [...group]))
+}
+
 const touches = (row: NoticeRow, affected: ReadonlySet<string>) =>
   noticeSubjects(row).some((ref) => affected.has(entityKey(ref)))
 
