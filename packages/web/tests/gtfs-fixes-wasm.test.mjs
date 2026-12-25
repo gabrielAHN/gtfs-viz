@@ -19,7 +19,8 @@
 //      edited export. The export may differ from the one before in the edits' cells only, and its trips
 //      keep their rows' order.
 // On one feed, a stop gets another name by hand instead: a headsign that was its name has no fix until
-// the whole feed is validated again. On another, a fix waits for an id that its file does not have.
+// the whole feed is validated again. On another, a fix waits for an id that its file does not have, and
+// on a third, for an id that two rows share.
 // A staged build without gtfs_validation_fixes() (gtfs before 1.2.0) must validate as before, with no
 // fixes.
 import assert from "node:assert/strict"
@@ -33,6 +34,7 @@ import {
   fixesFeedFiles,
   idsFeedFiles,
   rowsFeedFiles,
+  sharedIdsFeedFiles,
 } from "./helpers/fixes-feed.mjs"
 import { startWasmPage } from "./helpers/wasm-page.mjs"
 
@@ -51,17 +53,19 @@ import { FIX_KEY_COLUMNS, fixEditsOf, isFixable } from "@/lib/gtfs-validation/fi
 import { checkFixes, planFixes, saveFixes } from "@/lib/duckdb/DataEditing/fixEdits"
 import { mutationEditStationFn, revertEditRows } from "@/lib/duckdb/DataEditing/editingFn"
 import { mutationEditRouteFn } from "@/lib/duckdb/DataEditing/editRoutes"
-import { saveTripEdit } from "@/lib/duckdb/DataFetching/fetchRouteData"
+import {
+  fetchServiceTripStopTimesData, saveStopTimesEdits, saveTripEdit,
+} from "@/lib/duckdb/DataFetching/fetchRouteData"
 window.__app = {
   JSZip, setupGTFSData, importGTFSFromZip, buildFeed, memoryFeedRunner, configureRecheckRunner,
   rechecksIdle, revalidateAll, getValidationStatus, setValidationStatus, fixEditsOf, isFixable,
   checkFixes, planFixes, saveFixes, mutationEditStationFn, revertEditRows, mutationEditRouteFn,
-  saveTripEdit, FIX_KEY_COLUMNS,
+  saveTripEdit, saveStopTimesEdits, fetchServiceTripStopTimesData, FIX_KEY_COLUMNS,
 }
 `
 
 // The page side: everything below runs in Chromium.
-async function pageRun({ files, date, label, each, forms, byHand, ids }) {
+async function pageRun({ files, date, label, each, forms, byHand, ids, sharedIds }) {
   const app = window.__app
   const duckdb = await import("/duckdb/duckdb-browser.mjs")
   const worker = new Worker("/duckdb/duckdb-browser-eh.worker.js")
@@ -125,6 +129,10 @@ async function pageRun({ files, date, label, each, forms, byHand, ids }) {
     }
     if (ids) {
       result.ids = await ids_()
+      return result
+    }
+    if (sharedIds) {
+      result.sharedIds = await sharedIds_()
       return result
     }
 
@@ -391,6 +399,38 @@ async function pageRun({ files, date, label, each, forms, byHand, ids }) {
     return out
   }
 
+  // T1's headsign waits until T2 has one stop time for each stop_sequence. The trip page numbers the
+  // stop times it saves, which it does when one of them has another stop or time.
+  async function sharedIds_() {
+    const report = () => {
+      const { outcome, fixesDropped = false } = app.getValidationStatus()
+      const headsign = outcome.notices.find(
+        (row) => row.code === "missing_recommended_field" && row.rowKey?.trip_id === "T1",
+      )
+      return {
+        shared: outcome.notices.some((row) => row.code === "duplicate_key"),
+        fix: app.fixEditsOf(headsign)?.[0].newValue ?? null,
+        fixesDropped,
+      }
+    }
+    const out = { imported: report() }
+    const stops = await app.fetchServiceTripStopTimesData(conn, "T2")
+    await app.saveStopTimesEdits(
+      conn,
+      "T2",
+      stops.map((stop, i) => ({
+        ...stop,
+        stop_sequence: i + 1,
+        departure_time: stop.stop_id === "S1" ? "09:01:00" : stop.departure_time,
+      })),
+    )
+    await app.rechecksIdle()
+    out.edited = report()
+    await app.revalidateAll(conn)
+    out.validatedAgain = report()
+    return out
+  }
+
   // The forms save a whole row; the fixed columns they do not show stay. Revert drops a fix; its notice
   // comes back, a name's without a fix until the whole feed is validated. A value edited after the
   // validation is not overwritten.
@@ -445,6 +485,7 @@ const feeds = async () => {
       { name: "fixes", files: fixesFeedFiles(), date: FIXES_DATE, forms: true },
       { name: "an edit by hand", files: fixesFeedFiles(), date: FIXES_DATE, byHand: true },
       { name: "ids", files: idsFeedFiles(), date: FIXES_DATE, ids: true },
+      { name: "shared ids", files: sharedIdsFeedFiles(), date: FIXES_DATE, sharedIds: true },
       // Its name in capitals gets a fix once the save has made every row readable.
       {
         name: "cells",
@@ -512,6 +553,7 @@ test("every fix the app offers clears its notice", { skip, timeout: 3_600_000 },
           forms: feed.forms === true,
           byHand: feed.byHand === true,
           ids: feed.ids === true,
+          sharedIds: feed.sharedIds === true,
         })
       } finally {
         await close()
@@ -524,6 +566,14 @@ test("every fix the app offers clears its notice", { skip, timeout: 3_600_000 },
         assert.deepEqual(result.fixable, [], "no fixes without gtfs_validation_fixes()")
         assert.ok(result.notices.length > 0, "the feed is validated all the same")
         t.diagnostic("the staged gtfs build has no gtfs_validation_fixes(): no fixes, as expected")
+        return
+      }
+      if (result.sharedIds) {
+        assert.deepEqual(result.sharedIds, {
+          imported: { shared: true, fix: null, fixesDropped: false },
+          edited: { shared: false, fix: null, fixesDropped: true },
+          validatedAgain: { shared: false, fix: "Third Stop", fixesDropped: false },
+        })
         return
       }
       if (!env.GTFS_FIXES_FEEDS) assert.ok(result.fixable.length > 0, "the feed has fixes")

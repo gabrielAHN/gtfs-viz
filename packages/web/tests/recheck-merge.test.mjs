@@ -756,41 +756,41 @@ test("after an edit by hand, a fix that needs the whole feed waits for a validat
   assert.equal("fixesDropped" in gone, false)
 })
 
-test("an id that is no longer unknown can bring back the fixes that waited for it", () => {
-  const unknown = (trip, parentFilename) =>
+test("an id that is no longer unknown or shared can bring back the fixes that waited for it", () => {
+  const unknown = (parentFilename) =>
     notice(
       "foreign_key_violation",
       "ERROR",
       { childFilename: "trips.txt", csvRowNumber: 2, fieldValue: "r1", parentFilename },
-      { filename: "trips.txt", csvRowNumber: 2, rowKey: { trip_id: trip } },
+      { filename: "trips.txt", csvRowNumber: 2, rowKey: { trip_id: "T1" } },
     )
-  const headsign = (id, row) =>
-    notice(
-      "missing_recommended_field",
-      "WARNING",
-      { filename: "trips.txt", csvRowNumber: row, fieldName: "trip_headsign" },
-      { filename: "trips.txt", csvRowNumber: row, rowKey: { trip_id: id } },
-    )
+  // Two stop times of T1 with one stop_sequence.
+  const shared = notice("duplicate_key", "ERROR", {
+    filename: "stop_times.txt",
+    fieldName1: "trip_id,stop_sequence",
+    fieldValue1: "T1,2",
+  })
+  // T2 is of T1's route, or of the one T1 can be of now. The recheck is not about T2.
+  const headsign = notice(
+    "missing_recommended_field",
+    "WARNING",
+    { filename: "trips.txt", csvRowNumber: 3, fieldName: "trip_headsign" },
+    { filename: "trips.txt", csvRowNumber: 3, rowKey: { trip_id: "T2" } },
+  )
   const marked = (rows, again, keepFixes) => {
     const affected = [{ kind: "trip", id: "T1" }]
     return m.applyRecheck(stored(rows), affected, again, keepFixes).fixesDropped ?? false
   }
-  // T2 is of the route that T1 can be of now. The recheck is not about T2.
-  for (const keepFixes of [true, false]) {
-    const route = unknown("T1", "routes.txt")
-    assert.equal(marked([route, headsign("T2", 3)], [], keepFixes), true)
-    assert.equal(marked([unknown("T1", "stops.txt"), headsign("T2", 3)], [], keepFixes), true)
-    // The id is still unknown, no fix waits for a service, and no notice is left that waits.
-    assert.equal(marked([route, headsign("T2", 3)], [route], keepFixes), false)
-    const service = unknown("T1", "calendar.txt or calendar_dates.txt")
-    assert.equal(marked([service, headsign("T2", 3)], [], keepFixes), false)
-    const nameless = notice("missing_stop_name", "ERROR", { csvRowNumber: 4, stopId: "S1" })
-    assert.equal(marked([route, nameless], [], keepFixes), false)
+  for (const id of [unknown("routes.txt"), unknown("stops.txt"), unknown("trips.txt"), shared]) {
+    for (const keepFixes of [true, false]) {
+      assert.equal(marked([id, headsign], [], keepFixes), true)
+      assert.equal(marked([id, headsign], [id], keepFixes), false, "still unknown or shared")
+      assert.equal(marked([id], [], keepFixes), false, "no notice is left")
+    }
+    assert.equal(marked([id, fixed(headsign, "X")], [], true), false, "it has its fix")
   }
-  assert.equal(
-    marked([unknown("T1", "routes.txt"), fixed(headsign("T2", 3), "X")], [], true),
-    false,
-  )
+  const service = unknown("calendar.txt or calendar_dates.txt")
+  assert.equal(marked([service, headsign], [], true), false, "no fix waits for a service")
 })
 
 test("a validation of the whole feed ends the marks of a report that lost its fixes", () => {

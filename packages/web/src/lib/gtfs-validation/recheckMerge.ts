@@ -1,7 +1,7 @@
 // The pure merge of a recheck into the stored validation (SPEC "Recheck semantics"): the stored
 // notices about the affected entities are replaced by the recheck's notices about them.
 import { entityKey, noticeSubjects, rowPosition, type EntityRef } from "./entities"
-import { canWaitForIds, fixOfNew, isUnknownId, lacksFix, withFixOf, withoutOldFix } from "./fixes"
+import { fixOfNew, holdsBackFixes, lacksFix, withFixOf, withoutOldFix } from "./fixes"
 import { countNotices, summarize, type NoticeRow } from "./report"
 import type { StoredValidation } from "./status"
 
@@ -159,8 +159,8 @@ const touches = (row: NoticeRow, affected: ReadonlySet<string>) =>
 // A fix that needs the whole feed is never the recheck's (fixOfNew). `keepFixes`: the edits were fixes
 // of the report, which change nothing its other fixes read. After an edit by hand such a fix goes from
 // every notice (withoutOldFix). The report then says that fixes may be missing (fixesDropped), as it
-// does when a new notice could have one, or when an id is no longer unknown and other notices can have
-// waited for that. Never mutates `stored`.
+// does when a new notice could have one, or when a notice is gone that the fixes of others can have
+// waited for (holdsBackFixes). Never mutates `stored`.
 export const applyRecheck = (
   stored: StoredValidation,
   affected: readonly EntityRef[],
@@ -176,11 +176,11 @@ export const applyRecheck = (
     rechecked,
   )
   let missing = false
-  let idFound = false
+  let released = false
   const kept = outcome.notices.flatMap((row) => {
     const again = touches(row, keys) ? pair.again(row) : row
     if (!again) {
-      idFound ||= isUnknownId(row)
+      released ||= holdsBackFixes(row)
       return []
     }
     if (keepFixes) return [withFixOf(row, again, true)]
@@ -194,7 +194,7 @@ export const applyRecheck = (
     return next
   })
   const notices = [...kept, ...added]
-  missing ||= idFound && notices.some(canWaitForIds)
+  missing ||= released && notices.some((row) => !row.fix)
   const summary = summarize(notices)
   const next: StoredValidation = {
     ...stored,

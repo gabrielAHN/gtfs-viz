@@ -25,6 +25,8 @@
 // idsFeedFiles: ids that their file does not have. T3's route r1 can only be R1, and until it is, R1 may
 //   have a trip that goes elsewhere: T1 has no headsign, and no fix for that. A stop time of t9, which
 //   can be T9 or a trip that is missing: T9 goes past midnight, and has no fix for its times.
+// sharedIdsFeedFiles: two stop times of T2 with one stop_sequence. If the wrong one is S4's, T2 shows
+//   Old Orchard and ends at S3, as T1 does: T1 has no headsign, and no fix for that.
 const csv = (header, rows) =>
   [header, ...rows]
     .map((row) =>
@@ -221,6 +223,41 @@ export const idsFeedFiles = () => ({
       ["T9", "23:50:00", "23:50:00", "S1", "1"],
       ["T9", "00:20:00", "00:20:00", "S4", "2"],
       ["t9", "00:40:00", "00:40:00", "S2", "3"],
+    ],
+  ),
+  "calendar.txt": calendar([["SV", ...every("1"), "20260101", "20271231"]]),
+})
+
+export const sharedIdsFeedFiles = () => ({
+  "agency.txt": AGENCY,
+  "stops.txt": csv(
+    ["stop_id", "stop_name", "stop_lat", "stop_lon"],
+    [
+      ["S1", "First Stop", "40.7500", "-73.9800"],
+      ["S2", "Second Stop", "40.7600", "-73.9700"],
+      ["S3", "Third Stop", "40.7700", "-73.9600"],
+      ["S4", "Old Orchard", "40.7800", "-73.9500"],
+    ],
+  ),
+  "routes.txt": csv(
+    ["route_id", "agency_id", "route_short_name", "route_long_name", "route_type"],
+    [["R1", "A", "1", "Main Street", "3"]],
+  ),
+  "trips.txt": csv(
+    ["route_id", "service_id", "trip_id", "trip_headsign"],
+    [
+      ["R1", "SV", "T1", ""],
+      ["R1", "SV", "T2", "Old Orchard"],
+    ],
+  ),
+  "stop_times.txt": csv(
+    ["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence"],
+    [
+      ["T1", "08:00:00", "08:00:00", "S1", "1"],
+      ["T1", "08:20:00", "08:20:00", "S3", "2"],
+      ["T2", "09:00:00", "09:00:00", "S1", "1"],
+      ["T2", "09:20:00", "09:20:00", "S3", "2"],
+      ["T2", "09:30:00", "09:30:00", "S4", "2"],
     ],
   ),
   "calendar.txt": calendar([["SV", ...every("1"), "20260101", "20271231"]]),
