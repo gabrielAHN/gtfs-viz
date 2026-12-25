@@ -377,6 +377,21 @@ export const noticeMentions = (row: NoticeRow): EntityRef[] => {
 
 export const entityKey = (ref: EntityRef): string => `${ref.kind}:${ref.id}`
 
+// The notice fields that say where a problem is: ids, places in a sequence, columns and files. The
+// others quote what rows hold, and an edit of one row changes what the notices about others quote: a
+// stop's name in fast_travel_between_far_stops.
+const PLACE_FIELD =
+  /Ids?[\dAB]?$|Sequence\d?$|[fF]ieldName\d?$|[fF]ilename$|^fieldValue\d$|^specifiedField$/
+
+// Where a notice's problem is: two notices of the same place are the same problem, whatever values
+// they quote. null when the notice names no entity.
+export const noticePlace = (row: NoticeRow): string | null => {
+  const subjects = noticeSubjects(row)
+  if (subjects.length === 0) return null
+  const fields = Object.entries(noticeFields(row)).filter(([name]) => PLACE_FIELD.test(name))
+  return JSON.stringify([row.code, subjects.map(entityKey).sort(), rowPosition(row), fields])
+}
+
 // "stop S1", "trip T1", ...: how the app names a subject in text.
 export const subjectLabel = (ref: EntityRef): string => `${ref.kind} ${ref.id}`
 

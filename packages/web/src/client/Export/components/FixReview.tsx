@@ -30,6 +30,7 @@ import {
 } from "@/lib/gtfs-validation/fixText"
 import { useValidationStatus } from "@/lib/gtfs-validation/status"
 import { cn } from "@/lib/utils"
+import ShowMore from "./ShowMore"
 
 const EDITS_PAGE_SIZE = 25
 
@@ -154,21 +155,12 @@ function EditsTable({ edits, codes }: { edits: readonly PlannedEdit[]; codes: bo
           </tbody>
         </table>
       </div>
-      {edits.length > visible.length && (
-        <div className="flex flex-wrap items-center gap-2">
-          <p className="text-xs text-muted-foreground" aria-live="polite">
-            {`Showing ${visible.length.toLocaleString()} of ${edits.length.toLocaleString()}`}
-          </p>
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-8"
-            onClick={() => setShown((count) => count + EDITS_PAGE_SIZE)}
-          >
-            {`Show ${EDITS_PAGE_SIZE} more`}
-          </Button>
-        </div>
-      )}
+      <ShowMore
+        shown={visible.length}
+        total={edits.length}
+        pageSize={EDITS_PAGE_SIZE}
+        onMore={() => setShown((count) => count + EDITS_PAGE_SIZE)}
+      />
     </div>
   )
 }

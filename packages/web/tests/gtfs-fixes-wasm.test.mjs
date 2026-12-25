@@ -15,14 +15,16 @@
 //      any recheck of the feed finds (the import keeps no value it could not read), and nothing may be
 //      saved.
 //   2. all of them at once (Fix all), validated and then saved: the report after the save must be the
-//      one the check announced, and equal to a full validation of the edited export.
+//      one the check announced, however long its recheck takes, and equal to a full validation of the
+//      edited export. The export may differ from the one before in the edits' cells only, and its trips
+//      keep their rows' order.
 // A staged build without gtfs_validation_fixes() (gtfs before 1.2.0) must validate as before, with no
 // fixes.
 import assert from "node:assert/strict"
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises"
 import { basename, join, resolve } from "node:path"
 import test from "node:test"
-import { cellsFeedFiles, FIXES_DATE, fixesFeedFiles } from "./helpers/fixes-feed.mjs"
+import { cellsFeedFiles, FIXES_DATE, fixesFeedFiles, rowsFeedFiles } from "./helpers/fixes-feed.mjs"
 import { startWasmPage } from "./helpers/wasm-page.mjs"
 
 const env = process.env
@@ -36,7 +38,7 @@ import { buildFeed } from "@/lib/duckdb/DataExporting/subFeed"
 import { memoryFeedRunner } from "@/lib/gtfs-validation/recheckRunner"
 import { configureRecheckRunner, rechecksIdle } from "@/lib/gtfs-validation/recheck"
 import { getValidationStatus, setValidationStatus } from "@/lib/gtfs-validation/status"
-import { fixEditsOf, isFixable } from "@/lib/gtfs-validation/fixes"
+import { FIX_KEY_COLUMNS, fixEditsOf, isFixable } from "@/lib/gtfs-validation/fixes"
 import { checkFixes, planFixes, saveFixes } from "@/lib/duckdb/DataEditing/fixEdits"
 import { mutationEditStationFn, revertEditRows } from "@/lib/duckdb/DataEditing/editingFn"
 import { mutationEditRouteFn } from "@/lib/duckdb/DataEditing/editRoutes"
@@ -45,6 +47,7 @@ window.__app = {
   JSZip, setupGTFSData, importGTFSFromZip, buildFeed, memoryFeedRunner, configureRecheckRunner,
   rechecksIdle, getValidationStatus, setValidationStatus, fixEditsOf, isFixable, checkFixes,
   planFixes, saveFixes, mutationEditStationFn, revertEditRows, mutationEditRouteFn, saveTripEdit,
+  FIX_KEY_COLUMNS,
 }
 `
 
@@ -65,7 +68,10 @@ async function pageRun({ files, date, label, each, forms }) {
     await db.instantiate(`${location.origin}/duckdb/duckdb-eh.wasm`)
     await db.open({ allowUnsignedExtensions: true })
     conn = await db.connect()
+    // As the app's database is set up (context/duckdbConfig.tsx).
+    await conn.query("SET threads = 1")
     await conn.query("SET memory_limit = '3000MB'")
+    await conn.query("SET preserve_insertion_order = false")
     const zip = new app.JSZip()
     for (const [name, text] of Object.entries(files)) zip.file(name, text)
     const blob = await zip.generateAsync({ type: "blob", compression: "STORE" })
@@ -166,10 +172,19 @@ async function pageRun({ files, date, label, each, forms }) {
     let t0 = performance.now()
     result.all.check = await app.checkFixes(db, plan)
     result.all.checkMs = performance.now() - t0
+    // On the feed the forms are tried on, the recheck takes longer than the 15 s an edit form waits.
+    if (forms) {
+      app.configureRecheckRunner(async (...args) => {
+        await new Promise((resolve) => setTimeout(resolve, 16_000))
+        return runner(...args)
+      })
+    }
     t0 = performance.now()
     const { rechecked } = await app.saveFixes(db, conn, plan)
     result.all.saveMs = performance.now() - t0
     result.all.saved = await rechecked
+    result.all.recheckMs = performance.now() - t0 - result.all.saveMs
+    app.configureRecheckRunner(runner)
     await app.rechecksIdle()
     const after = app.getValidationStatus()
     result.all.outdated = after.outdated ?? null
@@ -177,6 +192,9 @@ async function pageRun({ files, date, label, each, forms }) {
     result.all.editRows = await editRows()
     const edited = await exported()
     result.all.exportChanged = Object.keys(edited).filter((k) => before[k] !== edited[k])
+    result.all.cells = changedCells(before, edited)
+    result.all.values = cellValues(edited, plan.edits)
+    result.all.moved = movedTrips(before["stop_times.txt"], edited["stop_times.txt"])
     result.all.full = (await validate(await app.buildFeed(conn, null))).notices.map(plain)
     // Planned again, there is nothing left to do.
     const again = await app.planFixes(conn, after.outcome.notices)
@@ -188,6 +206,95 @@ async function pageRun({ files, date, label, each, forms }) {
   } finally {
     await conn?.close()
     await db.terminate()
+  }
+
+  function parseCsv(text) {
+    const lines = [[]]
+    let value = ""
+    let quoted = false
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i]
+      if (quoted) {
+        if (c !== '"') value += c
+        else if (text[i + 1] === '"') value += text[i++]
+        else quoted = false
+      } else if (c === '"') quoted = true
+      else if (c === "," || c === "\n") {
+        lines.at(-1).push(value)
+        value = ""
+        if (c === "\n") lines.push([])
+      } else if (c !== "\r") value += c
+    }
+    if (value || lines.at(-1).length) lines.at(-1).push(value)
+    else lines.pop()
+    return lines
+  }
+
+  // The cells that differ between two exports, by the row's key: { filename, key, field, value }, without
+  // field and value for a row that is gone.
+  function changedCells(was, now) {
+    const changed = []
+    for (const [filename, text] of Object.entries(was)) {
+      if (text === now[filename]) continue
+      const keyColumns = app.FIX_KEY_COLUMNS[filename]
+      const [header, ...lines] = parseCsv(text)
+      const [newHeader, ...newLines] = parseCsv(now[filename])
+      if (!keyColumns || header.join() !== newHeader.join())
+        throw new Error(`${filename}: ${keyColumns ? "other columns" : "not a file of the fixes"}`)
+      const at = keyColumns.map((column) => header.indexOf(column))
+      const keyOf = (line) => at.map((i) => line[i]).join(" ")
+      const left = new Map(newLines.map((line) => [keyOf(line), line]))
+      if (left.size !== newLines.length) throw new Error(`${filename}: a key twice`)
+      for (const line of lines) {
+        const key = keyOf(line)
+        const edited = left.get(key)
+        left.delete(key)
+        if (!edited) changed.push({ filename, key })
+        else
+          header.forEach((field, i) => {
+            if (line[i] !== edited[i]) changed.push({ filename, key, field, value: edited[i] })
+          })
+      }
+      for (const key of left.keys()) changed.push({ filename, key, field: "added" })
+    }
+    return changed
+  }
+
+  // What an export has where the edits are, in the form of changedCells.
+  function cellValues(exported, edits) {
+    const files = new Map()
+    return edits.map(({ filename, key, field }) => {
+      if (!files.has(filename)) {
+        const [header, ...lines] = parseCsv(exported[filename])
+        const at = app.FIX_KEY_COLUMNS[filename].map((column) => header.indexOf(column))
+        files.set(filename, {
+          header,
+          lines: new Map(lines.map((line) => [at.map((i) => line[i]).join(" "), line])),
+        })
+      }
+      const { header, lines } = files.get(filename)
+      const id = Object.values(key).join(" ")
+      const line = lines.get(id)
+      return line
+        ? { filename, key: id, field, value: line[header.indexOf(field)] }
+        : { filename, key: id }
+    })
+  }
+
+  // The trips whose rows come in another order than before, or in more pieces.
+  function movedTrips(was, now) {
+    const trips = (text) => {
+      const [header, ...lines] = parseCsv(text)
+      const [trip, sequence] = ["trip_id", "stop_sequence"].map((name) => header.indexOf(name))
+      const found = new Map()
+      lines.forEach((line, i) => {
+        const pieces = lines[i - 1]?.[trip] === line[trip] ? "" : "| "
+        found.set(line[trip], `${found.get(line[trip]) ?? ""}${pieces}${line[sequence]} `)
+      })
+      return found
+    }
+    const before = trips(was)
+    return [...trips(now)].filter(([trip, rows]) => before.get(trip) !== rows)
   }
 
   // The forms save a whole row; the fixed columns they do not show stay. Revert drops a fix. A value
@@ -248,6 +355,7 @@ const feeds = async () => {
     return [
       { name: "fixes", files: fixesFeedFiles(), date: FIXES_DATE, forms: true },
       { name: "cells", files: cellsFeedFiles(), date: FIXES_DATE },
+      { name: "rows", files: rowsFeedFiles(), date: FIXES_DATE, each: 1 },
     ]
   const list = []
   for (const dir of env.GTFS_FIXES_FEEDS.split(":")) {
@@ -267,6 +375,9 @@ const count = (list) => {
   }
   return counts
 }
+// A cell as text, a number without its zeros (the export writes 40.75 for 40.7500).
+const cellText = ({ filename, key, field, value }) =>
+  [filename, key, field, value && !Number.isNaN(Number(value)) ? Number(value) : value].join(" | ")
 const missingFrom = (some, others) => {
   const left = count(others)
   return some
@@ -299,7 +410,7 @@ test("every fix the app offers clears its notice", { skip, timeout: 3_600_000 },
           files: feed.files,
           date: feed.date,
           label: `${feed.name}.zip`,
-          each: env.GTFS_FIXES_EACH ? Number(env.GTFS_FIXES_EACH) : null,
+          each: env.GTFS_FIXES_EACH ? Number(env.GTFS_FIXES_EACH) : (feed.each ?? null),
           forms: feed.forms === true,
         })
       } finally {
@@ -343,6 +454,20 @@ test("every fix the app offers clears its notice", { skip, timeout: 3_600_000 },
       assert.equal(all.outdated, null)
       assert.deepEqual(all.saved, all.check, "the save does what the check announced")
       assert.deepEqual(missingFrom(all.planned, all.stored).length, all.planned.length)
+      const planned = all.edits.map(({ filename, key, field, newValue }) =>
+        cellText({
+          filename,
+          key: Object.values(key).join(" "),
+          ...(field === null ? {} : { field, value: newValue ?? "" }),
+        }),
+      )
+      assert.deepEqual(all.values.map(cellText), planned, "the export has the edits")
+      assert.deepEqual(
+        all.cells.map(cellText).filter((cell) => !planned.includes(cell)),
+        [],
+        "nothing else changed in the export",
+      )
+      assert.deepEqual(all.moved, [], "the trips' rows stay in their order")
       t.diagnostic(
         `${result.notices.length} notices, ${result.fixable.length} with a fix, ${all.edits.length} edits, ${all.stored.length} notices left; ${all.exportChanged.join(", ")}`,
       )

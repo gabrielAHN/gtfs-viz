@@ -19,6 +19,7 @@
 //   7 a value edited in the app after the validation is not overwritten
 //   8 390 px wide: the problem and the fix of every edit are in view, no sideways scroll; the dark
 //     theme
+//   9 170 edits (longFeedFiles): the review and the lists of saved edits show a page at a time
 // Writes <out>/result.json and the screenshots.
 import assert from "node:assert/strict"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
@@ -36,7 +37,7 @@ const webRoot = fileURLToPath(new URL("..", import.meta.url))
 const { chromium } = await import("@playwright/test")
 const { createServer } = await import("vite")
 const { default: JSZip } = await import("jszip")
-const { fixesFeedFiles } = await import("./helpers/fixes-feed.mjs")
+const { fixesFeedFiles, longFeedFiles } = await import("./helpers/fixes-feed.mjs")
 
 const repo = httpServer(async (req, res) => {
   res.setHeader("Access-Control-Allow-Origin", "*")
@@ -128,7 +129,14 @@ const openCode = async (code) => {
   await page.getByTestId(`notices-${code}`).waitFor()
 }
 const fixLinks = (code) => page.getByTestId(`notices-${code}`).getByTestId("notice-fix")
-const importFeed = async () => {
+// The end of a list that shows a page of rows at a time. The page keeps the view it does not show.
+const showing = (list) =>
+  list
+    .getByText(/^Showing /)
+    .filter({ visible: true })
+    .innerText()
+const moreButton = (list) => list.getByRole("button", { name: /^Show \d+ more$/ })
+const importFeed = async (file = "fixes.zip") => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } })
   page = await context.newPage()
   page.on("pageerror", (error) => result.errors.push(String(error)))
@@ -139,16 +147,21 @@ const importFeed = async () => {
   await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/`)
   await page.getByRole("button", { name: "Choose file", exact: true }).waitFor({ timeout: 180_000 })
   await page.waitForTimeout(4000)
-  await page.locator('input[type="file"]').setInputFiles(join(outDir, "fixes.zip"))
+  await page.locator('input[type="file"]').setInputFiles(join(outDir, file))
   await page.waitForURL((url) => url.pathname !== "/", { timeout: 180_000 })
   await page.getByRole("button", { name: /^File/ }).waitFor({ timeout: 60_000 })
   await page.waitForTimeout(1500)
 }
 
 try {
-  const zip = new JSZip()
-  for (const [name, text] of Object.entries(fixesFeedFiles())) zip.file(name, text)
-  await writeFile(join(outDir, "fixes.zip"), await zip.generateAsync({ type: "nodebuffer" }))
+  for (const [file, files] of [
+    ["fixes.zip", fixesFeedFiles()],
+    ["long.zip", longFeedFiles()],
+  ]) {
+    const zip = new JSZip()
+    for (const [name, text] of Object.entries(files)) zip.file(name, text)
+    await writeFile(join(outDir, file), await zip.generateAsync({ type: "nodebuffer" }))
+  }
   await server.listen()
   browser = await chromium.launch({
     executablePath: env.GTFS_CHROMIUM || undefined,
@@ -330,6 +343,20 @@ try {
       ["Stop Description: Main Street → empty"],
     )
     await shot("6-table")
+
+    // A trip's stop times, as the feed has them and as they are now.
+    await page.getByRole("button", { name: "stop_times.txt" }).click()
+    await page.getByRole("button", { name: "Compare", exact: true }).first().click()
+    const changed = page.getByRole("row").filter({ hasText: "~" })
+    await changed.first().waitFor()
+    assert.deepEqual(
+      await changed.evaluateAll((rows) =>
+        rows.map((row) => [...row.cells].map((cell) => cell.textContent.trim()).join(" ")),
+      ),
+      ["~ 1 S3 — 09:00:00 ~ 1 S3 09:00:00 09:00:00"],
+      "the arrival time that was missing",
+    )
+    await shot("6-stop-times")
   })
 
   await scenario("7 a value edited since the validation is not overwritten", async () => {
@@ -392,6 +419,48 @@ try {
     await review().getByRole("button", { name: "Run validation" }).click()
     await review().getByTestId("fix-check").waitFor({ timeout: 120_000 })
     await shot("8-dark-fix-all")
+  })
+
+  await scenario("9 long lists show a page at a time", async () => {
+    await page.context().close()
+    await importFeed("long.zip")
+    await nav("/export?fix=all")
+    await review().getByTestId("fix-edit").first().waitFor()
+    assert.equal((await edits()).length, 25)
+    assert.equal(await showing(review()), "Showing 25 of 170")
+    await moreButton(review()).click()
+    assert.equal((await edits()).length, 50)
+    assert.equal(await showing(review()), "Showing 50 of 170")
+    await review().getByRole("button", { name: "Save", exact: true }).click()
+    await review().getByRole("heading", { name: "Saved 170 edits" }).waitFor({ timeout: 60_000 })
+    await review().getByTestId("fix-check").waitFor({ timeout: 120_000 })
+    assert.equal(await review().getByTestId("fix-check").getAttribute("data-good"), "true")
+    assert.equal(await editRows(), 110 + 60 * 3)
+
+    const stops = page.locator("section", {
+      has: page.getByRole("heading", { name: "Station and pathway changes (110)" }),
+    })
+    const views = () => stops.getByRole("link", { name: "View", exact: true }).count()
+    assert.equal(await views(), 100)
+    assert.equal(await showing(stops), "Showing 100 of 110")
+    await shot("9-by-category")
+    await moreButton(stops).click()
+    assert.equal(await views(), 110)
+    assert.equal(await showing(stops), "Showing 110 of 110")
+    assert.equal(await moreButton(stops).count(), 0, "no more to show")
+
+    await nav("/export?view=table")
+    const file = page.getByRole("button", { name: /^stop_times\.txt/ })
+    await file.click()
+    assert.match(await file.innerText(), /180 edits across 60 trips/)
+    const compare = page.getByRole("button", { name: "Compare", exact: true })
+    await compare.first().waitFor()
+    assert.equal(await compare.count(), 50)
+    assert.equal(await showing(page), "Showing 50 of 60")
+    await shot("9-by-table")
+    await moreButton(page).click()
+    assert.equal(await compare.count(), 60)
+    assert.equal(await showing(page), "Showing 60 of 60")
   })
 } catch (error) {
   result.failure = String(error?.stack || error)

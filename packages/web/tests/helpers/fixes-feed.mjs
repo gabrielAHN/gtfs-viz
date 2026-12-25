@@ -1,4 +1,4 @@
-// Two small GTFS feeds whose notices the app can fix (gtfs-fixes-wasm.test.mjs, validation-fixes-ui.mjs).
+// Four GTFS feeds whose notices the app can fix (gtfs-fixes-wasm.test.mjs, validation-fixes-ui.mjs).
 //
 // fixesFeedFiles: every value parses. S1 has two notices on its row (MAIN STREET:
 //   mixed_case_recommended_field; same_name_and_description_for_stop, in stop_desc, a column the Edit
@@ -9,6 +9,12 @@
 // cellsFeedFiles: values that cannot be read (a decimal comma, times without seconds, dates with
 //   dashes, a color with a #, ...), so the validator skips the rules that read their files. It has a
 //   shapes.txt, which the validator asks for once every file parses.
+// rowsFeedFiles: 7,228 stop times. DuckDB reads them 2,048 at a time and may pass on a part with few rows
+//   left after the next one, so a trip in two parts can come out in another order or in two pieces.
+//   LONG and the C trips have no arrival time at their first stop. LONG has 8 rows in the first part;
+//   KEPT, which has nothing to fix, has 12 in the third, where all the others are C's.
+// longFeedFiles: 170 fixes, more than the Edits page lists at once: 110 stops with their name in
+//   capitals and 60 trips without an arrival time at their first stop.
 const csv = (header, rows) =>
   [header, ...rows]
     .map((row) =>
@@ -113,6 +119,86 @@ export const fixesFeedFiles = () => ({
     ["S5", ...every("0"), "20260101", "20271231"],
   ]),
   "calendar_dates.txt": csv(["service_id", "date", "exception_type"], [["S5", "20261206", "1"]]),
+})
+
+const ROWS_TRIPS = [
+  ...Array.from({ length: 20 }, (_, i) => [`A${i}`, 102]),
+  ["LONG", 100],
+  ...Array.from({ length: 19 }, (_, i) => [`B${i}`, 102]),
+  ["KEPT", 30],
+  ...Array.from({ length: 21 }, (_, i) => [`C${i}`, 100]),
+  ...Array.from({ length: 10 }, (_, i) => [`D${i}`, 102]),
+]
+// 06:00:00 at the first stop, two minutes to the next.
+const rowsTime = (i) =>
+  `${String(6 + Math.floor(i / 30)).padStart(2, "0")}:${String((i % 30) * 2).padStart(2, "0")}:00`
+
+export const rowsFeedFiles = () => ({
+  "agency.txt": AGENCY,
+  "stops.txt": csv(
+    ["stop_id", "stop_name", "stop_lat", "stop_lon"],
+    Array.from({ length: 102 }, (_, i) => [
+      `S${i}`,
+      `Stop ${i}`,
+      (40 + i / 100).toFixed(4),
+      "-73.9800",
+    ]),
+  ),
+  "routes.txt": csv(
+    ["route_id", "agency_id", "route_short_name", "route_long_name", "route_type"],
+    [["R1", "A", "1", "Main Street", "3"]],
+  ),
+  "trips.txt": csv(
+    ["route_id", "service_id", "trip_id"],
+    ROWS_TRIPS.map(([trip]) => ["R1", "SV", trip]),
+  ),
+  "stop_times.txt": csv(
+    ["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence"],
+    ROWS_TRIPS.flatMap(([trip, stops]) =>
+      Array.from({ length: stops }, (_, i) => [
+        trip,
+        i === 0 && /^(LONG|C)/.test(trip) ? "" : rowsTime(i),
+        rowsTime(i),
+        `S${i}`,
+        String(i + 1),
+      ]),
+    ),
+  ),
+  "calendar.txt": calendar([["SV", ...every("1"), "20260101", "20271231"]]),
+})
+
+const LONG_WORDS =
+  "MAIN HARBOR UNION CHURCH FULTON BEDFORD MYRTLE PROSPECT ATLANTIC GRAND LINDEN".split(" ")
+
+export const longFeedFiles = () => ({
+  "agency.txt": AGENCY,
+  "stops.txt": csv(
+    ["stop_id", "stop_name", "stop_lat", "stop_lon"],
+    Array.from({ length: 110 }, (_, i) => [
+      `S${i}`,
+      `${LONG_WORDS[i % 11]} ${LONG_WORDS[Math.floor(i / 11)]} STREET`,
+      (40 + i / 100).toFixed(4),
+      "-73.9800",
+    ]),
+  ),
+  "routes.txt": csv(
+    ["route_id", "agency_id", "route_short_name", "route_long_name", "route_type"],
+    [["R1", "A", "1", "Main Street", "3"]],
+  ),
+  "trips.txt": csv(
+    ["route_id", "service_id", "trip_id", "trip_headsign"],
+    Array.from({ length: 60 }, (_, i) => ["R1", "SV", `T${i}`, "Harbor View"]),
+  ),
+  "stop_times.txt": csv(
+    ["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence"],
+    Array.from({ length: 60 }, (_, i) =>
+      ["00", "10", "20"].map((minute, at) => {
+        const time = `${String(6 + (i % 12)).padStart(2, "0")}:${minute}:00`
+        return [`T${i}`, at === 0 ? "" : time, time, `S${(i * 2 + at) % 110}`, String(at + 1)]
+      }),
+    ).flat(),
+  ),
+  "calendar.txt": calendar([["SV", ...every("1"), "20260101", "20271231"]]),
 })
 
 export const cellsFeedFiles = () => ({

@@ -5,6 +5,7 @@
 import { downloaded } from "@/lib/extensions"
 import { EXPORT_FILES, exportSources } from "@/lib/duckdb/DataExporting/subFeed"
 import { executeQuery, OTHER_FIELDS, toSqlString } from "@/lib/duckdb/QueryHelper"
+import { noticePlace } from "@/lib/gtfs-validation/entities"
 import { FIX_KEY_COLUMNS, fixEditsOf, type KeyedEdit } from "@/lib/gtfs-validation/fixes"
 import {
   recheckAfterSave,
@@ -66,8 +67,8 @@ const keyValues = (edit: KeyedEdit) => {
   return `${toSqlString(first)}, ${toSqlString(second)}`
 }
 
-const groupBy = <T>(items: Iterable<T>, keyOf: (item: T) => string): Map<string, T[]> => {
-  const groups = new Map<string, T[]>()
+const groupBy = <T, K>(items: Iterable<T>, keyOf: (item: T) => K): Map<K, T[]> => {
+  const groups = new Map<K, T[]>()
   for (const item of items) {
     const key = keyOf(item)
     const group = groups.get(key)
@@ -318,6 +319,8 @@ const saveFixesWrites = async (conn: any, edits: readonly KeyedEdit[]): Promise<
     )
     const wanted = `SELECT 1 FROM gtfs_viz_fix_cells c WHERE c.file = ${toSqlString(filename)} AND c.field IS NOT NULL`
     // stop_times: every row of the trip, unless the trip has edits already (then they are all there).
+    // In the file's order, which the export keeps (unsorted_stop_times); without ORDER BY the app's
+    // database gives the rows in any order (preserve_insertion_order is off).
     const tripRows = table === "stop_times"
     await conn.query(`
       INSERT INTO ${editTable} (row_id, ${copied.map(({ name }) => name).join(", ")}, status)
@@ -329,7 +332,8 @@ const saveFixesWrites = async (conn: any, edits: readonly KeyedEdit[]): Promise<
         AND NOT EXISTS (
           SELECT 1 FROM ${editTable} e
           WHERE ${tripRows ? "e.trip_id = b.trip_id" : `e.${file.mergeId} = b.${file.mergeId}`}
-        )`)
+        )
+      ORDER BY b.row_id`)
     const types = new Map(columns.map(({ name, type }) => [name, type]))
     const others: string[] = []
     for (const field of updatedFields(inFile)) {
@@ -394,7 +398,8 @@ export const fixSeeds = (edits: readonly KeyedEdit[]): RecheckSeeds | null => {
 
 // What a plan does to the validation report.
 export type FixCheck = {
-  // The plan's notices that the validation no longer finds, and those it still does.
+  // The plan's notices that the validation no longer finds, and those it still does, if with
+  // another value.
   fixed: number
   left: number
   // Notices the report does not have now and would have, by code.
@@ -431,17 +436,37 @@ const missingFrom = (some: readonly NoticeRow[], others: readonly NoticeRow[]) =
 
 const SEVERITY_ORDER = ["ERROR", "WARNING", "INFO"]
 
+// Codes that report each later row of a group against its first. The pairs they name change with the
+// first row (an edited row moves to the top of the export); only their number says that a duplicate
+// went or came.
+const GROUP_CODES = ["duplicate_route_name", "duplicate_trips"]
+
+const placeOf = (notice: NoticeRow) =>
+  GROUP_CODES.includes(notice.code) ? notice.code : noticePlace(notice)
+
 export const compareReports = (
   before: StoredValidation | null,
   after: StoredValidation | null,
   notices: readonly NoticeRow[],
 ): FixCheck => {
-  const gone = missingFrom(noticesOf(before), noticesOf(after))
+  const went = missingFrom(noticesOf(before), noticesOf(after))
+  // Those found again with other values neither went nor are new.
+  const again = new Set<NoticeRow>()
+  const wentAt = groupBy(went, placeOf)
+  const fresh = missingFrom(noticesOf(after), noticesOf(before)).filter((notice) => {
+    const place = placeOf(notice)
+    const same = place === null ? undefined : wentAt.get(place)?.pop()
+    if (same) again.add(same)
+    return !same
+  })
+  const gone = went.filter((notice) => !again.has(notice))
   const left = missingFrom(notices, gone).length
   const fixed = notices.length - left
-  const added = [
-    ...groupBy(missingFrom(noticesOf(after), noticesOf(before)), (notice) => notice.code),
-  ].map(([code, found]) => ({ code, severity: found[0].severity, count: found.length }))
+  const added = [...groupBy(fresh, (notice) => notice.code)].map(([code, found]) => ({
+    code,
+    severity: found[0].severity,
+    count: found.length,
+  }))
   added.sort(
     (a, b) =>
       SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity) ||
@@ -477,7 +502,8 @@ export const saveFixes = async (
   }
   await (await downloaded(conn)).refresh()
   notifyEditsChanged()
-  const recheck = pending ? recheckAfterSave(pending) : revalidateAll(conn)
+  // No cap on the wait: the page shows that it is checking, and then what the recheck found.
+  const recheck = pending ? recheckAfterSave(pending, null) : revalidateAll(conn)
   return {
     rechecked: recheck.then(() => {
       const after = getValidationStatus()

@@ -327,3 +327,111 @@ test("a check compares the notices one by one", () => {
     },
   )
 })
+
+test("a check knows a notice that quotes a fixed value", () => {
+  const report = (notices) => ({ outcome: { status: "complete", notices } })
+  const row = (code, filename, fields, rowKey) => ({
+    code,
+    severity: "WARNING",
+    filename,
+    csvRowNumber: null,
+    notice: JSON.stringify(fields),
+    ...(rowKey && { rowKey }),
+  })
+  const named = (value) =>
+    row(
+      "mixed_case_recommended_field",
+      "stops.txt",
+      { filename: "stops.txt", fieldName: "stop_name", fieldValue: value },
+      { stop_id: "S1" },
+    )
+  const fast = (stopName1, tripId = "T1", stopSequence1 = 1) =>
+    row("fast_travel_between_consecutive_stops", null, {
+      tripId,
+      stopSequence1,
+      stopId1: "S1",
+      stopName1,
+      speedKph: 700,
+    })
+  const planned = named("MAIN ST")
+  const check = (before, after) =>
+    m.compareReports(report([planned, ...before]), report(after), [planned])
+  const added = [{ code: "fast_travel_between_consecutive_stops", severity: "WARNING", count: 1 }]
+  assert.deepEqual(
+    check([fast("MAIN ST")], [fast("Main St")]),
+    { fixed: 1, left: 0, added: [], alsoFixed: 0 },
+    "the same trip and stops",
+  )
+  assert.deepEqual(
+    check([fast("MAIN ST")], [fast("Main St", "T2")]),
+    { fixed: 1, left: 0, added, alsoFixed: 1 },
+    "another trip",
+  )
+  assert.deepEqual(
+    check([fast("MAIN ST")], [fast("Main St", "T1", 5)]),
+    { fixed: 1, left: 0, added, alsoFixed: 1 },
+    "another place of the trip",
+  )
+  assert.deepEqual(
+    check([fast("MAIN ST")], [fast("Main St"), fast("Main St")]),
+    { fixed: 1, left: 0, added, alsoFixed: 0 },
+    "one more than before",
+  )
+  assert.deepEqual(
+    check([], [named("main st")]),
+    { fixed: 0, left: 1, added: [], alsoFixed: 0 },
+    "a fix whose own value is reported",
+  )
+})
+
+test("a check counts a group's notices, not the pairs they name", () => {
+  const report = (notices) => ({ outcome: { status: "complete", notices } })
+  const pair = (code, first, later) => ({
+    code,
+    severity: "WARNING",
+    filename: "trips.txt",
+    csvRowNumber: null,
+    notice: JSON.stringify({ first, later }),
+  })
+  const trips = (first, ...later) => later.map((id) => pair("duplicate_trips", first, id))
+  const planned = notice("missing_trip_edge", "stop_times.txt", 2)
+  const check = (before, after) =>
+    m.compareReports(report([planned, ...before]), report(after), [planned])
+  // A, the first trip of four, is no duplicate any more: B is now the first of three.
+  assert.deepEqual(check(trips("A", "B", "C", "D"), trips("B", "C", "D")), {
+    fixed: 1,
+    left: 0,
+    added: [],
+    alsoFixed: 1,
+  })
+  // The same trips in another order.
+  assert.deepEqual(check(trips("A", "B", "C"), trips("C", "A", "B")), {
+    fixed: 1,
+    left: 0,
+    added: [],
+    alsoFixed: 0,
+  })
+  // One more duplicate than before.
+  assert.deepEqual(check(trips("A", "B"), trips("C", "A", "B")), {
+    fixed: 1,
+    left: 0,
+    added: [{ code: "duplicate_trips", severity: "WARNING", count: 1 }],
+    alsoFixed: 0,
+  })
+  // Two codes do not make up for each other, and other codes are compared one by one.
+  assert.deepEqual(check(trips("A", "B"), [pair("duplicate_route_name", "A", "B")]), {
+    fixed: 1,
+    left: 0,
+    added: [{ code: "duplicate_route_name", severity: "WARNING", count: 1 }],
+    alsoFixed: 1,
+  })
+  assert.deepEqual(
+    check([pair("stops_too_close", "A", "B")], [pair("stops_too_close", "B", "C")]),
+    {
+      fixed: 1,
+      left: 0,
+      added: [{ code: "stops_too_close", severity: "WARNING", count: 1 }],
+      alsoFixed: 1,
+    },
+  )
+})
