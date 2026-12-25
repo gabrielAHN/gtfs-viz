@@ -1,7 +1,7 @@
 // The pure merge of a recheck into the stored validation (SPEC "Recheck semantics"): the stored
 // notices about the affected entities are replaced by the recheck's notices about them.
 import { entityKey, noticeSubjects, rowPosition, type EntityRef } from "./entities"
-import { fixOfNew, lacksFix, withFixOf, withoutOldFix } from "./fixes"
+import { canWaitForIds, fixOfNew, isUnknownId, lacksFix, withFixOf, withoutOldFix } from "./fixes"
 import { countNotices, summarize, type NoticeRow } from "./report"
 import type { StoredValidation } from "./status"
 
@@ -159,7 +159,8 @@ const touches = (row: NoticeRow, affected: ReadonlySet<string>) =>
 // A fix that needs the whole feed is never the recheck's (fixOfNew). `keepFixes`: the edits were fixes
 // of the report, which change nothing its other fixes read. After an edit by hand such a fix goes from
 // every notice (withoutOldFix). The report then says that fixes may be missing (fixesDropped), as it
-// does when a new notice could have one. Never mutates `stored`.
+// does when a new notice could have one, or when an id is no longer unknown and other notices can have
+// waited for that. Never mutates `stored`.
 export const applyRecheck = (
   stored: StoredValidation,
   affected: readonly EntityRef[],
@@ -175,9 +176,13 @@ export const applyRecheck = (
     rechecked,
   )
   let missing = false
+  let idFound = false
   const kept = outcome.notices.flatMap((row) => {
     const again = touches(row, keys) ? pair.again(row) : row
-    if (!again) return []
+    if (!again) {
+      idFound ||= isUnknownId(row)
+      return []
+    }
     if (keepFixes) return [withFixOf(row, again, true)]
     const next = withFixOf(withoutOldFix(row), again, true)
     missing ||= lacksFix(next, row, again)
@@ -189,6 +194,7 @@ export const applyRecheck = (
     return next
   })
   const notices = [...kept, ...added]
+  missing ||= idFound && notices.some(canWaitForIds)
   const summary = summarize(notices)
   const next: StoredValidation = {
     ...stored,

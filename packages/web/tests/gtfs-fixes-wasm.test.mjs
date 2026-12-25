@@ -19,7 +19,7 @@
 //      edited export. The export may differ from the one before in the edits' cells only, and its trips
 //      keep their rows' order.
 // On one feed, a stop gets another name by hand instead: a headsign that was its name has no fix until
-// the whole feed is validated again.
+// the whole feed is validated again. On another, a fix waits for an id that its file does not have.
 // A staged build without gtfs_validation_fixes() (gtfs before 1.2.0) must validate as before, with no
 // fixes.
 import assert from "node:assert/strict"
@@ -31,6 +31,7 @@ import {
   colorFeedFiles,
   FIXES_DATE,
   fixesFeedFiles,
+  idsFeedFiles,
   rowsFeedFiles,
 } from "./helpers/fixes-feed.mjs"
 import { startWasmPage } from "./helpers/wasm-page.mjs"
@@ -60,7 +61,7 @@ window.__app = {
 `
 
 // The page side: everything below runs in Chromium.
-async function pageRun({ files, date, label, each, forms, byHand }) {
+async function pageRun({ files, date, label, each, forms, byHand, ids }) {
   const app = window.__app
   const duckdb = await import("/duckdb/duckdb-browser.mjs")
   const worker = new Worker("/duckdb/duckdb-browser-eh.worker.js")
@@ -120,6 +121,10 @@ async function pageRun({ files, date, label, each, forms, byHand }) {
     if (!result.supported) return result
     if (byHand) {
       result.byHand = await byHand_()
+      return result
+    }
+    if (ids) {
+      result.ids = await ids_()
       return result
     }
 
@@ -349,6 +354,43 @@ async function pageRun({ files, date, label, each, forms, byHand }) {
     return out
   }
 
+  // T1's headsign waits until T3's route is known, which a fix does; the times of T9 wait for the stop
+  // time of t9, whose trip the app cannot change. Then T9's last stop gets another name.
+  async function ids_() {
+    const report = () => {
+      const { outcome, outdated = null, fixesDropped = false } = app.getValidationStatus()
+      const fixOf = (code, trip) => {
+        const notice = outcome.notices.find(
+          (row) =>
+            row.code === code &&
+            (row.rowKey?.trip_id === trip || JSON.parse(row.notice).tripId === trip),
+        )
+        return notice ? (app.fixEditsOf(notice)?.[0].newValue ?? null) : "no notice"
+      }
+      return {
+        route: fixOf("foreign_key_violation", "T3"),
+        headsign: fixOf("missing_recommended_field", "T1"),
+        time: fixOf("stop_time_with_arrival_before_previous_departure_time", "T9"),
+        fixesDropped,
+        outdated,
+      }
+    }
+    const out = { imported: report() }
+    const plan = await app.planFixes(conn, app.getValidationStatus().outcome.notices)
+    out.edits = plan.edits.map(({ filename, field, newValue }) => [filename, field, newValue])
+    await (
+      await app.saveFixes(db, conn, plan)
+    ).rechecked
+    await app.rechecksIdle()
+    out.saved = report()
+    await app.revalidateAll(conn)
+    out.validatedAgain = report()
+    await renameStop("S4", "New Orchard")
+    await app.rechecksIdle()
+    out.edited = report()
+    return out
+  }
+
   // The forms save a whole row; the fixed columns they do not show stay. Revert drops a fix; its notice
   // comes back, a name's without a fix until the whole feed is validated. A value edited after the
   // validation is not overwritten.
@@ -402,6 +444,7 @@ const feeds = async () => {
     return [
       { name: "fixes", files: fixesFeedFiles(), date: FIXES_DATE, forms: true },
       { name: "an edit by hand", files: fixesFeedFiles(), date: FIXES_DATE, byHand: true },
+      { name: "ids", files: idsFeedFiles(), date: FIXES_DATE, ids: true },
       // Its name in capitals gets a fix once the save has made every row readable.
       {
         name: "cells",
@@ -468,6 +511,7 @@ test("every fix the app offers clears its notice", { skip, timeout: 3_600_000 },
           each: env.GTFS_FIXES_EACH ? Number(env.GTFS_FIXES_EACH) : (feed.each ?? null),
           forms: feed.forms === true,
           byHand: feed.byHand === true,
+          ids: feed.ids === true,
         })
       } finally {
         await close()
@@ -488,6 +532,19 @@ test("every fix the app offers clears its notice", { skip, timeout: 3_600_000 },
           imported: { fix: "Old Orchard", fixesDropped: false, outdated: null },
           edited: { fix: null, fixesDropped: true, outdated: null },
           validatedAgain: { fix: "New Orchard", fixesDropped: false, outdated: null },
+        })
+        return
+      }
+      if (result.ids) {
+        const now = (route, headsign, fixesDropped) => {
+          return { route, headsign, time: null, fixesDropped, outdated: null }
+        }
+        assert.deepEqual(result.ids, {
+          imported: now("R1", null, false),
+          edits: [["trips.txt", "route_id", "R1"]],
+          saved: now("no notice", null, true),
+          validatedAgain: now("no notice", "Third Stop", false),
+          edited: now("no notice", null, true),
         })
         return
       }

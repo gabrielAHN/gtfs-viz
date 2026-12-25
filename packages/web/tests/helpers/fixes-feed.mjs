@@ -1,4 +1,4 @@
-// Five GTFS feeds whose notices the app can fix (gtfs-fixes-wasm.test.mjs, validation-fixes-ui.mjs).
+// Six GTFS feeds whose notices the app can fix (gtfs-fixes-wasm.test.mjs, validation-fixes-ui.mjs).
 //
 // fixesFeedFiles: every value parses. S1 has two notices on its row (MAIN STREET:
 //   mixed_case_recommended_field; same_name_and_description_for_stop, in stop_desc, a column the Edit
@@ -22,6 +22,9 @@
 //   KEPT, which has nothing to fix, has 12 in the third, where all the others are C's.
 // longFeedFiles: 170 fixes, more than the Edits page lists at once: 110 stops with their name in
 //   capitals and 60 trips without an arrival time at their first stop.
+// idsFeedFiles: ids that their file does not have. T3's route r1 can only be R1, and until it is, R1 may
+//   have a trip that goes elsewhere: T1 has no headsign, and no fix for that. A stop time of t9, which
+//   can be T9 or a trip that is missing: T9 goes past midnight, and has no fix for its times.
 const csv = (header, rows) =>
   [header, ...rows]
     .map((row) =>
@@ -175,6 +178,50 @@ export const rowsFeedFiles = () => ({
         String(i + 1),
       ]),
     ),
+  ),
+  "calendar.txt": calendar([["SV", ...every("1"), "20260101", "20271231"]]),
+})
+
+export const idsFeedFiles = () => ({
+  "agency.txt": AGENCY,
+  "stops.txt": csv(
+    ["stop_id", "stop_name", "stop_lat", "stop_lon"],
+    [
+      ["S1", "First Stop", "40.7500", "-73.9800"],
+      ["S2", "Second Stop", "40.7600", "-73.9700"],
+      ["S3", "Third Stop", "40.7700", "-73.9600"],
+      ["S4", "Old Orchard", "40.7800", "-73.9500"],
+    ],
+  ),
+  "routes.txt": csv(
+    ["route_id", "agency_id", "route_short_name", "route_long_name", "route_type"],
+    [
+      ["R1", "A", "1", "Main Street", "3"],
+      ["R2", "A", "2", "Night Owl", "3"],
+    ],
+  ),
+  "trips.txt": csv(
+    ["route_id", "service_id", "trip_id", "trip_headsign"],
+    [
+      ["R1", "SV", "T1", ""],
+      ["R1", "SV", "T2", "Second Stop"],
+      ["r1", "SV", "T3", "Second Stop"],
+      ["R2", "SV", "T9", "Old Orchard"],
+    ],
+  ),
+  "stop_times.txt": csv(
+    ["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence"],
+    [
+      ["T1", "08:00:00", "08:00:00", "S1", "1"],
+      ["T1", "08:20:00", "08:20:00", "S3", "2"],
+      ["T2", "09:00:00", "09:00:00", "S1", "1"],
+      ["T2", "09:10:00", "09:10:00", "S2", "2"],
+      ["T3", "10:00:00", "10:00:00", "S1", "1"],
+      ["T3", "10:10:00", "10:10:00", "S2", "2"],
+      ["T9", "23:50:00", "23:50:00", "S1", "1"],
+      ["T9", "00:20:00", "00:20:00", "S4", "2"],
+      ["t9", "00:40:00", "00:40:00", "S2", "3"],
+    ],
   ),
   "calendar.txt": calendar([["SV", ...every("1"), "20260101", "20271231"]]),
 })

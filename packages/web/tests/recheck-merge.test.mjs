@@ -756,6 +756,43 @@ test("after an edit by hand, a fix that needs the whole feed waits for a validat
   assert.equal("fixesDropped" in gone, false)
 })
 
+test("an id that is no longer unknown can bring back the fixes that waited for it", () => {
+  const unknown = (trip, parentFilename) =>
+    notice(
+      "foreign_key_violation",
+      "ERROR",
+      { childFilename: "trips.txt", csvRowNumber: 2, fieldValue: "r1", parentFilename },
+      { filename: "trips.txt", csvRowNumber: 2, rowKey: { trip_id: trip } },
+    )
+  const headsign = (id, row) =>
+    notice(
+      "missing_recommended_field",
+      "WARNING",
+      { filename: "trips.txt", csvRowNumber: row, fieldName: "trip_headsign" },
+      { filename: "trips.txt", csvRowNumber: row, rowKey: { trip_id: id } },
+    )
+  const marked = (rows, again, keepFixes) => {
+    const affected = [{ kind: "trip", id: "T1" }]
+    return m.applyRecheck(stored(rows), affected, again, keepFixes).fixesDropped ?? false
+  }
+  // T2 is of the route that T1 can be of now. The recheck is not about T2.
+  for (const keepFixes of [true, false]) {
+    const route = unknown("T1", "routes.txt")
+    assert.equal(marked([route, headsign("T2", 3)], [], keepFixes), true)
+    assert.equal(marked([unknown("T1", "stops.txt"), headsign("T2", 3)], [], keepFixes), true)
+    // The id is still unknown, no fix waits for a service, and no notice is left that waits.
+    assert.equal(marked([route, headsign("T2", 3)], [route], keepFixes), false)
+    const service = unknown("T1", "calendar.txt or calendar_dates.txt")
+    assert.equal(marked([service, headsign("T2", 3)], [], keepFixes), false)
+    const nameless = notice("missing_stop_name", "ERROR", { csvRowNumber: 4, stopId: "S1" })
+    assert.equal(marked([route, nameless], [], keepFixes), false)
+  }
+  assert.equal(
+    marked([unknown("T1", "routes.txt"), fixed(headsign("T2", 3), "X")], [], true),
+    false,
+  )
+})
+
 test("a validation of the whole feed ends the marks of a report that lost its fixes", () => {
   const before = { ...stored([missingName("S1", 2)]), fixesDropped: true }
   const rows = [fixed(missingName("S1", 2), "B")]

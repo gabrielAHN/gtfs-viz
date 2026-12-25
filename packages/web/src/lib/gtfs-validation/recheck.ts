@@ -22,6 +22,7 @@ import type { ValidationOutcome } from "./client"
 import {
   ROW_KEY_COLUMNS,
   entityKey,
+  noticeFields,
   noticeFilename,
   noticeSubjects,
   type EntityKind,
@@ -311,7 +312,8 @@ export type Affected = Record<
 export type Context = {
   affected: Affected
   filter: SubFeedFilter
-  // how many trips are in the sub-feed only as context (block mates, duplicate candidates)
+  // how many trips are in the sub-feed only as context (block mates, duplicate candidates, ids that can
+  // be one of A's written differently)
   contextTrips: number
 }
 
@@ -329,6 +331,27 @@ export const affectedRefs = (affected: Affected): EntityRef[] =>
 
 const addAll = (set: Set<string>, values: Iterable<string | null | undefined>) => {
   for (const value of values) if (value) set.add(value)
+}
+
+// An id without what a spreadsheet changes in it, as the gtfs extension compares ids (gtfs_vf_loose_id).
+const looseId = (id: string) =>
+  /^[0-9]+(\.0)?$/.test(id) ? id.replace(/\.0$/, "").replace(/^0+(?=.)/, "") : id.toLowerCase()
+
+// The ids in stop_times.txt that `parent` does not have, but that can be one of `ids` written
+// differently, by the report's foreign_key_violation notices. Their rows can be that trip's or stop's
+// too, so the extension works out no fix that they could make wrong: a recheck needs them to do the same.
+const otherForms = (
+  notices: readonly NoticeRow[],
+  parent: "trips.txt" | "stops.txt",
+  ids: ReadonlySet<string>,
+): Ids => {
+  const loose = new Set([...ids].map(looseId))
+  const values = notices.flatMap((row) => {
+    if (row.code !== "foreign_key_violation" || noticeFilename(row) !== "stop_times.txt") return []
+    const { parentFilename, fieldValue } = noticeFields(row)
+    return parentFilename === parent ? [text(fieldValue)] : []
+  })
+  return clean(values).filter((id) => loose.has(looseId(id)))
 }
 
 // The affected set A for a scope: every entity whose notices the edit can change. Worked out from
@@ -552,8 +575,10 @@ export const expandAffected = async (
   // be duplicates of one of them (duplicate_trips: same service, same stop times; candidates share
   // service, row count, first and last stop_id and the sums of their times), plus one trip through
   // each stop of A (stop_without_stop_time, location_with_unexpected_stop_time: is the stop used).
-  // Whole trips: a part of one can equal a trip of A. shapes: the shapes of A and of A's trips.
+  // Whole trips: a part of one can equal a trip of A. The same for the ids that can be a trip or a stop of
+  // A written differently (otherForms). shapes: the shapes of A and of A's trips.
   const full = new Set(A.trips)
+  const markerStops = [...A.stops, ...otherForms(notices, "stops.txt", A.stops)]
   let contextTrips = 0
   if (A.trips.size && trips) {
     const tripRows = (ids: Iterable<string>) =>
@@ -613,12 +638,13 @@ export const expandAffected = async (
         mates.map((row) => text(row.trip_id)),
       )
     }
+    addAll(full, otherForms(notices, "trips.txt", A.trips))
     contextTrips = full.size - A.trips.size
     addAll(shapes, A.shapes)
     return {
       affected: A,
       contextTrips,
-      filter: { trips: [...full], markerStops: [...A.stops], shapes: [...shapes] },
+      filter: { trips: [...full], markerStops, shapes: [...shapes] },
     }
   }
   // No trip of A: stop_times (and shapes, when A has none) would be empty or hold marker trips
@@ -652,7 +678,7 @@ export const expandAffected = async (
   return {
     affected: A,
     contextTrips,
-    filter: { trips: [...full], markerStops: [...A.stops], shapes: [...shapes], fillerTrip },
+    filter: { trips: [...full], markerStops, shapes: [...shapes], fillerTrip },
   }
 }
 

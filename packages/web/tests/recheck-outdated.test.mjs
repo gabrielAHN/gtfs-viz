@@ -388,3 +388,62 @@ test("a recheck queued just as the last one ends runs too", async () => {
     assert.equal(m.getRecheckState().running, 0)
   }
 })
+
+test("a recheck has the rows of ids that can be the edited trip or stop", async () => {
+  const unknown = (field, parentFilename, fieldValue, filename = "stop_times.txt") => ({
+    code: "foreign_key_violation",
+    severity: "ERROR",
+    filename,
+    csvRowNumber: 9,
+    notice: JSON.stringify({
+      childFieldName: field,
+      childFilename: filename,
+      csvRowNumber: 9,
+      fieldValue,
+      parentFieldName: field,
+      parentFilename,
+    }),
+  })
+  const notices = [
+    unknown("trip_id", "trips.txt", "t1"),
+    unknown("trip_id", "trips.txt", "t1"),
+    unknown("trip_id", "trips.txt", "0042"),
+    unknown("trip_id", "trips.txt", "t9"),
+    unknown("stop_id", "stops.txt", "s1"),
+    unknown("stop_id", "stops.txt", "7.0"),
+    unknown("stop_id", "stops.txt", "t2"),
+    unknown("trip_id", "trips.txt", "s2"),
+    unknown("parent_station", "stops.txt", "S1", "stops.txt"),
+    close("s1", "s2"),
+  ]
+  const source = (file, ...columns) => ({ file, columns, query: "SELECT 1" })
+  const sources = {
+    stops: source("stops.txt", "stop_id"),
+    trips: source("trips.txt", "trip_id"),
+    stop_times: source("stop_times.txt", "trip_id", "stop_id"),
+  }
+  const subFeed = async (seeds) => {
+    const none = { stops: [], trips: [], routes: [], services: [], shapes: [], pathways: [] }
+    const scope = { seeds: { ...none, ...seeds }, before: null }
+    const { filter, affected } = await m.expandAffected(conn, scope, sources, notices)
+    return [filter.trips, filter.markerStops, [...affected.trips], [...affected.stops]]
+  }
+  assert.deepEqual(await subFeed({ trips: ["T1", "42"] }), [
+    ["T1", "42", "t1", "0042"],
+    [],
+    ["T1", "42"],
+    [],
+  ])
+  assert.deepEqual(await subFeed({ stops: ["S1", "007"] }), [
+    [],
+    ["S1", "007", "s1", "7.0"],
+    [],
+    ["S1", "007"],
+  ])
+  assert.deepEqual(await subFeed({ trips: ["T2"], stops: ["S2"] }), [
+    ["T2"],
+    ["S2"],
+    ["T2"],
+    ["S2"],
+  ])
+})

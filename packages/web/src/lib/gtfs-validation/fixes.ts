@@ -2,7 +2,7 @@
 // out from the feed's own data. The validation client reads them with the notices and keeps each one
 // on its notice (NoticeRow.fix); the Edits page shows them and saves them (lib/duckdb/DataEditing/
 // fixEdits.ts). Rows are named by their primary key, never by their place in a file.
-import { noticeFilename } from "./entities"
+import { noticeFields, noticeFilename } from "./entities"
 import type { NoticeRow } from "./report"
 
 // One edit: a value to write, or a row to delete (field null).
@@ -182,6 +182,26 @@ export const withFixOf = (stored: NoticeRow, again: NoticeRow, partial: boolean)
 // it, so the edit may have changed that: the notice has none until the whole feed is validated.
 export const withoutOldFix = (row: NoticeRow): NoticeRow =>
   NEEDS_WHOLE_FEED.has(row.code) ? withFix(row, undefined) : row
+
+// Whether a notice says that an id of a route, a stop or a trip is not in its file.
+export const isUnknownId = (row: NoticeRow): boolean =>
+  row.code === "foreign_key_violation" &&
+  ["routes.txt", "stops.txt", "trips.txt"].includes(String(noticeFields(row).parentFilename))
+
+// The codes that have no fix while such an id can be the notice's trip, route or stop written
+// differently: its row can be one more of theirs (gtfs_vf_rows_known in the gtfs extension).
+const WAITS_FOR_IDS: ReadonlySet<string> = new Set([
+  "bidirectional_exit_gate",
+  "forbidden_continuous_pickup_drop_off",
+  "missing_recommended_field",
+  "station_with_parent_station",
+  "stop_time_with_arrival_before_previous_departure_time",
+  "trip_distance_exceeds_shape_distance",
+  "trip_distance_exceeds_shape_distance_below_threshold",
+  "wrong_parent_location_type",
+])
+
+export const canWaitForIds = (row: NoticeRow): boolean => !row.fix && WAITS_FOR_IDS.has(row.code)
 
 // Whether only a validation of the whole feed can tell the fix of `row`: it has none, but one of
 // `others`, the same notice before the recheck and in it, does.
