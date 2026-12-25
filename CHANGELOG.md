@@ -23,6 +23,7 @@ Notable changes to GTFS Viz: the web app, the docs site, `@gtfs-viz/duckdb-clien
 - After saving an edit to a trip that has duplicates, the report could keep a **Duplicate trips** notice that was gone, miss one that was there, or list a trip that only passes the same stops at the same times for a part of its way.
 - After an edit was saved, the report showed a stop whose coordinate cannot be read, such as `40,7500`, as a stop without a location. It now shows the value in the file until you give the stop a location.
 - A notice about a row that comes after a value with a line break had no **Open** link. After an edit was saved, its link could open another row.
+- An edit saved just as the last check of the report ended was not checked, and the page said **Checking…** until the next save.
 
 ## 2026-12-22
 
