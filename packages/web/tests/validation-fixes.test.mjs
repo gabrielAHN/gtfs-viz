@@ -118,7 +118,9 @@ test("a notice gets its fix when the app can make every edit of it", () => {
   const unread = notice("invalid_color", "routes.txt", 2)
   const elsewhere = notice("foreign_key_violation", "trips.txt", 9)
   const none = notice("unused_station", "stops.txt", 5)
-  const notices = [name, both, half, unread, elsewhere, none]
+  const idle = notice("service_has_no_active_day_of_the_week", "calendar.txt", 4)
+  const copy = notice("duplicate_key", "calendar.txt", 3)
+  const notices = [name, both, half, unread, elsewhere, none, idle, copy]
   const count = m.attachFixes(notices, [
     fixRow(name, "stops.txt", "stop_name", { stop_id: "S1" }),
     fixRow(both, "stops.txt", "stop_url", { stop_id: "S2" }),
@@ -129,11 +131,14 @@ test("a notice gets its fix when the app can make every edit of it", () => {
     // A row the validator could not read: known when it is the notice's own, by the notice's ids.
     fixRow(unread, "routes.txt", "route_color", null),
     fixRow(elsewhere, "stops.txt", "stop_name", null),
+    fixRow(idle, "calendar.txt", null, { service_id: "S1" }),
+    // Deleting service S2 would delete the row it is a copy of too.
+    fixRow(copy, "calendar.txt", null, { service_id: "S2" }),
   ])
-  assert.equal(count, 3)
+  assert.equal(count, 4)
   assert.deepEqual(
     notices.map((row) => row.fix?.edits.length ?? 0),
-    [1, 2, 0, 1, 0, 0],
+    [1, 2, 0, 1, 0, 0, 1, 0],
   )
   assert.deepEqual(both.fix.edits[1], {
     filename: "routes.txt",

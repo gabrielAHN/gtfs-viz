@@ -156,10 +156,11 @@ const touches = (row: NoticeRow, affected: ReadonlySet<string>) =>
 // numbers); the rest of the recheck's are dropped (file-level notices of the sub-feed, notices about
 // context rows). Recomputes summary and counts; keeps everything else.
 // A fix that reads more than the recheck did is never the recheck's (fixOfNew, withFixOf). `keepFixes`:
-// the edits were fixes of the report, which change nothing its other fixes read. After an edit by hand
-// such a fix goes from every notice. The report then says that fixes may be missing (fixesDropped), as it
-// does when a new notice could have one (mayLackFix), or when a notice is gone that the fixes of others
-// can have waited for (holdsBackFixes). Never mutates `stored`.
+// the edits were fixes of the report, and its other fixes hold whichever are made first. After an edit by
+// hand such a fix goes from every notice. The report then says that fixes may be missing (fixesDropped),
+// as it does when a new notice could have one (mayLackFix), or when a notice is gone that the fixes of
+// others can have waited for (holdsBackFixes). Not said: a trip can get the headsign that a fix gave
+// another trip with its stops. Never mutates `stored`.
 export const applyRecheck = (
   stored: StoredValidation,
   affected: readonly EntityRef[],

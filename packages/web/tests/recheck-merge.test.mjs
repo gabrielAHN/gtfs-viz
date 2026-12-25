@@ -909,6 +909,14 @@ test("a notice that never has a fix does not say that some may be missing", () =
       { service_id: "SV" },
       { startFieldName: "start_date", endFieldName: "end_date", entityId: "SV" },
     ),
+    // A boarding area's parent is a platform. Only a station is known by what is in it.
+    notice("wrong_parent_location_type", "ERROR", {
+      csvRowNumber: 2,
+      stopId: "S1",
+      parentCsvRowNumber: 3,
+      parentStation: "S2",
+      expectedLocationType: 0,
+    }),
   ]
   const affected = [
     { kind: "trip", id: "T1" },

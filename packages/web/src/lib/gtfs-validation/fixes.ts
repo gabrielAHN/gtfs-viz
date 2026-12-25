@@ -42,8 +42,8 @@ const STOP_TIMES_FIELDS: ReadonlySet<string> = new Set([
   "shape_dist_traveled",
 ])
 
-// Whether the app can make an edit. It cannot change a row's own id, a shape, or one of two rows with
-// the same id; only a calendar.txt row is deleted on its own.
+// Whether the app can make an edit. It cannot change a row's own id or a shape; only a calendar.txt row
+// is deleted on its own.
 export const canEditInApp = (filename: string, field: string | null): boolean => {
   const key = FIX_KEY_COLUMNS[filename]
   if (!key) return false
@@ -56,7 +56,8 @@ const text = (value: unknown): string | null =>
   value === null || value === undefined ? null : String(value)
 
 // Sets `fix` on the notices from rows of gtfs_validation_fixes() (FixRow). A notice gets a fix only
-// when the app can make every edit of it: half a fix fixes nothing.
+// when the app can make every edit of it: half a fix fixes nothing. Of two rows with one key it cannot
+// delete one, as it knows rows by their key.
 export type FixRow = {
   step: unknown
   code: unknown
@@ -84,7 +85,7 @@ export const attachFixes = (notices: readonly NoticeRow[], rows: readonly FixRow
   let fixed = 0
   for (const notice of notices) {
     const list = byNotice.get(noticeId(notice.code, notice.notice))
-    if (!list) continue
+    if (!list || notice.code === "duplicate_key") continue
     const edits: FixEdit[] = []
     for (const row of list) {
       const filename = text(row.filename) ?? ""
@@ -213,8 +214,8 @@ const withOldValues = (fix: NoticeFix, now: NoticeFix): NoticeFix => {
 // A stored notice a recheck finds again, or is not about (`again` is `stored`). It takes the recheck's
 // fix when that is known: the notice is the same, but what fixes it may read other rows, which the edit
 // changed. Otherwise it has none after an edit by hand, until the whole feed is validated, and keeps its
-// own after fixes, which change nothing that the report's other fixes read. The stored object itself when
-// nothing changed.
+// own after fixes: the extension gives a fix the same value whichever others are made first. The stored
+// object itself when nothing changed.
 export const withFixOf = (stored: NoticeRow, again: NoticeRow, source: FixSource): NoticeRow => {
   if (isKnownFrom(source, stored.code)) return withFix(stored, again.fix)
   if (source === "after an edit") return withFix(stored, undefined)
@@ -238,7 +239,7 @@ const FIXED_PARENTS = /^(calendar|routes|shapes|stops|trips)\.txt/
 // Whether a validation of the whole feed may find a fix of `row` that this one could not.
 export const mayLackFix = (row: NoticeRow, source: FixSource): boolean => {
   if (isKnownFrom(source, row.code)) return false
-  const { childFieldName, fieldName, parentFilename } = noticeFields(row)
+  const { childFieldName, expectedLocationType, fieldName, parentFilename } = noticeFields(row)
   const filename = noticeFilename(row) ?? ""
   switch (row.code) {
     case "foreign_key_violation":
@@ -247,6 +248,8 @@ export const mayLackFix = (row: NoticeRow, source: FixSource): boolean => {
       return fieldName === "trip_headsign"
     case "start_and_end_range_out_of_order":
       return filename === "stop_times.txt"
+    case "wrong_parent_location_type":
+      return Number(expectedLocationType) === 1
     default:
       return true
   }
