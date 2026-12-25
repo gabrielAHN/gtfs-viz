@@ -373,3 +373,18 @@ test("the report keeps the coordinates the import could not read when their noti
   await save({ stops: ["S1"] })
   assert.equal("unread" in kept(), false)
 })
+
+test("a recheck queued just as the last one ends runs too", async () => {
+  m.configureRecheckRunner(async () => complete([]))
+  // The queue takes a few steps from its last look for work to its end: queue one after each.
+  for (let steps = 0; steps < 12; steps++) {
+    m.setValidationStatus(stored([close("A", "B")]))
+    await m.revalidateAll(conn)
+    for (let step = 0; step < steps; step++) await null
+    const never = new Promise((resolve) => setTimeout(resolve, 2_000, "never ran").unref())
+    const ran = m.revalidateAll(conn).then(() => "ran")
+    assert.equal(await Promise.race([ran, never]), "ran", `${steps} steps after the last one`)
+    await m.rechecksIdle()
+    assert.equal(m.getRecheckState().running, 0)
+  }
+})

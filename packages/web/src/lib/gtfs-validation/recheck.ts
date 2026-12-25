@@ -1142,6 +1142,8 @@ const startDraining = () => {
   if (draining) return
   draining = drain().finally(() => {
     draining = null
+    // Queued after drain's last look for work.
+    if (queue.length || trials.length) startDraining()
   })
 }
 
