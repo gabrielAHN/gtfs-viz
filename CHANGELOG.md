@@ -4,6 +4,13 @@ Notable changes to GTFS Viz: the web app, the docs site, `@gtfs-viz/duckdb-clien
 
 [GTFS Tools](https://github.com/gabrielAHN/gtfs-tools) has its own changelog.
 
+## 2026-12-25
+
+### Added
+
+- **Fix** and **Fix all** on the Validation page. A notice the feed's own data can answer, such as a date written `2026-01-05`, a stop name in capitals or a slope on stairs, has a **Fix** button in its row, and its code says how many are fixable. **Fix** opens **Edits & Export** with the notice, the values now and the values that fix it; **Fix all** opens every fix at once. Nothing is saved yet: **Run validation** checks the feed with the edits and says whether the notices are gone and whether anything new comes up, and **Save** keeps the edits, which can be reverted and exported like any other. A value edited since the validation is not overwritten. It needs GTFS DuckDB 1.2.0.
+- **By table** on **Edits & Export**, an opened row also lists what a fix changed in columns the table does not have, such as a stop's description.
+
 ## 2026-12-22
 
 ### Changed

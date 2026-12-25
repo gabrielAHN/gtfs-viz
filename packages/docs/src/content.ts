@@ -241,6 +241,10 @@ export const parts: Part[] = [
               },
               {
                 type: "text",
+                text: "A notice has a **Fix** button when the feed's own data leaves one right answer, such as a date written `2026-01-05`, a stop name in capitals or a slope on stairs. It opens **Edits & Export** with the notice and the edits that fix it, each value now next to the new one, and saves nothing. **Run validation** validates the feed with those edits and says whether the notice is gone and whether anything new comes up. **Save** keeps them as edits like your own: they are in the export and can be reverted. **Fix all**, above the list of codes, does the same for every notice that has a fix. A value you edited after the validation is not overwritten; the page lists what it leaves.",
+              },
+              {
+                type: "text",
                 text: "When a zip fails to import (the import or table creation fails, the browser runs out of memory, there is no `stops.txt`, or the feed has no stations, stops or routes), the validation report opens with the reason, so you can see which GTFS problems broke it. **View validation report** opens it again.",
               },
               {
@@ -253,6 +257,7 @@ export const parts: Part[] = [
                   "When the work you chose may not fit the browser's memory, such as with the Paris example, the **Browser memory limit** prompt comes first. It has two columns of files: **GTFS Viz** (imported) and **Validation** (validated), and each gives an estimate of whether its files fit. You can validate files the viewer leaves out; an empty column means no import or no validation. **Recommended** ticks the files that fit; in the Validation column it leaves out `stop_times.txt` first, then `shapes.txt`, `trips.txt` and so on, until the estimate fits. After an edit, notices that need a file that was validated but not imported stay in the report, marked as possibly out of date, because they cannot be rechecked. The report and the Validation page list the files left out of the validation as not validated, and notices that only say they are missing are not shown.",
                   "Whether the browser can validate a feed comes from an estimate measured on real feeds, from the sizes of its files (`stop_times.txt` and `shapes.txt` count most); a device that reports less memory lowers it. A feed over it is not validated in the browser, and the Validation page names gtfs-tools instead; so does a validation that runs out of browser memory.",
                   "It needs GTFS DuckDB 1.1.0 or later. With an older build the Validation page says validation is not available, and the feed still imports.",
+                  "Fixes need GTFS DuckDB 1.2.0 or later. A fix in rows or columns the app does not edit, such as shapes, calendar dates and repeated ids, has no **Fix** button.",
                   "The gtfs-tools dashboard does not validate: run `gtfs-tools validate` there.",
                 ],
               },
@@ -303,7 +308,7 @@ export const parts: Part[] = [
                   [
                     "Validation",
                     "Report",
-                    "The validation report of the imported feed: counts by severity, notices by code, each with a preview of its rows and map and a link to the page that shows it, JSON and CSV downloads",
+                    "The validation report of the imported feed: counts by severity, notices by code, each with a preview of its rows and map and a link to the page that shows it, **Fix** and **Fix all**, JSON and CSV downloads",
                   ],
                 ],
               },
