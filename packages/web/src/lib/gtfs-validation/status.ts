@@ -4,7 +4,10 @@
 // edited parts and merges the result (recheck.ts). Kept in sessionStorage (the lifetime of
 // gtfs_data_initialized), so a reload keeps the report. Never throws.
 import { useSyncExternalStore } from "react"
+import type { UnreadCoordinate } from "@/lib/duckdb/DataExporting/subFeed"
 import { gtfsToolsCommand, type ValidationOutcome } from "./client"
+import { noticeFields, noticeFilename } from "./entities"
+import type { NoticeRow } from "./report"
 
 export type StoredValidation = {
   version: 1
@@ -26,6 +29,14 @@ export type StoredValidation = {
   validationOnly?: boolean
   // Restored without notices (too large for sessionStorage).
   noticesDropped?: boolean
+  // Fixes may be missing: the report was restored without them (the notices alone fit in
+  // sessionStorage), or an edit was rechecked and a fix needs the whole feed (recheckMerge.ts
+  // applyRecheck). Cleared by a validation of the whole edited feed (Validate again) or by the next
+  // import.
+  fixesDropped?: boolean
+  // The coordinates the import could not read, once their notices can be gone from the report
+  // (unreadCoordinates).
+  unread?: UnreadCoordinate[]
   // An edit was saved but its notices were not rechecked (the recheck failed, or the notices were
   // not kept after a reload), so notices about it may be stale. Cleared by a validation of the
   // whole edited feed (Validate again on the Validation page) or by the next import.
@@ -51,6 +62,15 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
 
 const isCount = (value: unknown) => typeof value === "number" && Number.isFinite(value)
+
+const isCoordinateField = (field: unknown): field is UnreadCoordinate["field"] =>
+  field === "stop_lat" || field === "stop_lon"
+
+const isUnreadCoordinate = (value: unknown): value is UnreadCoordinate =>
+  isObject(value) &&
+  typeof value.stopId === "string" &&
+  isCoordinateField(value.field) &&
+  typeof value.text === "string"
 
 const isOutcome = (value: unknown): value is ValidationOutcome => {
   if (!isObject(value)) return false
@@ -84,6 +104,11 @@ export const isStoredValidation = (value: unknown): value is StoredValidation =>
   if (!isOutcome(value.outcome)) return false
   if (value.skipped !== undefined && typeof value.skipped !== "boolean") return false
   if (value.noticesDropped !== undefined && typeof value.noticesDropped !== "boolean") return false
+  if (value.fixesDropped !== undefined && typeof value.fixesDropped !== "boolean") return false
+  const unread = value.unread
+  if (unread !== undefined && !(Array.isArray(unread) && unread.every(isUnreadCoordinate))) {
+    return false
+  }
   for (const list of [value.leftOut, value.notValidated]) {
     if (
       list !== undefined &&
@@ -169,32 +194,73 @@ const restore = (): StoredValidation | null => {
 // feed's 250,000 notices) only to be refused.
 export const MAX_STORED_NOTICE_CHARS = 5 * 1024 * 1024
 
-const noticeChars = (notices: { code: string; notice: string }[]) => {
+// What an edit of a notice's fix takes in JSON, about.
+const FIX_EDIT_CHARS = 150
+
+const noticeChars = (notices: NoticeRow[]) => {
   let chars = 0
-  for (const row of notices) chars += row.code.length + row.notice.length + 60
+  for (const row of notices) {
+    chars += row.code.length + row.notice.length + 60
+    chars += (row.fix?.edits.length ?? 0) * FIX_EDIT_CHARS
+  }
   return chars
 }
 
+const withoutFixes = (rows: NoticeRow[]): NoticeRow[] => rows.map(({ fix: _fix, ...row }) => row)
+
+const unreadCoordinate = (row: NoticeRow): UnreadCoordinate[] => {
+  if (row.code !== "invalid_float" || noticeFilename(row) !== "stops.txt") return []
+  const stopId = row.rowKey?.stop_id
+  const { fieldName: field, fieldValue: text } = noticeFields(row)
+  return stopId && typeof text === "string" && isCoordinateField(field)
+    ? [{ stopId, field, text }]
+    : []
+}
+
+// The coordinates the import could not read: only the first report's notices have them. A saved fix
+// takes its notice off the report, and Revert takes the coordinate away again.
+export const unreadCoordinates = ({ unread, outcome }: StoredValidation): UnreadCoordinate[] =>
+  unread ?? (outcome.status === "complete" ? (outcome.notices ?? []).flatMap(unreadCoordinate) : [])
+
+// `next`, a report made from `previous`, with the coordinates the import could not read.
+export const withUnreadOf = (
+  previous: StoredValidation,
+  next: StoredValidation,
+): StoredValidation => {
+  const unread = unreadCoordinates(previous)
+  return unread.length > 0 ? { ...next, unread } : next
+}
+
 // The full value stays in memory for this page. When sessionStorage is full, the stored copy drops
-// the notice list (the summary still fits); if even that fails, nothing is stored, so a reload never
-// shows an older feed's report.
+// the notices' fixes, then the notice list (the summary still fits); if even that fails, nothing is
+// stored, so a reload never shows an older feed's report.
 const persist = (value: StoredValidation | null) => {
   if (!value) {
     remove()
     return
   }
-  const tooLong =
-    value.outcome.status === "complete" &&
-    value.outcome.notices !== null &&
-    noticeChars(value.outcome.notices) > MAX_STORED_NOTICE_CHARS
-  if (!tooLong && write(value)) return
+  const fits = (stored: StoredValidation) =>
+    !(
+      stored.outcome.status === "complete" &&
+      stored.outcome.notices !== null &&
+      noticeChars(stored.outcome.notices) > MAX_STORED_NOTICE_CHARS
+    )
+  if (fits(value) && write(value)) return
   if (value.outcome.status === "complete" && value.outcome.notices !== null) {
+    if (value.outcome.notices.some((row) => row.fix)) {
+      const plain: StoredValidation = {
+        ...value,
+        outcome: { ...value.outcome, notices: withoutFixes(value.outcome.notices) },
+        fixesDropped: true,
+      }
+      if (fits(plain) && write(plain)) return
+    }
     const reduced: StoredValidation = {
       ...value,
       outcome: { ...value.outcome, notices: null },
       noticesDropped: true,
     }
-    if (write(reduced)) return
+    if (write(withUnreadOf(value, reduced))) return
   }
   remove()
 }

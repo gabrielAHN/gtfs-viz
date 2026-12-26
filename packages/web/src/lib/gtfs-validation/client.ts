@@ -4,6 +4,17 @@
 // removed when it ends, also on error and on cancel. UI-free, so tests drive it with a fake database.
 import { isLikelyDuckDBMemoryError } from "@/lib/gtfs-ingestion/memory"
 import { ROW_KEY_COLUMNS, noticeFields, noticeFilename, noticeSubjects } from "./entities"
+import {
+  FIX_KEY_COLUMNS,
+  attachFixes,
+  editedCells,
+  fixesOf,
+  type AppRow,
+  type EditedCells,
+  type FileRows,
+  type FixRow,
+} from "./fixes"
+import { rowsEndingOn } from "./fileRows"
 import { dropLeftOutNotices } from "./leftOut"
 import {
   countNotices,
@@ -95,6 +106,9 @@ export interface ValidationOptions {
   warn?: (message: string, detail?: string) => void
   signal?: AbortSignal
   onProgress?: (progress: ValidationProgress) => void
+  // With the notices: told the finished report before the notices' fixes are read (resolveFixes), so
+  // that a worker that fails on the fixes does not cost the report.
+  onReport?: (outcome: ValidationOutcome) => void
   // Runs before the extension is looked up, e.g. to load it into the database.
   prepare?: () => Promise<void>
   // Directory the feed's files are registered under; must be new and free of * ? [ characters.
@@ -371,13 +385,15 @@ export const rawRowAgrees = (notice: NoticeRow, row: Record<string, unknown>): b
   if (!("fieldValue" in fields) || fields.fieldValue === null || fields.fieldValue === undefined) {
     return false
   }
-  return value === String(fields.fieldValue)
+  // The validator trims a value before it reads it, and names the trimmed one.
+  return value.trim() === String(fields.fieldValue).trim()
 }
 
-// Phase 2: the rows phase 1 could not find are read from the feed's raw file with read_csv (the
-// header is row 1, so csv_row_number N is the (N-1)th data row). A row is taken only when it agrees
-// with its notice (rawRowAgrees); numbering that drifts (a multi-line value counted differently)
-// therefore gives no key, never a wrong one.
+// Phase 2: the rows phase 1 could not find are read from the feed's raw file with read_csv. The
+// validator numbers a row by the line it ends on, so csv_row_number N is the row after N - 2 rows and
+// line breaks in values (the header is line 1). read_csv skips blank lines, so after one it is a later
+// row. A row is taken only when it agrees with its notice (rawRowAgrees), but a later one with the same
+// value does too: attachFixes compares the row of a fix with the one on its line.
 async function rowKeysFromRawFile(
   conn: ValidationConnection,
   path: string,
@@ -394,7 +410,7 @@ async function rowKeysFromRawFile(
     const wanted = numbers.slice(at, at + ROW_KEY_CHUNK_SIZE).map((number) => number - 1)
     const result = rowsOf(
       await conn.query(
-        `SELECT n::VARCHAR AS n, to_json(t)::VARCHAR AS row FROM (SELECT row_number() OVER () AS n, * FROM read_csv(${sqlText(path)}, header = true, all_varchar = true, delim = ',', quote = '"', escape = '"', null_padding = true, strict_mode = false, parallel = false, nullstr = '${RAW_NULL}')) t WHERE n IN (${wanted.join(", ")})`,
+        `SELECT n::VARCHAR AS n, to_json(t)::VARCHAR AS row FROM (SELECT row_number() OVER () + sum(gtfs_viz_breaks) OVER (ROWS UNBOUNDED PRECEDING) AS n, * EXCLUDE (gtfs_viz_breaks) FROM (SELECT len(string_split(concat_ws('', *COLUMNS(*)), chr(10))) - 1 AS gtfs_viz_breaks, * FROM read_csv(${sqlText(path)}, header = true, all_varchar = true, delim = ',', quote = '"', escape = '"', null_padding = true, strict_mode = false, parallel = false, nullstr = '${RAW_NULL}'))) t WHERE n IN (${wanted.join(", ")})`,
       ),
     )
     for (const row of result) {
@@ -484,6 +500,122 @@ export async function resolveRowKeys(
       if (error instanceof CancelledError) throw error
       warn(error)
     }
+  }
+}
+
+// The rows of a file that the app finds by `ids` (keyText of fixes.ts), with the values of their `fields`.
+// The app's rows are the ones PRAGMA gtfs_import reads, so the file is read with its options, and with all of
+// its columns: a character that is not UTF-8, in any of them, loses its row, and a quote in the wrong place
+// ("12" B) loses the rows after it in a long file. The validator's rows do not tell: it reads some of those,
+// it drops others that it cannot read, and it trims the ids. The app does not, so a row " S1 " is never found,
+// nor is an S1 beside it.
+async function rowsByIds(
+  conn: ValidationConnection,
+  path: string,
+  filename: string,
+  { ids, fields }: EditedCells,
+): Promise<FileRows["rows"]> {
+  const keys = FIX_KEY_COLUMNS[filename]
+  const id = (textOf: (column: string) => string) =>
+    `concat_ws(',', ${keys
+      .map((column) =>
+        column === "stop_sequence" ? `coalesce(try_cast(${column} AS INTEGER), 0)` : textOf(column),
+      )
+      .join(", ")})`
+  const trimmed = (column: string) =>
+    `regexp_replace(${column}, '^[\\x00-\\x20]+|[\\x00-\\x20]+$', '', 'g')`
+  const read = (option = "") =>
+    conn.query(
+      `SELECT gtfs_viz_id, any_value(COLUMNS('(?i)^(${[...keys, ...fields].join("|")})$')), any_value(to_json(list_value(*COLUMNS(* EXCLUDE (gtfs_viz_raw_id, gtfs_viz_id)))))::VARCHAR AS gtfs_viz_cells FROM (SELECT ${id((column) => column)} AS gtfs_viz_raw_id, ${id(trimmed)} AS gtfs_viz_id, * FROM read_csv_auto(${sqlText(path)}, all_varchar = true, null_padding = true, quote = '"', ignore_errors = true${option})) WHERE gtfs_viz_id IN (SELECT unnest(from_json(${sqlText(JSON.stringify([...ids]))}, '["VARCHAR"]'))) GROUP BY gtfs_viz_id HAVING count(*) = 1 AND min(gtfs_viz_raw_id) = gtfs_viz_id`,
+    )
+  // Its parallel read fails on some line breaks in a value. A feed with one cannot be imported, but the app's
+  // export, which a recheck validates, has its own order of columns.
+  const rows = rowsOf(
+    await read().catch((error) => {
+      if (!/parallel/.test(errorText(error))) throw error
+      return read(", parallel = false")
+    }),
+  )
+  const lowerCase = (row: Record<string, unknown>) =>
+    Object.fromEntries(Object.entries(row).map(([column, value]) => [column.toLowerCase(), value]))
+  return new Map(
+    rows.map(({ gtfs_viz_id, gtfs_viz_cells, ...values }): [string, AppRow] => [
+      String(gtfs_viz_id),
+      { cells: JSON.parse(String(gtfs_viz_cells)), values: lowerCase(values) },
+    ]),
+  )
+}
+
+// Reads the notices' fixes (gtfs_validation_fixes, gtfs 1.2.0 on) and sets them on the notices, on
+// the validation connection before it closes. The files the app does not edit are left out, which
+// also skips the work of their fixes (shapes.txt needs the most). An older extension has no fixes;
+// any error leaves the notices without them (the notices of one file, when only its rows cannot be
+// read), is reported through `warn`, and never changes the outcome.
+export async function resolveFixes(
+  conn: ValidationConnection,
+  notices: NoticeRow[],
+  options: Pick<ValidationOptions, "signal" | "onProgress" | "warn"> & {
+    rawPath: (filename: string) => Promise<string | null>
+    rawFile: (filename: string) => Promise<Blob | null>
+  },
+  mode?: ValidationMode,
+): Promise<void> {
+  if (notices.length === 0) return
+  const warn = (error: unknown) =>
+    options.warn?.("Could not read the fixes of the validation notices:", errorText(error))
+  try {
+    const found = rowsOf(
+      await conn.query(
+        "SELECT 1 AS found FROM duckdb_functions() WHERE function_name = 'gtfs_validation_fixes' LIMIT 1",
+      ),
+    )
+    if (found.length === 0) return
+    options.onProgress?.({
+      stage: "notices",
+      percent: 98,
+      message: "Looking for notices that can be fixed",
+      mode,
+    })
+    const files = Object.keys(FIX_KEY_COLUMNS)
+    await conn.query(
+      `CREATE OR REPLACE TEMP TABLE gtfs_viz_fixes AS SELECT step, code, notice::VARCHAR AS notice, filename, csv_row_number, field, old_value, new_value, description FROM gtfs_validation_fixes() WHERE filename IN (${files.map(sqlText).join(", ")})`,
+    )
+    const rows: FixRow[] = []
+    for (const filename of files) {
+      if (options.signal?.aborted) throw new CancelledError()
+      const columns = FIX_KEY_COLUMNS[filename]
+      const key = columns.map((column) => `t.${quoteIdent(column)}::VARCHAR AS key_${column}`)
+      for (const row of rowsOf(
+        await conn.query(
+          `SELECT f.*, ${key.join(", ")} FROM gtfs_viz_fixes f LEFT JOIN ${rowTableName(filename)} t ON t.csv_row_number = f.csv_row_number WHERE f.filename = ${sqlText(filename)} ORDER BY f.step, f.csv_row_number, f.field`,
+        ),
+      )) {
+        const values = columns.map((column) => [column, idValue(row[`key_${column}`])] as const)
+        const known = values.every(([, value]) => value !== null)
+        rows.push({
+          ...(row as Omit<FixRow, "key">),
+          key: known ? (Object.fromEntries(values) as Record<string, string>) : null,
+        })
+      }
+    }
+    const fixes = fixesOf(notices, rows)
+    const edited = new Map<string, FileRows>()
+    for (const [filename, cells] of editedCells(fixes)) {
+      if (options.signal?.aborted) throw new CancelledError()
+      try {
+        const path = await options.rawPath(filename)
+        const file = await options.rawFile(filename)
+        if (!path || !file) continue
+        const rows = await rowsByIds(conn, path, filename, cells)
+        edited.set(filename, { rows, written: await rowsEndingOn(file, cells.lines) })
+      } catch (error) {
+        warn(error)
+      }
+    }
+    attachFixes(fixes, edited)
+  } catch (error) {
+    if (error instanceof CancelledError) throw error
+    warn(error)
   }
 }
 
@@ -701,37 +833,39 @@ export async function validateGTFSFeed(
         }
       }
     }
-    if (options.includeNotices && notices) {
-      // The validator's row tables live on this connection until it closes (finally below).
-      if (options.resolveRowKeys) {
-        // A feed file registered again for read_csv (the load sections dropped them to free
-        // memory); it is dropped with the others when the run ends.
-        const rawPath = async (filename: string) => {
-          if (!files.includes(filename)) return null
-          const path = `${prefix}/${filename}`
-          if (!registered.includes(path)) {
-            const data = useBlobs ? await feed.blob!(filename) : await feed.read(filename)
-            registered.push(path)
-            if (data instanceof Blob) await db.registerFileBlob!(path, data)
-            else
-              await db.registerFileBuffer(
-                path,
-                data instanceof Uint8Array ? data : new Uint8Array(data),
-              )
-          }
-          return path
-        }
-        await resolveRowKeys(
-          conn,
-          notices,
-          { signal, onProgress, warn: options.warn, rawPath },
-          mode,
-        )
-        checkCancelled()
+    const rawFiles = new Map<string, Blob>()
+    const rawFile = async (filename: string) => {
+      if (!files.includes(filename)) return null
+      let file = rawFiles.get(filename)
+      if (!file) {
+        file = useBlobs
+          ? await feed.blob!(filename)
+          : new Blob([(await feed.read(filename)) as BlobPart])
+        rawFiles.set(filename, file)
       }
+      return file
+    }
+    // The same file registered again for read_csv (the load sections dropped them to free memory); it is
+    // dropped with the others when the run ends.
+    const rawPath = async (filename: string) => {
+      const file = await rawFile(filename)
+      if (!file) return null
+      const path = `${prefix}/${filename}`
+      if (!registered.includes(path)) {
+        registered.push(path)
+        if (useBlobs) await db.registerFileBlob!(path, file)
+        else await db.registerFileBuffer(path, new Uint8Array(await file.arrayBuffer()))
+      }
+      return path
+    }
+    const reading = { signal, onProgress, warn: options.warn, rawPath, rawFile }
+    // The validator's row tables live on this connection until it closes (finally below).
+    if (options.includeNotices && notices && options.resolveRowKeys) {
+      await resolveRowKeys(conn, notices, reading, mode)
+      checkCancelled()
     }
 
-    return {
+    const outcome: ValidationOutcome = {
       ...base,
       status: "complete",
       mode,
@@ -739,6 +873,12 @@ export async function validateGTFSFeed(
       counts: countNotices(reported),
       notices: options.includeNotices ? notices : null,
     }
+    if (options.includeNotices && notices) {
+      options.onReport?.(outcome)
+      await resolveFixes(conn, notices, reading, mode)
+      checkCancelled()
+    }
+    return outcome
   } catch (error) {
     if (error instanceof CancelledError || signal?.aborted) {
       return { ...base, status: "cancelled", message: "Validation cancelled." }

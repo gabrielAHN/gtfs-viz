@@ -338,11 +338,11 @@ export const noticeSubjects = (row: NoticeRow): EntityRef[] => {
   return refs
 }
 
-// A position value as GTFS writes it. The import reads rowKey from the validator's typed rows
-// (stop_sequence 1, date 2026-12-01) and, for the rows the validator could not parse, from the CSV
-// text; a recheck always from the CSV text (" 01", 20261201). So only a value the validator parses
-// (an integer that fits its INTEGER column) is written the typed way; any other is left as text.
-const positionValue = (column: string, value: string | undefined): string => {
+// A position value as GTFS writes it. A rowKey comes from the validator's typed rows (stop_sequence 1,
+// date 2026-12-01) or, for a row the validator could not parse, from the CSV text (" 01", 20261201).
+// So only a value the validator parses (an integer that fits its INTEGER column) is written the typed
+// way; any other is left as text.
+export const positionValue = (column: string, value: string | undefined): string => {
   const text = (value ?? "").trim()
   if (column === "date") return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text.replace(/-/g, "") : text
   if (column.endsWith("_sequence") && /^[+-]?\d+$/.test(text)) {
@@ -376,6 +376,30 @@ export const noticeMentions = (row: NoticeRow): EntityRef[] => {
 }
 
 export const entityKey = (ref: EntityRef): string => `${ref.kind}:${ref.id}`
+
+// The notice fields that say where a problem is: ids, places in a sequence, columns and files. The
+// others quote what rows hold, and an edit of one row changes what the notices about others quote: a
+// stop's name in fast_travel_between_far_stops.
+const PLACE_FIELD =
+  /Ids?[\dAB]?$|Sequence\d?$|[fF]ieldName\d?$|[fF]ilename$|^fieldValue\d$|^specifiedField$/
+
+// Where a notice's problem is: two notices of the same place are the same problem, whatever values
+// they quote and whichever of two rows they name first (stopId1 and stopId2 are in the order of the
+// file, and an edited row moves to the top of the export). null when the notice names no entity.
+export const noticePlace = (row: NoticeRow): string | null => {
+  const subjects = noticeSubjects(row)
+  if (subjects.length === 0) return null
+  // The fields of each of its rows, by the end of their names: stopId1 goes with stopSequence1.
+  const rows = new Map<string, string[]>()
+  for (const [name, value] of Object.entries(noticeFields(row))) {
+    if (!PLACE_FIELD.test(name)) continue
+    const which = /[\dAB]$/.exec(name)?.[0] ?? ""
+    const field = JSON.stringify([name.slice(0, name.length - which.length), value])
+    rows.set(which, [...(rows.get(which) ?? []), field])
+  }
+  const places = [...rows.values()].map((fields) => JSON.stringify(fields.sort())).sort()
+  return JSON.stringify([row.code, subjects.map(entityKey).sort(), rowPosition(row), places])
+}
 
 // "stop S1", "trip T1", ...: how the app names a subject in text.
 export const subjectLabel = (ref: EntityRef): string => `${ref.kind} ${ref.id}`

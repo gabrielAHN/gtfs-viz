@@ -11,6 +11,7 @@ import {
 } from "@/lib/duckdb/DataEditing/deleteCascade"
 import { logger } from "@/lib/logger"
 import { notifyEditsChanged } from "@/lib/duckdb/DataEditing/editsState"
+import { keepOtherFields } from "@/lib/duckdb/DataEditing/otherFields"
 import type { RecheckSeeds } from "@/lib/gtfs-validation/recheck"
 import { markPersistedStopTimeEdits } from "@/lib/tripUtils"
 import { queryWithSpatial } from "@/lib/cli/nativeDuckDb"
@@ -501,6 +502,7 @@ const saveTripEditWrites = async (
   // The trip form edits the headsign, direction and shape; the trip's other columns are kept as the
   // trip has them now (its earlier edit, else the imported row), not written as NULL.
   let kept: Record<string, unknown> = {}
+  let restoreOtherFields = async () => {}
   if (!isNew) {
     const existing = await executeQuery(
       conn,
@@ -519,6 +521,7 @@ const saveTripEditWrites = async (
       )
       kept = imported[0] ?? {}
     }
+    restoreOtherFields = await keepOtherFields(conn, "EditTripsTable", "trip_id", data.trip_id)
     await conn.query(`DELETE FROM EditTripsTable WHERE trip_id = '${tid}'`)
   }
   const keep = (column: string) => formatSqlValue(kept[column] ?? null)
@@ -529,6 +532,7 @@ const saveTripEditWrites = async (
             ${keep("trip_short_name")}, ${data.direction_id != null ? Number(data.direction_id) : "NULL"}, ${keep("block_id")}, ${data.shape_id ? `'${data.shape_id.replace(/'/g, "''")}'` : "NULL"},
             ${keep("wheelchair_accessible")}, ${keep("bikes_allowed")}, '${status}')
   `)
+  await restoreOtherFields()
   await refreshMaterializedTable(conn, "TripsTable")
 }
 

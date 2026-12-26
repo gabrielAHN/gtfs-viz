@@ -74,7 +74,7 @@ test("a route with no colours gets the defaults, without #", async () => {
   assert.equal(bad.route_text_color, "ffffff")
 })
 
-test("the export strips a leading # from an Edit row's route colours", async () => {
+test("the export strips a leading # from the route colours that an edit changed", async () => {
   const { mergedExportQuery } = await load("src/lib/duckdb/QueryHelper.tsx")
   const routes = ["row_id", "route_id", "route_color", "route_text_color", "route_color_hex"]
   const edit = ["row_id", "route_id", "route_color", "route_text_color"]
@@ -92,11 +92,13 @@ test("the export strips a leading # from an Edit row's route colours", async () 
     mergeId: "route_id",
   })
   assert.deepEqual(columns, ["route_id", "route_color", "route_text_color"])
-  assert.match(query, /NULLIF\(LTRIM\(TRIM\(edt\.route_color\), '#'\), ''\) AS route_color/)
-  assert.match(
-    query,
-    /NULLIF\(LTRIM\(TRIM\(edt\.route_text_color\), '#'\), ''\) AS route_text_color/,
-  )
+  const flat = query.replace(/\s+/g, " ")
+  for (const column of ["route_color", "route_text_color"]) {
+    // One it did not change keeps the file's text.
+    const same = `edt.${column} IS NOT DISTINCT FROM b.${column} THEN b.${column}`
+    const changed = `ELSE NULLIF(LTRIM(TRIM(edt.${column}), '#'), '') END AS ${column}`
+    assert.ok(flat.includes(`${same} ${changed}`), column)
+  }
   // other tables' colours (none) and other routes columns are untouched
   assert.match(query, /COALESCE\(edt\.route_id, NULL\) AS route_id/)
 })

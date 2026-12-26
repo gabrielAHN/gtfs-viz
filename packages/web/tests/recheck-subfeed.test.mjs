@@ -1,10 +1,12 @@
 // The recheck's sub-feed (src/lib/duckdb/DataExporting/subFeed.ts) holds the export's files with
 // the export's columns: its EXPORT_FILES must match exportingData.tsx's Datafiles (same tables, in
-// the same order, same removeList, view, edit table and merge id; file names .csv → .txt).
+// the same order, same removeList, view, edit table and merge id; file names .csv → .txt). Its rows are
+// found by the validator's row numbers (rowKeyIndex).
 import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
+import { build } from "esbuild"
 
 const src = fileURLToPath(new URL("../src/lib/duckdb/DataExporting/", import.meta.url))
 
@@ -38,4 +40,47 @@ test("the sub-feed's files are the export's", async () => {
   }))
   assert.equal(exportFiles.length, 7)
   assert.deepEqual(exportFiles, fromExport)
+})
+
+test("a row is found by the line it ends on, as the validator numbers it", async () => {
+  const { outputFiles } = await build({
+    entryPoints: [`${src}subFeed.ts`],
+    bundle: true,
+    format: "esm",
+    platform: "neutral",
+    write: false,
+    alias: { "@": fileURLToPath(new URL("../src", import.meta.url)) },
+    define: { "import.meta.env.DEV": "false" },
+  })
+  const code = Buffer.from(outputFiles[0].contents).toString("base64")
+  const { rowKeyIndex } = await import(`data:text/javascript;base64,${code}`)
+  const files = {
+    "stops.txt":
+      'stop_id,stop_desc\nS1,"two\nlines"\nS2,"a ""quote"", and\r\ntwo\nbreaks"\nS3,\nS4,one line\n',
+    "trips.txt": "route_id,trip_id\nR1,T1\nR1,T2\n",
+  }
+  const lookup = rowKeyIndex(
+    Object.entries(files).map(([name, text]) => ({
+      name,
+      bytes: new TextEncoder().encode(text),
+      rows: 0,
+    })),
+    { "stops.txt": ["stop_id"], "trips.txt": ["trip_id"] },
+  )
+  const found = (filename, last) =>
+    Array.from({ length: last }, (_, i) => i + 1).flatMap((line) => {
+      const key = lookup(filename, line)
+      return key ? [[line, Object.values(key).join()]] : []
+    })
+  assert.deepEqual(found("stops.txt", 10), [
+    [3, "S1"],
+    [6, "S2"],
+    [7, "S3"],
+    [8, "S4"],
+  ])
+  assert.deepEqual(found("trips.txt", 5), [
+    [2, "T1"],
+    [3, "T2"],
+  ])
+  assert.equal(lookup("routes.txt", 2), undefined, "a file that is not in the feed")
 })

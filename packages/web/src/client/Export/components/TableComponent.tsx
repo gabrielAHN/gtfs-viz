@@ -32,6 +32,8 @@ import {
   BiRightArrow,
 } from "react-icons/bi"
 import { Badge } from "@/components/ui/badge"
+import { otherFieldsOf } from "@/lib/duckdb/DataEditing/otherFields"
+import { columnLabel } from "@/lib/gtfs-validation/fieldLabels"
 import { useUrlTablePagination } from "@/lib/tablePagination"
 
 function EditeTables(props) {
@@ -362,6 +364,19 @@ function EditeTables(props) {
                                   )
                                 })}
                               </TableRow>
+                              {/* What a validation fix changed in columns this table does not have. */}
+                              {otherFieldsOf(row.original).map(({ field, value }) => (
+                                <TableRow
+                                  key={field}
+                                  data-testid="other-field-edit"
+                                  className="bg-blue-50 dark:bg-blue-950/20 border-l-4 border-l-blue-500"
+                                >
+                                  <TableCell colSpan={columns.length} className="text-xs">
+                                    <span className="font-medium">{columnLabel(field)}:</span>{" "}
+                                    {`${currentOriginal[field] || "empty"} → ${value || "empty"}`}
+                                  </TableCell>
+                                </TableRow>
+                              ))}
                             </>
                           )}
                         </Fragment>

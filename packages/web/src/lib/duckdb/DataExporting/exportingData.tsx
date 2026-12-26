@@ -1,7 +1,12 @@
 import JSZip from "jszip"
 import { logger } from "@/lib/logger"
 
-import { generateDynamicSelectQuery, mergedExportQuery, executeQuery } from "../QueryHelper"
+import {
+  generateDynamicSelectQuery,
+  mergedExportQuery,
+  executeQuery,
+  viewExportQuery,
+} from "../QueryHelper"
 import { copyCsv } from "./subFeed"
 
 const Datafiles = [
@@ -138,7 +143,7 @@ export const buildExportFiles = async ({ conn, FileTypes }) => {
       fileInfo.orgTable.removeList,
     )
     const query = viewName
-      ? `SELECT ${columns.join(", ")} FROM ${viewName}`
+      ? viewExportQuery(viewName, columns)
       : await CreateExportQuery(conn, fileInfo)
 
     let csvContent: string | Uint8Array

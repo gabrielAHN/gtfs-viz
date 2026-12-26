@@ -114,13 +114,16 @@ export default function NoticePreview({ id, notice, leftOut, subject }: NoticePr
               params={link.target.params as never}
               search={link.target.search as never}
               data-testid="notice-open"
-              className="inline-flex items-center gap-1 font-medium text-foreground underline decoration-primary decoration-2 underline-offset-4 hover:decoration-foreground"
+              className="inline-flex items-center gap-1 font-medium text-foreground underline decoration-primary decoration-2 underline-offset-4 [overflow-wrap:anywhere] hover:decoration-foreground"
             >
               {link.label}
               <BiRightArrowAlt className="h-4 w-4 shrink-0" aria-hidden="true" />
             </Link>
             {link.target.note && (
-              <span className="text-xs text-muted-foreground" data-testid="link-note">
+              <span
+                className="text-xs text-muted-foreground [overflow-wrap:anywhere]"
+                data-testid="link-note"
+              >
                 {link.target.note}
               </span>
             )}

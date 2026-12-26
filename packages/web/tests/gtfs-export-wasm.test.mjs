@@ -41,7 +41,7 @@ const ENTRY = `
 import JSZip from "jszip"
 import setupGTFSData, { importGTFSFromZip } from "@/lib/gtfs-ingestion"
 import { buildExportFiles } from "@/lib/duckdb/DataExporting/exportingData"
-import { parseCsv } from "@/lib/duckdb/DataExporting/subFeed"
+import { exportSources, parseCsv } from "@/lib/duckdb/DataExporting/subFeed"
 import { refreshRoutesTables } from "@/lib/extensions"
 import {
   mutationEditStationFn,
@@ -53,15 +53,17 @@ import { mutationEditRouteFn, mutationDeleteRouteFn } from "@/lib/duckdb/DataEdi
 import { insertPathway } from "@/lib/duckdb/DataEditing/editPathways"
 import {
   saveCalendarEdit,
+  saveStopTimesEdits,
   saveTripEdit,
   deleteTripCascade,
   deleteServiceCascade,
 } from "@/lib/duckdb/DataFetching/fetchRouteData"
 window.__app = {
-  JSZip, setupGTFSData, importGTFSFromZip, buildExportFiles, parseCsv, refreshRoutesTables,
+  JSZip, setupGTFSData, importGTFSFromZip, buildExportFiles, exportSources, parseCsv,
+  refreshRoutesTables,
   mutationEditStationFn, mutationAddStationFn, mutationDeleteStationFn, deleteStop,
   mutationEditRouteFn, mutationDeleteRouteFn, insertPathway,
-  saveCalendarEdit, saveTripEdit, deleteTripCascade, deleteServiceCascade,
+  saveCalendarEdit, saveStopTimesEdits, saveTripEdit, deleteTripCascade, deleteServiceCascade,
 }
 `
 
@@ -209,6 +211,23 @@ async function pageRun({ files, label }) {
       return problems
     }
 
+    // stop_times.txt is not read through StopTimesView (QueryHelper.tsx stopTimesRows), but it has the
+    // view's rows, and each trip's are together.
+    const stopTimesProblems = async (data) => {
+      const { query, fileQuery } = (await app.exportSources(conn)).stop_times
+      const but = (a, b) => `SELECT * FROM (${a}) EXCEPT ALL SELECT * FROM (${b})`
+      const [{ n }] = await q(
+        conn,
+        `SELECT count(*) AS n FROM ((${but(query, fileQuery)}) UNION ALL (${but(fileQuery, query)}))`,
+      )
+      const problems = n ? [`stop_times: ${n} rows are not the same as StopTimesView's`] : []
+      const trips = (data.stop_times ?? []).map((row) => row.trip_id)
+      const pieces = trips.filter((trip, i) => trip !== trips[i - 1])
+      if (new Set(pieces).size !== pieces.length)
+        problems.push(`stop_times: a trip's rows are in more than one place`)
+      return problems
+    }
+
     const baseline = await exportAll()
     const importedCounts = Object.fromEntries(
       await Promise.all(
@@ -245,6 +264,7 @@ async function pageRun({ files, label }) {
       const problems = []
       for (const [t, message] of Object.entries(after.errors))
         problems.push(`export ${t} failed: ${message}`)
+      problems.push(...(await stopTimesProblems(after.data)))
       if (!editError) {
         for (const p of integrity(after.data))
           if (!baselineProblems.has(p) && !allow.some((prefix) => p.startsWith(prefix)))
@@ -576,6 +596,65 @@ async function pageRun({ files, label }) {
       },
     )
 
+    // ---- stop times: every status StopTimesView reads
+    const [edited, cut, saved] = await q(
+      conn,
+      `SELECT trip_id, min(row_id) AS row_id, count(*) AS n FROM stop_times
+       GROUP BY trip_id HAVING count(*) > 3 ORDER BY trip_id LIMIT 3`,
+    )
+    const savedStops = await q(
+      conn,
+      `SELECT * FROM stop_times WHERE trip_id = '${esc(saved.trip_id)}' ORDER BY stop_sequence`,
+    )
+    const other = await one(
+      `SELECT stop_id FROM stops WHERE stop_id NOT IN (${listSql(savedStops.map((s) => s.stop_id))})
+       ORDER BY stop_id LIMIT 1`,
+    )
+    await scenario(
+      "stop times: a row edited, a row deleted, and a trip saved with its first stop replaced",
+      "INSERT INTO EditStopTimesTable, saveStopTimesEdits",
+      async () => {
+        for (const [status, trip] of [
+          ["edit", edited],
+          ["deleted", cut],
+        ])
+          await conn.query(`INSERT INTO EditStopTimesTable (row_id, trip_id, stop_sequence, stop_id,
+              arrival_time, departure_time, stop_headsign, status)
+            SELECT CAST(row_id AS VARCHAR), trip_id, stop_sequence, stop_id, arrival_time,
+                   departure_time, 'Edited', '${status}'
+            FROM stop_times WHERE row_id = ${trip.row_id}`)
+        const [first, ...rest] = savedStops
+        await app.saveStopTimesEdits(conn, saved.trip_id, [
+          { ...first, stop_id: other.stop_id },
+          ...rest,
+        ])
+      },
+      async (data) => {
+        const statuses = await q(
+          conn,
+          "SELECT DISTINCT status FROM EditStopTimesTable ORDER BY status",
+        )
+        const rows = (trip) => pick(data, "stop_times", "trip_id", trip.trip_id)
+        const problems = []
+        const want = (what, found, expected) => {
+          if (String(found) !== String(expected))
+            problems.push(`${what}: ${found}, expected ${expected}`)
+        }
+        want("statuses", statuses.map((s) => s.status).join(), "deleted,edit,new,new edit")
+        want("rows of the trip with an edited row", rows(edited).length, edited.n)
+        const headsigns = rows(edited).filter((row) => row.stop_headsign === "Edited")
+        want("its edited rows", headsigns.length, 1)
+        want("rows of the trip with a deleted row", rows(cut).length, cut.n - 1)
+        want(
+          "stops of the saved trip",
+          rows(saved).map((row) => row.stop_id),
+          [other, ...savedStops.slice(1)].map((s) => s.stop_id),
+        )
+        want("all rows", count(data, "stop_times"), importedCounts.stop_times - 1)
+        return problems
+      },
+    )
+
     // ---- bug 4: deletions
     const doomed = await one(
       "SELECT trip_id FROM trips WHERE route_id = '7' ORDER BY trip_id DESC LIMIT 1",
@@ -890,6 +969,6 @@ test(
       assert.equal(r.editError, null, `${r.name}: the edit failed`)
       assert.deepEqual(r.problems, [], `${r.name}: the export is wrong`)
     }
-    assert.equal(out.results.length, out.synthetic ? 18 : 15)
+    assert.equal(out.results.length, out.synthetic ? 19 : 16)
   },
 )

@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from "react"
+import { Children, type ReactNode, isValidElement, useEffect, useState } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { Badge } from "@/components/ui/badge"
@@ -7,6 +7,7 @@ import { BiGitCompare, BiMap, BiUndo } from "react-icons/bi"
 import { revertEditRows } from "@/lib/duckdb/DataEditing/editingFn"
 import { useDuckDB } from "@/context/duckdb.client"
 import { useEditsOverview } from "./hooks/useEditsOverview"
+import ShowMore from "./components/ShowMore"
 import TripStopTimesCompare from "./components/TripStopTimesCompare"
 
 const DAYS: [string, string][] = [
@@ -52,6 +53,8 @@ const statusBadge = (status: string) => {
   return <Badge variant="secondary">Modified</Badge>
 }
 
+const SECTION_PAGE_SIZE = 100
+
 function Section({
   title,
   count,
@@ -61,13 +64,27 @@ function Section({
   count: number
   children: ReactNode
 }) {
+  const [limit, setLimit] = useState(SECTION_PAGE_SIZE)
   if (count === 0) return null
+  const rows = Children.toArray(children)
+  const visible = rows.slice(0, limit)
+  // The trip the page was opened for (selectedTripId) shows first when it is further down.
+  const opened = rows.findIndex(
+    (row) => isValidElement<{ defaultOpen?: boolean }>(row) && row.props.defaultOpen,
+  )
+  if (opened >= limit) visible.unshift(rows[opened])
   return (
     <section className="border rounded-md p-3 mb-4">
       <h3 className="text-lg font-bold mb-2">
         {title} <span className="text-muted-foreground font-normal">({count})</span>
       </h3>
-      <div className="space-y-1">{children}</div>
+      <div className="space-y-1">{visible}</div>
+      <ShowMore
+        shown={visible.length}
+        total={rows.length}
+        pageSize={SECTION_PAGE_SIZE}
+        onMore={() => setLimit((current) => current + SECTION_PAGE_SIZE)}
+      />
     </section>
   )
 }

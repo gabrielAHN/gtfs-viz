@@ -1,6 +1,7 @@
 // The pure merge of a recheck into the stored validation (SPEC "Recheck semantics"): the stored
 // notices about the affected entities are replaced by the recheck's notices about them.
 import { entityKey, noticeSubjects, rowPosition, type EntityRef } from "./entities"
+import { type FixSource, fixOfNew, holdsBackFixes, mayLackFix, withFixOf } from "./fixes"
 import { countNotices, summarize, type NoticeRow } from "./report"
 import type { StoredValidation } from "./status"
 
@@ -44,14 +45,14 @@ const countFindings = (rows: readonly NoticeRow[]) => {
   return counts
 }
 
-// Pairs the stored notices with the recheck's `rows`: found(row) tells whether a stored notice is
-// found again (it then uses up one of the recheck's equal findings); afterwards, added(row) tells
-// whether a recheck notice is left over (it then uses up one). Stored notices that are the same
-// finding but differ in their row numbers are about different rows that nothing else tells apart
-// (two stop times of a trip with the same flex pickup window, a loop trip's two visits of a stop far
-// from its shape), and a recheck's row numbers cannot be compared with them: when the recheck finds
-// a different number of them, which ones it found again is unknown, so none of them is kept and
-// the recheck's are added instead.
+// Pairs the stored notices with the recheck's `rows`: again(row) is the recheck's notice for a
+// stored one it finds again (it then uses up one of the recheck's equal findings), or null;
+// afterwards, added(row) tells whether a recheck notice is left over (it then uses up one).
+// Stored notices that are the same finding but differ in their row numbers are about different rows
+// that nothing else tells apart (two stop times of a trip with the same flex pickup window, a loop
+// trip's two visits of a stop far from its shape), and a recheck's row numbers cannot be compared
+// with them: when the recheck finds a different number of them, which ones it found again is
+// unknown, so none of them is kept and the recheck's are added instead.
 const pairFindings = (stored: readonly NoticeRow[], rows: readonly NoticeRow[]) => {
   const rowsOf = new Map<string, Set<string>>()
   for (const row of stored) {
@@ -62,24 +63,27 @@ const pairFindings = (stored: readonly NoticeRow[], rows: readonly NoticeRow[]) 
   }
   const storedCounts = countFindings(stored)
   const recheckCounts = countFindings(rows)
-  const left = new Map(recheckCounts)
-  const take = (key: string) => {
-    const count = left.get(key) ?? 0
-    if (count > 0) left.set(key, count - 1)
-    return count > 0
+  const left = new Map<string, NoticeRow[]>()
+  // Reversed, so that pop() takes the recheck's notices in their order.
+  for (const row of [...rows].reverse()) {
+    const key = sameFinding(row)
+    const list = left.get(key)
+    if (list) list.push(row)
+    else left.set(key, [row])
   }
+  const take = (key: string): NoticeRow | null => left.get(key)?.pop() ?? null
   return {
-    found: (row: NoticeRow): boolean => {
+    again: (row: NoticeRow): NoticeRow | null => {
       const key = sameFinding(row)
       const unclear =
         (rowsOf.get(key)?.size ?? 0) > 1 && storedCounts.get(key) !== (recheckCounts.get(key) ?? 0)
-      return !unclear && take(key)
+      return unclear ? null : take(key)
     },
-    added: (row: NoticeRow): boolean => take(sameFinding(row)),
+    added: (row: NoticeRow): boolean => take(sameFinding(row)) !== null,
   }
 }
 
-const editNotice = (row: NoticeRow): NoticeRow => {
+const editNotice = (row: NoticeRow, source: FixSource): NoticeRow => {
   const next: NoticeRow = {
     code: row.code,
     severity: row.severity,
@@ -89,6 +93,8 @@ const editNotice = (row: NoticeRow): NoticeRow => {
     origin: "edit",
   }
   if (row.rowKey) next.rowKey = { ...row.rowKey }
+  const fix = fixOfNew(row, source)
+  if (fix) next.fix = fix
   return next
 }
 
@@ -96,7 +102,7 @@ const editNotice = (row: NoticeRow): NoticeRow => {
 // changes whether a file parses, which turns rules off or on feed-wide, and for Validate again): a
 // stored notice also in `rows` (sameFinding) is kept as it was; the others go, and the rest of
 // `rows` is added as in applyRecheck. Notices not kept after a reload count as none. The result is
-// up to date: no `outdated` or `noticesDropped` mark. Never mutates `stored`.
+// up to date: no `outdated`, `noticesDropped` or `fixesDropped` mark. Never mutates `stored`.
 export const replaceAllNotices = (
   stored: StoredValidation,
   rows: readonly NoticeRow[],
@@ -104,8 +110,11 @@ export const replaceAllNotices = (
   const outcome = stored.outcome
   if (outcome.status !== "complete") return stored
   const pair = pairFindings(outcome.notices ?? [], rows)
-  const kept = (outcome.notices ?? []).filter(pair.found)
-  const added = rows.filter(pair.added).map(editNotice)
+  const kept = (outcome.notices ?? []).flatMap((row) => {
+    const again = pair.again(row)
+    return again ? [withFixOf(row, again, "whole feed")] : []
+  })
+  const added = rows.filter(pair.added).map((row) => editNotice(row, "whole feed"))
   const notices = [...kept, ...added]
   const summary = summarize(notices)
   const next: StoredValidation = {
@@ -114,7 +123,27 @@ export const replaceAllNotices = (
   }
   delete next.outdated
   delete next.noticesDropped
+  delete next.fixesDropped
   return next
+}
+
+// The trips of the duplicate_trips groups that `trips` are in. Each notice of a group names its first
+// trip and one of the others.
+export const duplicateGroups = (
+  notices: readonly NoticeRow[],
+  trips: Iterable<string>,
+): Set<string> => {
+  const groups = new Map<string, Set<string>>()
+  for (const row of notices) {
+    if (row.code !== "duplicate_trips") continue
+    const ids = noticeSubjects(row).map((ref) => ref.id)
+    const group = groups.get(ids[0]) ?? new Set<string>()
+    for (const id of ids) group.add(id)
+    groups.set(ids[0], group)
+  }
+  const wanted = new Set(trips)
+  const found = [...groups.values()].filter((group) => [...group].some((id) => wanted.has(id)))
+  return new Set(found.flatMap((group) => [...group]))
 }
 
 const touches = (row: NoticeRow, affected: ReadonlySet<string>) =>
@@ -123,14 +152,20 @@ const touches = (row: NoticeRow, affected: ReadonlySet<string>) =>
 // Replaces the stored notices about the affected entities A by the recheck's. A stored notice whose
 // subjects intersect A stays as it was when the recheck finds it again (sameFinding, pairFindings),
 // so a notice the edit did not change keeps its row number and is not marked Edited; it goes
-// otherwise. The
-// recheck's other notices whose subjects intersect A are added (origin "edit", no row numbers);
-// the rest of the recheck's are dropped (file-level notices of the sub-feed, notices about context
-// rows). Recomputes summary and counts; keeps everything else. Never mutates `stored`.
+// otherwise. The recheck's other notices whose subjects intersect A are added (origin "edit", no row
+// numbers); the rest of the recheck's are dropped (file-level notices of the sub-feed, notices about
+// context rows). Recomputes summary and counts; keeps everything else.
+// A fix that reads more than the recheck did is never the recheck's (fixOfNew, withFixOf). `keepFixes`:
+// the edits were fixes of the report, and its other fixes hold whichever are made first. After an edit by
+// hand such a fix goes from every notice. The report then says that fixes may be missing (fixesDropped),
+// as it does when a new notice could have one (mayLackFix), or when a notice is gone that the fixes of
+// others can have waited for (holdsBackFixes). Not said: a trip can get the headsign that a fix gave
+// another trip with its stops. Never mutates `stored`.
 export const applyRecheck = (
   stored: StoredValidation,
   affected: readonly EntityRef[],
   rows: readonly NoticeRow[],
+  keepFixes: boolean,
 ): StoredValidation => {
   const outcome = stored.outcome
   if (outcome.status !== "complete" || !outcome.notices) return stored
@@ -140,12 +175,24 @@ export const applyRecheck = (
     outcome.notices.filter((row) => touches(row, keys)),
     rechecked,
   )
-  const kept = outcome.notices.filter((row) => !touches(row, keys) || pair.found(row))
-  const added = rechecked.filter(pair.added).map(editNotice)
+  const source = keepFixes ? "after fixes" : "after an edit"
+  let released = false
+  const kept = outcome.notices.flatMap((row) => {
+    const again = touches(row, keys) ? pair.again(row) : row
+    if (again) return [withFixOf(row, again, source)]
+    released ||= holdsBackFixes(row)
+    return []
+  })
+  const added = rechecked.filter(pair.added).map((row) => editNotice(row, source))
   const notices = [...kept, ...added]
+  const missing =
+    (keepFixes ? added : notices).some((row) => mayLackFix(row, source)) ||
+    (released && notices.some((row) => !row.fix))
   const summary = summarize(notices)
-  return {
+  const next: StoredValidation = {
     ...stored,
     outcome: { ...outcome, summary, counts: countNotices(summary), notices },
   }
+  if (missing) next.fixesDropped = true
+  return next
 }

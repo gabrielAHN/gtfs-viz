@@ -154,6 +154,76 @@ test("on a quota error the stored copy drops the notices; memory keeps them", as
   assert.equal(reloaded.getValidationStatus().noticesDropped, true)
 })
 
+test("on a quota error the stored copy drops the notices' fixes first", async () => {
+  const fix = {
+    description: "Write the text in mixed case.",
+    edits: [
+      { filename: "stops.txt", field: "stop_name", oldValue: "A", newValue: "B", step: 10 },
+      { filename: "stops.txt", field: "stop_desc", oldValue: "A", newValue: null, step: 10 },
+    ],
+  }
+  const plain = Array.from({ length: 200 }, (_, index) => notice(index + 2))
+  const counts = { errors: 0, warnings: 200, infos: 0 }
+  const value = stored(
+    complete(
+      counts,
+      plain.map((row) => ({ ...row, fix })),
+    ),
+  )
+  const storage = fakeStorage(JSON.stringify(stored(complete(counts, plain))).length + 100)
+  const status = await loadStatus(storage)
+  status.setValidationStatus(value)
+  assert.deepEqual(status.getValidationStatus(), value, "memory keeps them")
+
+  const reloaded = (await loadStatus(storage)).getValidationStatus()
+  assert.deepEqual(reloaded, { ...stored(complete(counts, plain)), fixesDropped: true })
+
+  // Both copies surely too long: neither is tried.
+  const long = "x".repeat(200_000)
+  storage.log.length = 0
+  status.setValidationStatus(
+    stored(
+      complete(
+        counts,
+        plain.slice(0, 30).map((row) => ({ ...row, notice: long, fix })),
+      ),
+    ),
+  )
+  const writes = storage.log.filter(([kind, key]) => kind === "set" && key === KEY)
+  assert.equal(writes.length, 1)
+  assert.equal(JSON.parse(storage.items.get(KEY)).noticesDropped, true)
+  assert.equal("fixesDropped" in JSON.parse(storage.items.get(KEY)), false)
+})
+
+test("a stored copy without notices keeps the coordinates the import could not read", async () => {
+  const invalid = (id, fieldName, fieldValue, filename = "stops.txt") => ({
+    code: "invalid_float",
+    severity: "ERROR",
+    filename,
+    csvRowNumber: 2,
+    notice: JSON.stringify({ filename, csvRowNumber: 2, fieldName, fieldValue }),
+    rowKey: { stop_id: id },
+  })
+  const notices = [
+    invalid("S1", "stop_lat", "40,7500"),
+    invalid("S2", "stop_lon", "-73,9700"),
+    invalid("W1", "length", "12,5", "pathways.txt"),
+    ...Array.from({ length: 200 }, (_, index) => notice(index + 2)),
+  ]
+  const value = stored(complete({ errors: 3, warnings: 200, infos: 0 }, notices))
+  const storage = fakeStorage(JSON.stringify(value).length - 1)
+  const status = await loadStatus(storage)
+  status.setValidationStatus(value)
+  assert.equal("unread" in status.getValidationStatus(), false, "memory has the notices")
+
+  const reloaded = (await loadStatus(storage)).getValidationStatus()
+  assert.equal(reloaded.outcome.notices, null)
+  assert.deepEqual(reloaded.unread, [
+    { stopId: "S1", field: "stop_lat", text: "40,7500" },
+    { stopId: "S2", field: "stop_lon", text: "-73,9700" },
+  ])
+})
+
 test("a notice list surely too long for sessionStorage is not even tried", async () => {
   // About 6 million characters of notices: over the 5 MiB the guard allows.
   const long = "x".repeat(200_000)
@@ -266,6 +336,10 @@ test("malformed JSON and other versions or shapes are ignored and removed", asyn
     JSON.stringify(stored({ ...problem("failed"), status: "exploded" })),
     JSON.stringify(stored(problem("failed"), { skipped: "yes" })),
     JSON.stringify(stored(problem("failed"), { importError: { title: "GTFS import failed" } })),
+    JSON.stringify(stored(problem("failed"), { unread: "40,7500" })),
+    JSON.stringify(
+      stored(problem("failed"), { unread: [{ stopId: "S1", field: "stop_name", text: "x" }] }),
+    ),
   ]
   for (const text of bad) {
     const storage = fakeStorage(Infinity, { [KEY]: text })

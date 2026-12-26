@@ -17,7 +17,7 @@ export type RecheckRunOptions = {
   // Stops the run: its database is terminated at once and the run resolves as cancelled.
   signal?: AbortSignal
   // Reads the row keys of row-level notices from the validator's rows, as the import does
-  // (client.ts resolveRowKeys), instead of leaving them to the caller.
+  // (client.ts resolveRowKeys). Without them a row the validator could not read has no fix.
   resolveRowKeys?: boolean
   // Files left out of the import: not in the feed; their notices are not reported (leftOut.ts).
   leftOut?: readonly string[]
@@ -50,16 +50,20 @@ export const memoryFeedRunner =
       await scratch.dispose()
       return cancelled()
     }
+    // What the run had when its worker failed: the report, when only the fixes were missing.
+    let report: ValidationOutcome | null = null
     let workerFailed = (_error: unknown) => {}
     const failed = new Promise<ValidationOutcome>((resolve) => {
       workerFailed = (error) =>
-        resolve({
-          label,
-          date,
-          status: "out-of-memory",
-          message: outOfMemoryMessage(label),
-          detail: errorText(error),
-        })
+        resolve(
+          report ?? {
+            label,
+            date,
+            status: "out-of-memory",
+            message: outOfMemoryMessage(label),
+            detail: errorText(error),
+          },
+        )
     })
     scratch.failed.catch(workerFailed)
     // A stop terminates the database at once, so its memory is free before anything else opens a
@@ -118,6 +122,9 @@ export const memoryFeedRunner =
           signal,
           prepare: async () => {
             await downloaded(scratch.conn)
+          },
+          onReport: (outcome) => {
+            report = outcome
           },
         },
       )

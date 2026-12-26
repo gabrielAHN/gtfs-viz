@@ -48,7 +48,8 @@ export function useExportTable({
   const hasData = tableData.length > 0
 
   // Sync hasData → fileTypes (with ref guard to prevent infinite loops)
-  const hasDataRef = useRef(hasData)
+  // What the page was told: nothing yet, also when it opens again and the rows are still cached.
+  const hasDataRef = useRef(false)
   const setFileTypesRef = useRef(setFileTypes)
   setFileTypesRef.current = setFileTypes
   useEffect(() => {

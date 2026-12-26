@@ -1,6 +1,7 @@
 import { lazy } from "react"
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router"
 import { isCliSession } from "@/lib/cli/isCliSession"
+import { fixSearch } from "@/lib/gtfs-validation/fixText"
 import { tablePaginationSearch } from "@/lib/tablePagination"
 
 const Export = lazy(() => import("@/client/Export"))
@@ -9,6 +10,8 @@ type ExportSearchParams = {
   view?: "category" | "table"
   selectedTripId?: string
   compareView?: "table" | "map"
+  // What the Validation page's Fix (a notice's key) or Fix all ("all") opened the page to review.
+  fix?: string
   stopsPage?: number
   stopsPageSize?: number
   pathwaysPage?: number
@@ -29,6 +32,7 @@ export const Route = createFileRoute("/_layout/export/")({
     view: search.view === "table" ? "table" : undefined,
     selectedTripId: typeof search.selectedTripId === "string" ? search.selectedTripId : undefined,
     compareView: search.compareView === "map" ? "map" : undefined,
+    fix: fixSearch(search.fix),
     ...tablePaginationSearch(search, "stops"),
     ...tablePaginationSearch(search, "pathways"),
     ...tablePaginationSearch(search, "routes"),
@@ -49,23 +53,23 @@ export const Route = createFileRoute("/_layout/export/")({
 function ExportPage() {
   const search = Route.useSearch()
   const navigate = useNavigate()
+  const replaceSearch = (next: Partial<ExportSearchParams>) => {
+    void navigate({
+      to: "/export",
+      search: (previous) => ({ ...(previous as ExportSearchParams), ...next }),
+      replace: true,
+      resetScroll: false,
+    })
+  }
   return (
     <div className="p-4">
       <Export
         view={search.view ?? "category"}
         selectedTripId={search.selectedTripId}
         compareView={search.compareView ?? "table"}
-        onViewChange={(view) => {
-          void navigate({
-            to: "/export",
-            search: (previous) => ({
-              ...previous,
-              view: view === "table" ? "table" : undefined,
-            }),
-            replace: true,
-            resetScroll: false,
-          })
-        }}
+        fix={search.fix}
+        onFixSaved={() => replaceSearch({ fix: undefined })}
+        onViewChange={(view) => replaceSearch({ view: view === "table" ? "table" : undefined })}
       />
     </div>
   )

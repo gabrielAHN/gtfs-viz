@@ -515,9 +515,9 @@ test(
             n.filename === entry.filename &&
             n.csvRowNumber === entry.csvRowNumber,
         )
-        // "optional": numbering that may drift (a multi-line value); no key is fine, a wrong key is not.
+        // "optional": numbering that may drift (a blank line); no key is fine, a wrong key is not.
         if (entry.absent) {
-          // Numbering that drifts (physical lines after a multi-line value): no key, never a wrong one.
+          // Numbering that drifts (rows after a blank line): no key, never a wrong one.
           assert.equal(
             hit,
             undefined,

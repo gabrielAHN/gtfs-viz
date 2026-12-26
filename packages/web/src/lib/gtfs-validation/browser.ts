@@ -64,17 +64,21 @@ export async function validateInBrowser({
   const check = zipCheck
 
   // A worker that fails (WebAssembly out of memory aborts it) never answers the query it was
-  // running, so the run also ends when its database reports that.
+  // running, so the run also ends when its database reports that: with the report, when only the
+  // notices' fixes were still missing.
+  let report: ValidationOutcome | null = null
   let workerFailed = (_error: unknown) => {}
   const failed = new Promise<ValidationOutcome>((resolve) => {
     workerFailed = (error) =>
-      resolve({
-        label,
-        date: localDate(),
-        status: "out-of-memory",
-        message: outOfMemoryMessage(label),
-        detail: errorText(error),
-      })
+      resolve(
+        report ?? {
+          label,
+          date: localDate(),
+          status: "out-of-memory",
+          message: outOfMemoryMessage(label),
+          detail: errorText(error),
+        },
+      )
   })
 
   // Opened on first use, after the size guard, so a feed too large to validate costs nothing.
@@ -132,6 +136,9 @@ export async function validateInBrowser({
           await downloaded((await open()).conn)
         },
         onProgress: ({ percent, message }) => onProgress({ percent, message }),
+        onReport: (outcome) => {
+          report = outcome
+        },
       },
     )
     return await Promise.race([run, stopped, failed])

@@ -1,6 +1,7 @@
 import { executeQuery, formatSqlValue } from "@/lib/duckdb/QueryHelper"
 import { createEditRouteTable } from "@/lib/extensions"
 import { notifyEditsChanged } from "./editsState"
+import { keepOtherFields } from "./otherFields"
 import { withRecheck } from "@/lib/gtfs-validation/recheck"
 import { toGtfsColor } from "./gtfsColor"
 import { deleteRouteTripsCascade, routeDeleteSeeds } from "./deleteCascade"
@@ -77,8 +78,10 @@ const mutationEditRouteFnWrites = async ({ conn, formData, SelectRoute }: any) =
   if (!routeId) throw new Error("Route ID is required")
   const status =
     SelectRoute?.status === "new" || SelectRoute?.status === "new edit" ? "new edit" : "edit"
+  const restoreOtherFields = await keepOtherFields(conn, "EditRouteTable", "route_id", routeId)
   await deleteEditRowsForRoute(conn, routeId)
   await insertEditRow(conn, routeEditRow({ formData, SelectRoute, status }))
+  await restoreOtherFields()
   return { routeId }
 }
 

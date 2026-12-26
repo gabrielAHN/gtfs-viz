@@ -544,3 +544,466 @@ test("a composite key's duplicate_key follows the recheck of its trip, shape or 
     assert.deepEqual(m.replaceAllNotices(one, []).outcome.notices, [])
   }
 })
+
+// The fix of a notice (fixes.ts) is not a part of what the notice is.
+const fixed = (row, newValue) => ({
+  ...row,
+  fix: {
+    description: "Fix it.",
+    edits: [{ filename: "stops.txt", field: "stop_name", oldValue: "A", newValue, step: 10 }],
+  },
+})
+const newValues = (value) => value.outcome.notices.map((row) => row.fix?.edits[0].newValue ?? null)
+
+test("a trip's duplicate_trips groups are all of their trips", () => {
+  const duplicate = (first, later) =>
+    notice("duplicate_trips", "WARNING", {
+      csvRowNumber1: 2,
+      tripId1: first,
+      csvRowNumber2: 3,
+      tripId2: later,
+    })
+  const notices = [
+    duplicate("A", "B"),
+    duplicate("A", "C"),
+    duplicate("X", "Y"),
+    notice("block_trips_with_overlapping_stop_times", "ERROR", { tripIdA: "A", tripIdB: "Z" }),
+  ]
+  const groups = (...trips) => [...m.duplicateGroups(notices, trips)].sort()
+  assert.deepEqual(groups("A"), ["A", "B", "C"], "of the first trip")
+  assert.deepEqual(groups("C"), ["A", "B", "C"], "of a later one")
+  assert.deepEqual(groups("B", "Y"), ["A", "B", "C", "X", "Y"])
+  assert.deepEqual(groups("Z"), [], "only duplicate_trips has groups")
+  assert.deepEqual(groups(), [])
+})
+
+test("a notice found again takes the recheck's fix and stays what it was", () => {
+  // The time a stop time has, for the one it does not have.
+  const halfTime = (trip, row) =>
+    notice(
+      "stop_time_with_only_arrival_or_departure_time",
+      "ERROR",
+      { csvRowNumber: row, tripId: trip, stopSequence: 2, specifiedField: "arrival_time" },
+      {
+        filename: "stop_times.txt",
+        csvRowNumber: row,
+        rowKey: { trip_id: trip, stop_sequence: "2" },
+      },
+    )
+  const before = stored([fixed(halfTime("T1", 2), "B"), fixed(expired, "same")])
+  const frozen = JSON.stringify(before)
+  const affected = [{ kind: "trip", id: "T1" }]
+  const changed = m.applyRecheck(before, affected, [fixed(halfTime("T1", 9), "C")])
+  assert.equal(JSON.stringify(before), frozen, "stored is not mutated")
+  assert.deepEqual(newValues(changed), ["C", "same"])
+  assert.equal(changed.outcome.notices[0].origin, undefined)
+  assert.equal(changed.outcome.notices[0].csvRowNumber, 2)
+
+  const same = m.applyRecheck(before, affected, [fixed(halfTime("T1", 9), "B")])
+  assert.equal(same.outcome.notices[0], before.outcome.notices[0])
+
+  // Its fix no longer holds (the edit took what it needed).
+  const gone = m.applyRecheck(before, affected, [halfTime("T1", 9)])
+  assert.equal("fix" in gone.outcome.notices[0], false)
+  assert.equal("fixesDropped" in gone, false, "its own row says so")
+  const found = m.applyRecheck(stored([halfTime("T1", 2)]), affected, [
+    fixed(halfTime("T1", 9), "D"),
+  ])
+  assert.deepEqual(newValues(found), ["D"])
+})
+
+// A notice of each code whose fix reads more than its row, about a trip, stop, route, pathway or service.
+const inFile = (code, filename, key, fields) => (id, row) =>
+  notice(
+    code,
+    "WARNING",
+    { filename, csvRowNumber: row, ...fields(id) },
+    { filename, csvRowNumber: row, rowKey: { [key]: id } },
+  )
+const name = (fieldName) => () => ({ fieldName, fieldValue: "MAIN ST" })
+const NEEDS_WHOLE_FEED = [
+  ["stop", inFile("mixed_case_recommended_field", "stops.txt", "stop_id", name("stop_name"))],
+  ["stop", inFile("missing_stop_name", "stops.txt", "stop_id", (stopId) => ({ stopId }))],
+  [
+    "route",
+    inFile("route_long_name_contains_short_name", "routes.txt", "route_id", (routeId) => ({
+      routeId,
+    })),
+  ],
+  [
+    "route",
+    inFile("route_short_name_too_long", "routes.txt", "route_id", (routeId) => ({ routeId })),
+  ],
+  ["trip", inFile("missing_recommended_field", "trips.txt", "trip_id", name("trip_headsign"))],
+  [
+    "trip",
+    inFile("foreign_key_violation", "trips.txt", "trip_id", () => ({
+      childFilename: "trips.txt",
+      childFieldName: "route_id",
+      parentFilename: "routes.txt",
+      parentFieldName: "route_id",
+      fieldValue: "r1",
+    })),
+  ],
+  [
+    "trip",
+    (id, row) =>
+      notice("forbidden_continuous_pickup_drop_off", "ERROR", {
+        routeCsvRowNumber: 2,
+        tripId: id,
+        stopTimeCsvRowNumber: row,
+        startPickupDropOffWindow: "08:00:00",
+        endPickupDropOffWindow: "09:00:00",
+      }),
+  ],
+  [
+    "stop",
+    (id, row) =>
+      notice("wrong_parent_location_type", "ERROR", {
+        csvRowNumber: row,
+        stopId: id,
+        parentCsvRowNumber: 9,
+        parentStation: "P",
+        expectedLocationType: 1,
+      }),
+  ],
+  [
+    "stop",
+    (id, row) =>
+      notice("station_with_parent_station", "ERROR", {
+        csvRowNumber: row,
+        stopId: id,
+        stopName: "Hub",
+        parentStation: "P",
+      }),
+  ],
+  ["pathway", inFile("bidirectional_exit_gate", "pathways.txt", "pathway_id", () => ({}))],
+  [
+    "service",
+    inFile("service_has_no_active_day_of_the_week", "calendar.txt", "service_id", (serviceId) => ({
+      serviceId,
+    })),
+  ],
+]
+const midnight = inFile(
+  "stop_time_with_arrival_before_previous_departure_time",
+  "stop_times.txt",
+  "trip_id",
+  (tripId) => ({ tripId, prevCsvRowNumber: 1, arrivalTime: "00:10:00", departureTime: "23:50:00" }),
+)
+const distance = (id, row) => ({
+  tripId: id,
+  shapeId: "SH",
+  maxShapeDistanceTraveled: 2200,
+  maxTripDistanceTraveled: 2250,
+  geoDistanceToShape: 4,
+  csvRowNumber: row,
+})
+const NEEDS_WHOLE_TRIP = [
+  ["trip", midnight],
+  [
+    "trip",
+    inFile("start_and_end_range_out_of_order", "stop_times.txt", "trip_id", (entityId) => ({
+      entityId,
+    })),
+  ],
+  ["trip", (id, row) => notice("trip_distance_exceeds_shape_distance", "ERROR", distance(id, row))],
+  [
+    "trip",
+    (id, row) =>
+      notice("trip_distance_exceeds_shape_distance_below_threshold", "WARNING", distance(id, row)),
+  ],
+]
+
+test("a fix that needs the whole feed comes from a validation of the whole feed only", () => {
+  // A recheck has neither the feed's other names, ids, services and pathways nor its other trips.
+  for (const [kind, make] of NEEDS_WHOLE_FEED) {
+    const { code } = make("A", 2)
+    const report = stored([fixed(make("A", 2), "whole feed"), make("B", 3)])
+    const found = ["A", "B", "C"].map((id, i) => fixed(make(id, i + 2), "part of it"))
+    const ids = ["A", "B", "C"].map((id) => ({ kind, id }))
+    const recheck = m.applyRecheck(report, ids, found, true)
+    assert.deepEqual(newValues(recheck), ["whole feed", null, null], code)
+    assert.equal(
+      recheck.fixesDropped,
+      true,
+      `${code}: Validate again finds the fix of the new notice`,
+    )
+    const whole = m.replaceAllNotices(report, found)
+    assert.deepEqual(newValues(whole), ["part of it", "part of it", "part of it"], code)
+    assert.equal("fixesDropped" in whole, false, code)
+    // The part of the feed that a recheck reads can lack what the fix of a new notice needs.
+    const unfixed = m.applyRecheck(report, [ids[2]], [make("C", 4)], true)
+    assert.equal(unfixed.fixesDropped, true, code)
+  }
+  // It has all stop times of the trips it is about.
+  for (const [kind, make] of NEEDS_WHOLE_TRIP) {
+    const { code } = make("A", 2)
+    const report = stored([fixed(make("A", 2), "before"), make("B", 3)])
+    const found = ["A", "B", "C"].map((id, i) => fixed(make(id, i + 2), "now"))
+    const ids = ["A", "B", "C"].map((id) => ({ kind, id }))
+    const recheck = m.applyRecheck(report, ids, found, true)
+    assert.deepEqual(newValues(recheck), ["now", "now", "now"], code)
+    assert.equal("fixesDropped" in recheck, false, code)
+  }
+  // Nothing is missing when the new notice's fix reads its own row only.
+  const spaces = notice(
+    "leading_or_trailing_whitespaces",
+    "WARNING",
+    { filename: "stops.txt", csvRowNumber: 5, fieldName: "stop_name", fieldValue: "Main St " },
+    { filename: "stops.txt", csvRowNumber: 5, rowKey: { stop_id: "S5" } },
+  )
+  const sure = m.applyRecheck(stored([]), [{ kind: "stop", id: "S5" }], [spaces], true)
+  assert.equal(sure.outcome.notices.length, 1)
+  assert.equal("fixesDropped" in sure, false)
+})
+
+test("a stored fix keeps its answer when a saved fix changed the value it replaces", () => {
+  const [, name] = NEEDS_WHOLE_FEED[0]
+  const recased = (oldValue, newValue) => {
+    const row = fixed(name("S1", 2), newValue)
+    row.fix.edits[0].oldValue = oldValue
+    return row
+  }
+  // The spaces around MAIN ST are gone. How the feed writes ST is not in a part of it.
+  const report = stored([recased(" MAIN ST", "Main ST")])
+  const affected = [{ kind: "stop", id: "S1" }]
+  const saved = m.applyRecheck(report, affected, [recased("MAIN ST", "Main St")], true)
+  const [edit] = saved.outcome.notices[0].fix.edits
+  assert.deepEqual([edit.oldValue, edit.newValue], ["MAIN ST", "Main ST"])
+  assert.equal(report.outcome.notices[0].fix.edits[0].oldValue, " MAIN ST", "stored is not mutated")
+  // The part of the feed leaves two answers.
+  const unknown = m.applyRecheck(report, affected, [name("S1", 2)], true)
+  assert.equal(unknown.outcome.notices[0], report.outcome.notices[0])
+})
+
+test("after an edit by hand, a fix that needs the whole feed waits for a validation of it", () => {
+  const headsign = (id, row) =>
+    notice(
+      "missing_recommended_field",
+      "WARNING",
+      { filename: "trips.txt", csvRowNumber: row, fieldName: "trip_headsign" },
+      { filename: "trips.txt", csvRowNumber: row, rowKey: { trip_id: id } },
+    )
+  const spaces = (id, row) =>
+    notice(
+      "leading_or_trailing_whitespaces",
+      "WARNING",
+      { filename: "stops.txt", csvRowNumber: row, fieldName: "stop_name", fieldValue: "Main St " },
+      { filename: "stops.txt", csvRowNumber: row, rowKey: { stop_id: id } },
+    )
+  // The last stop of T1 gets another name. T2 is not rechecked, but its headsign can come from there too.
+  const before = stored([
+    fixed(headsign("T1", 2), "Old Orchard"),
+    fixed(headsign("T2", 3), "Old Orchard"),
+    fixed(spaces("S5", 5), "Main St"),
+    fixed(spaces("S6", 6), "Main St"),
+  ])
+  const frozen = JSON.stringify(before)
+  const affected = [
+    { kind: "trip", id: "T1" },
+    { kind: "stop", id: "S5" },
+  ]
+  const rows = [fixed(headsign("T1", 2), "New Orchard"), fixed(spaces("S5", 5), "Main St")]
+  const edited = m.applyRecheck(before, affected, rows, false)
+  assert.deepEqual(newValues(edited), [null, null, "Main St", "Main St"])
+  assert.equal(edited.fixesDropped, true, "Validate again finds them")
+  assert.deepEqual(edited.outcome.summary, before.outcome.summary, "the notices stay")
+  assert.equal(JSON.stringify(before), frozen, "stored is not mutated")
+
+  // A fix that is saved leaves the others as they are.
+  const saved = m.applyRecheck(before, affected, rows, true)
+  assert.deepEqual(newValues(saved), ["Old Orchard", "Old Orchard", "Main St", "Main St"])
+  assert.equal("fixesDropped" in saved, false)
+
+  // A notice without a fix, which the part of the feed leaves only one answer: the edit can have taken
+  // the other answers away, a saved fix has not.
+  for (const keepFixes of [true, false]) {
+    const found = m.applyRecheck(stored([headsign("T1", 2)]), affected, rows, keepFixes)
+    assert.equal(newValues(found)[0], null)
+    assert.equal(found.fixesDropped ?? false, !keepFixes)
+  }
+  // Nor is a notice whose fix the edit can only have brought: Validate again finds it.
+  for (const [kind, make] of [...NEEDS_WHOLE_FEED, ...NEEDS_WHOLE_TRIP]) {
+    const { code } = make("A", 2)
+    const report = stored([fixed(make("A", 2), "old"), fixed(make("B", 3), "old")])
+    const again = m.applyRecheck(report, [{ kind, id: "A" }], [fixed(make("A", 2), "new")], false)
+    assert.deepEqual(newValues(again), [null, null], code)
+    assert.equal(again.fixesDropped, true, code)
+    const without = m.applyRecheck(stored([make("B", 3)]), [{ kind, id: "A" }], [], false)
+    assert.equal(without.fixesDropped, true, code)
+  }
+  // Trip T1 is deleted, then only its stop times are reverted: they can be those of t1, which is not
+  // rechecked and goes past midnight.
+  const orphans = notice(
+    "foreign_key_violation",
+    "ERROR",
+    { childFilename: "stop_times.txt", childFieldName: "trip_id", parentFilename: "trips.txt" },
+    { filename: "stop_times.txt", rowKey: { trip_id: "T1", stop_sequence: "1" } },
+  )
+  const reverted = m.applyRecheck(
+    stored([fixed(midnight("t1", 4), "24:10:00")]),
+    [{ kind: "trip", id: "T1" }],
+    [orphans],
+    false,
+  )
+  assert.deepEqual(newValues(reverted), [null, null])
+  assert.equal(reverted.fixesDropped, true)
+  // Stop hp is deleted, but its stop times stay: they can be those of station HP, which is not rechecked.
+  const station = notice("station_with_parent_station", "ERROR", {
+    csvRowNumber: 7,
+    stopId: "HP",
+    stopName: "Hub",
+    parentStation: "P",
+  })
+  const orphan = notice(
+    "foreign_key_violation",
+    "ERROR",
+    { childFilename: "stop_times.txt", childFieldName: "stop_id", parentFilename: "stops.txt" },
+    { filename: "stop_times.txt", rowKey: { trip_id: "T1", stop_sequence: "2" } },
+  )
+  const deleted = m.applyRecheck(
+    stored([fixed(station, "")]),
+    [
+      { kind: "stop", id: "hp" },
+      { kind: "trip", id: "T1" },
+    ],
+    [orphan],
+    false,
+  )
+  assert.deepEqual(newValues(deleted), [null, null])
+  assert.equal(deleted.fixesDropped, true)
+
+  // Nothing is missing when no notice had such a fix, or its notice is gone.
+  const plain = m.applyRecheck(stored([fixed(spaces("S5", 5), "x")]), affected, [rows[1]], false)
+  assert.deepEqual(newValues(plain), ["Main St"])
+  assert.equal("fixesDropped" in plain, false)
+  const gone = m.applyRecheck(
+    stored([fixed(headsign("T1", 2), "Old Orchard")]),
+    affected,
+    [],
+    false,
+  )
+  assert.deepEqual(gone.outcome.notices, [])
+  assert.equal("fixesDropped" in gone, false)
+})
+
+test("a notice that never has a fix does not say that some may be missing", () => {
+  const about = (code, filename, rowKey, fields) =>
+    notice(code, "ERROR", { filename, ...fields }, { filename, rowKey })
+  const unknown = (childFilename, childFieldName, parentFilename, rowKey) =>
+    about("foreign_key_violation", childFilename, rowKey, {
+      childFilename,
+      childFieldName,
+      parentFilename,
+    })
+  const never = [
+    // The app cannot change what tells its rows apart.
+    unknown("stop_times.txt", "trip_id", "trips.txt", { trip_id: "T1", stop_sequence: "1" }),
+    unknown("stops.txt", "level_id", "levels.txt", { stop_id: "S1" }),
+    about("missing_recommended_field", "stops.txt", { stop_id: "S1" }, { fieldName: "stop_code" }),
+    // Which of the two dates is wrong?
+    about(
+      "start_and_end_range_out_of_order",
+      "calendar.txt",
+      { service_id: "SV" },
+      { startFieldName: "start_date", endFieldName: "end_date", entityId: "SV" },
+    ),
+    // A boarding area's parent is a platform. Only a station is known by what is in it.
+    notice("wrong_parent_location_type", "ERROR", {
+      csvRowNumber: 2,
+      stopId: "S1",
+      parentCsvRowNumber: 3,
+      parentStation: "S2",
+      expectedLocationType: 0,
+    }),
+  ]
+  const affected = [
+    { kind: "trip", id: "T1" },
+    { kind: "stop", id: "S1" },
+    { kind: "service", id: "SV" },
+  ]
+  for (const row of never)
+    for (const keepFixes of [true, false]) {
+      const next = m.applyRecheck(stored([]), affected, [row], keepFixes)
+      assert.equal(next.outcome.notices.length, 1, row.notice)
+      assert.equal("fixesDropped" in next, false, row.notice)
+    }
+})
+
+test("an id that is no longer unknown or shared can bring back the fixes that waited for it", () => {
+  const unknown = (parentFilename) =>
+    notice(
+      "foreign_key_violation",
+      "ERROR",
+      { childFilename: "trips.txt", csvRowNumber: 2, fieldValue: "r1", parentFilename },
+      { filename: "trips.txt", csvRowNumber: 2, rowKey: { trip_id: "T1" } },
+    )
+  // Two stop times of T1 with one stop_sequence.
+  const shared = notice("duplicate_key", "ERROR", {
+    filename: "stop_times.txt",
+    fieldName1: "trip_id,stop_sequence",
+    fieldValue1: "T1,2",
+  })
+  // T2 is of T1's route, or of the one T1 can be of now. The recheck is not about T2.
+  const headsign = notice(
+    "missing_recommended_field",
+    "WARNING",
+    { filename: "trips.txt", csvRowNumber: 3, fieldName: "trip_headsign" },
+    { filename: "trips.txt", csvRowNumber: 3, rowKey: { trip_id: "T2" } },
+  )
+  const marked = (rows, again, keepFixes) => {
+    const affected = [{ kind: "trip", id: "T1" }]
+    return m.applyRecheck(stored(rows), affected, again, keepFixes).fixesDropped ?? false
+  }
+  for (const id of [unknown("routes.txt"), unknown("stops.txt"), unknown("trips.txt"), shared]) {
+    for (const keepFixes of [true, false]) {
+      assert.equal(marked([id, headsign], [], keepFixes), true)
+      // Still unknown or shared. After an edit by hand the headsign can have a fix for another reason.
+      assert.equal(marked([id, headsign], [id], keepFixes), !keepFixes)
+      assert.equal(marked([id], [], keepFixes), false, "no notice is left")
+    }
+    assert.equal(marked([id, fixed(headsign, "X")], [], true), false, "it has its fix")
+  }
+  const service = unknown("calendar.txt or calendar_dates.txt")
+  assert.equal(marked([service, headsign], [], true), false, "no fix waits for a service")
+
+  // C1's parent HUB becomes a station, so the "hub" of C2 can mean it. The recheck is not about C2.
+  const noStation = notice("wrong_parent_location_type", "ERROR", {
+    csvRowNumber: 2,
+    stopId: "C1",
+    parentCsvRowNumber: 4,
+    parentStation: "HUB",
+    expectedLocationType: 1,
+  })
+  const parent = notice(
+    "foreign_key_violation",
+    "ERROR",
+    {
+      childFilename: "stops.txt",
+      childFieldName: "parent_station",
+      csvRowNumber: 3,
+      fieldValue: "hub",
+      parentFilename: "stops.txt",
+    },
+    { filename: "stops.txt", csvRowNumber: 3, rowKey: { stop_id: "C2" } },
+  )
+  const hub = [
+    { kind: "stop", id: "HUB" },
+    { kind: "stop", id: "C1" },
+  ]
+  const station = m.applyRecheck(stored([noStation, parent]), hub, [], true)
+  assert.deepEqual([station.outcome.notices.length, station.fixesDropped], [1, true])
+  const still = m.applyRecheck(stored([noStation, parent]), hub, [noStation], true)
+  assert.equal("fixesDropped" in still, false)
+})
+
+test("a validation of the whole feed ends the marks of a report that lost its fixes", () => {
+  const before = { ...stored([missingName("S1", 2)]), fixesDropped: true }
+  const rows = [fixed(missingName("S1", 2), "B")]
+  const partial = m.applyRecheck(before, [{ kind: "stop", id: "S1" }], rows)
+  assert.equal(partial.fixesDropped, true, "the other notices still have none")
+  const full = m.replaceAllNotices(before, rows)
+  assert.equal("fixesDropped" in full, false)
+  assert.deepEqual(newValues(full), ["B"])
+})

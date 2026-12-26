@@ -213,6 +213,9 @@ function PathwaysStatus({
   return (
     <SubjectStatus
       subjects={ordered.map((id) => ({ kind: "pathway", id, label: `Pathway ${id}` }))}
+      // With more than one connection the panel has a height of its own and scrolls itself, at every width
+      // (hasScrollableEdgePanel in PathwayFlowEditor.tsx).
+      inPopup={connections.length > 1 || "phone"}
     />
   )
 }

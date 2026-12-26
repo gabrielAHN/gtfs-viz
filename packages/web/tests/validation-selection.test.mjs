@@ -641,6 +641,55 @@ test("Validate again validates the left-out files as absent and filters the noti
   m.setValidationStatus(null)
 })
 
+test("a recheck reads the coordinates the import could not read, also after their notices are gone", async () => {
+  const unread = (stopId, fieldName, fieldValue) => ({
+    code: "invalid_float",
+    severity: "ERROR",
+    filename: "stops.txt",
+    csvRowNumber: 2,
+    notice: JSON.stringify({ filename: "stops.txt", csvRowNumber: 2, fieldName, fieldValue }),
+    rowKey: { stop_id: stopId },
+  })
+  const app = appConn()
+  const copies = []
+  const conn = {
+    ...app,
+    query: async (sql) => {
+      if (/^\s*COPY[\s\S]*\bstop_name\b/.test(sql)) copies.push(sql)
+      return app.query(sql)
+    },
+  }
+  const values = () => /\(VALUES (.*)\) u\(/.exec(copies.pop())?.[1]
+  m.configureRecheckRunner(async () => completeOutcome([]))
+  const report = (notices) =>
+    m.setValidationStatus(storedReport({ outcome: completeOutcome(notices) }))
+  report([
+    unread("S1", "stop_lat", "40,7500"),
+    unread("S1", "stop_lon", "-73,9800"),
+    unread("S'2", "stop_lon", "east"),
+    // Not coordinates of a stop the app has.
+    unread(undefined, "stop_lat", "40,7"),
+    { ...unread("S3", "stop_lat", "91"), code: "number_out_of_range" },
+    { ...unread("S4", "shape_pt_lat", "40,7"), filename: "shapes.txt" },
+  ])
+  const expected = "('S1', '40,7500', '-73,9800'), ('S''2', NULL::VARCHAR, 'east')"
+  await m.revalidateAll(conn)
+  assert.equal(values(), expected)
+  // The report has none of them now, but Revert can take a coordinate away again.
+  assert.deepEqual(m.getValidationStatus().outcome.notices, [])
+  await m.revalidateAll(conn)
+  assert.equal(values(), expected)
+  // Another feed's report.
+  report([unread("S1", "stop_lat", "1,5")])
+  await m.revalidateAll(conn)
+  assert.equal(values(), "('S1', '1,5', NULL::VARCHAR)")
+  report([])
+  await m.revalidateAll(conn)
+  assert.equal(copies.length, 1)
+  assert.equal(values(), undefined)
+  m.setValidationStatus(null)
+})
+
 test("a report from before this change (no leftOut) validates every table that exists, as now", async () => {
   const runs = []
   m.configureRecheckRunner(async (label, files) => {
