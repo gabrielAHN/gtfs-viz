@@ -265,6 +265,12 @@ const openApp = async (viewport = { width: 1280, height: 900 }) => {
 }
 
 const upload = (page, path) => page.locator('input[type="file"]').setInputFiles(path)
+// After File > Import the landing page is taken down and built again while the database resets, under an
+// overlay: a file given before the overlay is gone is lost.
+const resetDone = (page) =>
+  page
+    .getByText("Resetting database...", { exact: true })
+    .waitFor({ state: "hidden", timeout: 60_000 })
 // The Examples menu has run its open effects (focus on an item, Escape and outside clicks handled).
 const menuReady = (page) =>
   page.waitForFunction(() => document.activeElement?.getAttribute("role") === "menuitem", null, {
@@ -2087,6 +2093,7 @@ try {
       await s.shot(page, "13-importer")
 
       // The next import validates and stores its report as usual.
+      await resetDone(page)
       await upload(page, feed("bart-ok.zip"))
       await waitForApp(page)
       const next = await page.evaluate(() =>
@@ -5497,6 +5504,9 @@ try {
     async (s) => {
       const d = (s.entry.data = {})
       const { context, page } = await openHookedApp()
+      // Playwright reports a file picker only some time after the first listener is added: one that a key
+      // opens right then is missed. So listen from the start.
+      page.on("filechooser", () => {})
       try {
         for (const [width, height] of [
           [1280, 900],
@@ -10010,6 +10020,7 @@ try {
         s.entry.data.stored = await stored(page)
         assert.equal(s.entry.data.stored, null, "nothing stored after Import")
         await s.shot(page, "92-importer")
+        await resetDone(page)
         await upload(page, feed("bart-stops-header-only.zip"))
         await waitForApp(page)
         s.entry.data.label = await menuButton(page).getAttribute("aria-label")
