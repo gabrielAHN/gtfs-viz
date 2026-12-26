@@ -69,8 +69,9 @@ export default function NoticeWarning({
     )
   }
   return (
+    // A code or an id can be wider than a phone's screen, with no space in it: it breaks anywhere.
     <section
-      className={cn("space-y-2", className)}
+      className={cn("space-y-2 [overflow-wrap:anywhere]", className)}
       data-testid="notice-warning"
       data-severity={SEVERITY_LABELS[severity]}
     >

@@ -133,6 +133,11 @@ function NoticeItem({
   )
 }
 
+// Whether the section stands in something that scrolls itself, so that its list scrolls with that and
+// not on its own: a map's popup (MapClickPopup) or, below md, a panel of the pathways editor ("phone",
+// FlowPopupPanel).
+type InPopup = boolean | "phone"
+
 // The selection's validation section: "Validation: N warnings", collapsed, listing the notices about
 // it one line each. Opened from a notice's Open link, it stays closed and lists that notice first.
 // Open, its list scrolls in a few lines' height, so what the page is about stays in view under it.
@@ -143,8 +148,7 @@ export default function SubjectStatus({
 }: {
   subjects: StatusSubject[]
   className?: string
-  // In a map's popup, which scrolls itself (MapClickPopup): the list scrolls with it, not on its own.
-  inPopup?: boolean
+  inPopup?: InPopup
 }) {
   const refs = subjects.map(({ kind, id }) => ({ kind, id }))
   const found = useSubjectNotices(refs)
@@ -186,7 +190,8 @@ export default function SubjectStatus({
     ) : stored?.outdated ? (
       <span className="ml-1 text-muted-foreground">(may be out of date)</span>
     ) : null
-  const base = cn("rounded-md border px-3 py-2 text-xs", className)
+  // A long id breaks anywhere, as in NoticeWarning.
+  const base = cn("rounded-md border px-3 py-2 text-xs [overflow-wrap:anywhere]", className)
 
   if (found.state !== "issues" && !fixed) {
     return (
@@ -232,6 +237,7 @@ export default function SubjectStatus({
             className={cn(
               "space-y-2",
               !inPopup && "scrollbar-visible max-h-64 overflow-y-auto rounded-sm",
+              inPopup === "phone" && "scrollbar-visible rounded-sm md:max-h-64 md:overflow-y-auto",
             )}
             data-notice-list
           >
@@ -347,7 +353,7 @@ export function StationStatus({
 }: {
   stationId: string
   className?: string
-  inPopup?: boolean
+  inPopup?: InPopup
 }) {
   const { conn, initialized } = useDuckDB() ?? {}
   const validated = useValidated()
@@ -384,7 +390,7 @@ export function StopStatus({
 }: {
   stopId: string
   className?: string
-  inPopup?: boolean
+  inPopup?: InPopup
 }) {
   const { conn, initialized } = useDuckDB() ?? {}
   const validated = useValidated()

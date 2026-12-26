@@ -20,8 +20,9 @@ const MATCH: [number, number, number, number] = [139, 92, 246, 255]
 const MAP_WIDTH = 560
 const MAP_HEIGHT = 380
 
-// A notice's map takes at most half of the box its row opens in (max-h-[70vh] in NoticeRows.tsx), so
-// the notice and its map are in view together. Never under 14rem: fitView's margin still holds.
+// A notice's map takes at most half of the box its row opens in (max-h-[70vh] in NoticeRows.tsx): in a
+// laptop's window the notice and its map are in view together. It is never under 14rem, for fitView's
+// margin, so in a lower window the box scrolls.
 export const NOTICE_MAP_HEIGHT = "h-72 max-h-[max(14rem,35vh)] sm:h-96"
 
 // The view that fits the points: the centre of their box and the zoom at which the box fills the map.

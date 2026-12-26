@@ -279,9 +279,13 @@ export function NoticeMapCard({ marks, tripId }: { marks: TripMarks; tripId: str
   const mapId = `trip-notice-map-${tripId}`
   const Chevron = open ? BiChevronUp : BiChevronDown
   return (
+    // A long id breaks anywhere, as in NoticeWarning.
     <div
       {...markProps(mark, "map")}
-      className={cn("scroll-mt-24 space-y-1 rounded-md border p-2", markClass(mark.severity))}
+      className={cn(
+        "scroll-mt-24 space-y-1 rounded-md border p-2 [overflow-wrap:anywhere]",
+        markClass(mark.severity),
+      )}
       style={RING}
     >
       <div className="flex items-start gap-3">

@@ -84,7 +84,8 @@ export default function NoticeRows({
 
   // The open row and its preview stay in view in the box: the row under the table's head, the preview
   // as far as it fits below it. Again when the preview grows, as its feed rows and its map load after
-  // it opens. Only the box scrolls, never the page.
+  // it opens, but not once the reader has scrolled the box, until a press or a key in the preview (its
+  // Map tab, which opens on the press, not on the click). Only the box scrolls, never the page.
   useLayoutEffect(() => {
     const box = boxRef.current
     const head = box?.querySelector("thead")
@@ -98,13 +99,30 @@ export default function NoticeRows({
     // Closing a preview above the row can leave the row above the box's visible part.
     if (aboveRow() < 0) box.scrollTop += aboveRow()
     let height = 0
+    let left = box.scrollTop
+    const follow = () => {
+      left = box.scrollTop
+    }
     const observer = new ResizeObserver(() => {
-      const before = height
-      height = preview.getBoundingClientRect().height
-      if (height > before) box.scrollTop += Math.max(0, Math.min(hidden(), aboveRow()))
+      const grown = preview.getBoundingClientRect().height - height
+      height += grown
+      // Not where it was left: the reader scrolled it. (A preview that got shorter can also leave the box
+      // less far to scroll.)
+      const end = box.scrollHeight - box.clientHeight
+      if (Math.abs(box.scrollTop - Math.min(left, end)) > 1) return
+      const by = grown > 0 ? Math.min(hidden(), aboveRow()) : 0
+      // Setting scrollTop, also to what it is, can end a turn of the wheel.
+      if (by > 0) box.scrollTop += by
+      follow()
     })
     observer.observe(preview)
-    return () => observer.disconnect()
+    preview.addEventListener("mousedown", follow)
+    preview.addEventListener("keydown", follow)
+    return () => {
+      observer.disconnect()
+      preview.removeEventListener("mousedown", follow)
+      preview.removeEventListener("keydown", follow)
+    }
   }, [open])
 
   // Arriving with notice=<key>: show enough rows to include it and open it, once per key; the

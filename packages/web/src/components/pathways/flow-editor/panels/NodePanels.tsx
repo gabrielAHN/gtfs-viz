@@ -208,7 +208,9 @@ export function PathwayFlowNodeInfoPanel({
           )}
         </div>
 
-        {freshNodeData.stop_id ? <StopStatus stopId={String(freshNodeData.stop_id)} /> : null}
+        {freshNodeData.stop_id ? (
+          <StopStatus stopId={String(freshNodeData.stop_id)} inPopup="phone" />
+        ) : null}
 
         <div className="border-t pt-3 space-y-3">
           <div className="flex items-center justify-between gap-2">
