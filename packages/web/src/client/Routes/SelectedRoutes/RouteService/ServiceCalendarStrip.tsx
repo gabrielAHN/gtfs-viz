@@ -253,7 +253,8 @@ export default function ServiceCalendarStrip({
                     aria-label={dayLabel(day)}
                     title={`${day.key} = ${day.raw ?? 0}`}
                     className={cn(
-                      "inline-flex items-center gap-1 rounded-sm border px-1.5 text-xs",
+                      // px-1: the seven days fit in one line of a phone.
+                      "inline-flex items-center gap-1 rounded-sm border px-1 text-xs sm:px-1.5",
                       day.on
                         ? "border-foreground/50 font-semibold text-foreground"
                         : "border-transparent text-muted-foreground",

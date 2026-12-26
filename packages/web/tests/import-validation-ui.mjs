@@ -10543,7 +10543,7 @@ try {
   //   95 BART: an opened code's rows, in a laptop's window and a phone's
   //   96 over ten notices about one trip, at 1280 and 390 px; about one platform in a map's popup; and
   //      about a platform and a pair of pathways in the pathways editor's panel, at both widths
-  //   97 a long code (BART) and long ids (the links feed) at 320 px, and a calendar at 390 and 320 px
+  //   97 a long code (BART) and long ids (the links feed) at 320 px, and a calendar at 375 and 320 px
 
   // The open notice in its box: the row under the table's head, the preview down to its end or, when
   // it is taller, to the box's.
@@ -10828,24 +10828,26 @@ try {
       d.map = await past(preview)
       await s.shot(page, "97-preview", undefined, true)
 
-      // A calendar's weekdays stay whole, and take a second line where they do not fit in one.
+      // A calendar's weekdays stay whole: in one line at 375 px, in two where one has no room for them.
       const noDay = "service_has_no_active_day_of_the_week"
       const strip = previewOf(page, noDay)
       await openPreview(page, noDay)
       await strip.getByTestId("notice-view-calendar").click()
       const weekdays = strip.getByRole("group", { name: "Weekdays the service runs" })
       await weekdays.waitFor({ timeout: 60_000 })
-      for (const width of [390, 320]) {
+      for (const width of [375, 320]) {
         await page.setViewportSize({ width, height: 700 })
         await page.waitForTimeout(500)
-        const lines = await weekdays.evaluate((el) =>
-          [...el.children].map((day) => {
+        const { lines, tops } = await weekdays.evaluate((el) => ({
+          lines: [...el.children].map((day) => {
             const name = document.createRange()
             name.selectNodeContents(day.firstChild)
             return name.getClientRects().length
           }),
-        )
+          tops: [...el.children].map((day) => Math.round(day.getBoundingClientRect().top)),
+        }))
         assert.deepEqual(lines, Array(7).fill(1), `${width}: lines per weekday`)
+        if (width === 375) assert.equal(new Set(tops).size, 1, `${width}: the days in one line`)
         d[`calendar${width}`] = await past(strip)
         await s.shot(page, `97-calendar-${width}`, undefined, true)
       }
