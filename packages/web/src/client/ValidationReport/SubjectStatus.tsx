@@ -135,12 +135,16 @@ function NoticeItem({
 
 // The selection's validation section: "Validation: N warnings", collapsed, listing the notices about
 // it one line each. Opened from a notice's Open link, it stays closed and lists that notice first.
+// Open, its list scrolls in a few lines' height, so what the page is about stays in view under it.
 export default function SubjectStatus({
   subjects,
   className,
+  inPopup = false,
 }: {
   subjects: StatusSubject[]
   className?: string
+  // In a map's popup, which scrolls itself (MapClickPopup): the list scrolls with it, not on its own.
+  inPopup?: boolean
 }) {
   const refs = subjects.map(({ kind, id }) => ({ kind, id }))
   const found = useSubjectNotices(refs)
@@ -224,32 +228,41 @@ export default function SubjectStatus({
       </button>
       {open && (
         <div className="mt-1.5 space-y-2">
-          {fixed && focus && (
-            <ul className="space-y-1.5">
-              <NoticeItem notice={fixed} subject={focus.subject} found={false} linked />
-            </ul>
-          )}
-          {sections.map((section) => (
-            <div key={`${section.ref.kind}:${section.ref.id}`} className="space-y-2">
-              {grouped && <div className="font-medium">{labelOf(section.ref)}</div>}
+          <div
+            className={cn(
+              "space-y-2",
+              !inPopup && "scrollbar-visible max-h-64 overflow-y-auto rounded-sm",
+            )}
+            data-notice-list
+          >
+            {fixed && focus && (
               <ul className="space-y-1.5">
-                {section.shown.map((notice, index) => (
-                  <NoticeItem
-                    key={index}
-                    notice={notice}
-                    subject={section.ref}
-                    found
-                    linked={notice === linkedNotice}
-                  />
-                ))}
+                <NoticeItem notice={fixed} subject={focus.subject} found={false} linked />
               </ul>
-            </div>
-          ))}
-          {total > listed && (
-            <p className="text-muted-foreground">
-              and {(total - listed).toLocaleString("en-US")} more
-            </p>
-          )}
+            )}
+            {sections.map((section) => (
+              <div key={`${section.ref.kind}:${section.ref.id}`} className="space-y-2">
+                {grouped && <div className="font-medium">{labelOf(section.ref)}</div>}
+                <ul className="space-y-1.5">
+                  {section.shown.map((notice, index) => (
+                    <NoticeItem
+                      key={index}
+                      notice={notice}
+                      subject={section.ref}
+                      found
+                      linked={notice === linkedNotice}
+                    />
+                  ))}
+                </ul>
+              </div>
+            ))}
+            {/* The end of the list: under the box it would read as counted from the lines in view. */}
+            {total > listed && (
+              <p className="text-muted-foreground">
+                and {(total - listed).toLocaleString("en-US")} more
+              </p>
+            )}
+          </div>
           {/* Each notice links to itself; several also link to all of them together. */}
           {total + (fixed ? 1 : 0) > 1 && (
             <ValidationLink subject={primary} className="inline-block font-medium">
@@ -327,7 +340,15 @@ const useWithNotices = (refs: readonly StatusSubject[]): StatusSubject[] => {
 }
 
 // The station itself, then its parts and pathways, each part's notices under its name.
-export function StationStatus({ stationId, className }: { stationId: string; className?: string }) {
+export function StationStatus({
+  stationId,
+  className,
+  inPopup,
+}: {
+  stationId: string
+  className?: string
+  inPopup?: boolean
+}) {
   const { conn, initialized } = useDuckDB() ?? {}
   const validated = useValidated()
   const { data } = useQuery({
@@ -350,13 +371,21 @@ export function StationStatus({ stationId, className }: { stationId: string; cla
       })),
     ]
   }, [data, stationId])
-  return <SubjectStatus subjects={subjects} className={className} />
+  return <SubjectStatus subjects={subjects} className={className} inPopup={inPopup} />
 }
 
 // A stop (a platform, an entrance, a node, a stop) with the stops under it, each under its name: a
 // view that shows a stop but not its children (a platform's boarding areas on the parts map) lists
 // their notices here.
-export function StopStatus({ stopId, className }: { stopId: string; className?: string }) {
+export function StopStatus({
+  stopId,
+  className,
+  inPopup,
+}: {
+  stopId: string
+  className?: string
+  inPopup?: boolean
+}) {
   const { conn, initialized } = useDuckDB() ?? {}
   const validated = useValidated()
   const { data } = useQuery({
@@ -378,7 +407,7 @@ export function StopStatus({ stopId, className }: { stopId: string; className?: 
     () => (shown.length === 0 ? [{ kind: "stop", id: stopId }] : [self, ...shown]),
     [self, shown, stopId],
   )
-  return <SubjectStatus subjects={subjects} className={className} />
+  return <SubjectStatus subjects={subjects} className={className} inPopup={inPopup} />
 }
 
 // A trip with its shape, the shape's notices under its name (the trips view has no shape page).

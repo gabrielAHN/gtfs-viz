@@ -4,8 +4,9 @@
 // one per table at
 // a time. `selected` (the page's notice= parameter) opens that notice's row, brings it into view
 // and focuses its preview. A notice with a fix has a Fix link: it opens the Edits page with the
-// fix's edits next to what they change (FixReview.tsx).
-import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react"
+// fix's edits next to what they change (FixReview.tsx). The table scrolls both ways in its own box:
+// an opened code is no taller than the box, and its sideways scrollbar is on screen.
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { Link } from "@tanstack/react-router"
 import { BiChevronDown, BiChevronRight } from "react-icons/bi"
 import { Badge } from "@/components/ui/badge"
@@ -77,8 +78,34 @@ export default function NoticeRows({
   // The notice whose preview is open (a recheck gives new notice objects, which close it).
   const [openRow, setOpenRow] = useState<NoticeRow | null>(null)
   const open = openRow === null ? -1 : visible.indexOf(openRow)
+  const boxRef = useRef<HTMLDivElement>(null)
   const rowRefs = useRef(new Map<number, HTMLTableRowElement>())
   const panelRef = useRef<HTMLTableRowElement>(null)
+
+  // The open row and its preview stay in view in the box: the row under the table's head, the preview
+  // as far as it fits below it. Again when the preview grows, as its feed rows and its map load after
+  // it opens. Only the box scrolls, never the page.
+  useLayoutEffect(() => {
+    const box = boxRef.current
+    const head = box?.querySelector("thead")
+    const row = rowRefs.current.get(open)
+    const preview = panelRef.current?.querySelector("[data-testid=notice-preview]")
+    if (!box || !head || !row || !preview) return
+    const aboveRow = () => row.getBoundingClientRect().top - head.getBoundingClientRect().bottom
+    const hidden = () =>
+      preview.getBoundingClientRect().bottom -
+      (box.getBoundingClientRect().top + box.clientTop + box.clientHeight)
+    // Closing a preview above the row can leave the row above the box's visible part.
+    if (aboveRow() < 0) box.scrollTop += aboveRow()
+    let height = 0
+    const observer = new ResizeObserver(() => {
+      const before = height
+      height = preview.getBoundingClientRect().height
+      if (height > before) box.scrollTop += Math.max(0, Math.min(hidden(), aboveRow()))
+    })
+    observer.observe(preview)
+    return () => observer.disconnect()
+  }, [open])
 
   // Arriving with notice=<key>: show enough rows to include it and open it, once per key; the
   // effect below then brings it into view and focuses its preview.
@@ -96,10 +123,10 @@ export default function NoticeRows({
     setFocusPending(true)
   }, [target, selected, rows, shown])
   // Once the preview is rendered and after the page's own scroll to the code row (one frame), the
-  // notice's row comes into view and its preview gets the focus. The effect depends on the open row
-  // only, not on `rows` (a new array on each of the parent's renders), so its frames are cancelled
-  // only when the open row changes or the table goes, and StrictMode's simulated remount (effects
-  // cleaned up, then run again) schedules them again.
+  // table's box comes into view (the row is in view in it: the effect above) and the preview gets the
+  // focus. The effect depends on the open row only, not on `rows` (a new array on each of the
+  // parent's renders), so its frames are cancelled only when the open row changes or the table goes,
+  // and StrictMode's simulated remount (effects cleaned up, then run again) schedules them again.
   useEffect(() => {
     if (!focusPending || open < 0) return
     let inner = 0
@@ -107,7 +134,7 @@ export default function NoticeRows({
       inner = requestAnimationFrame(() => {
         const panel = panelRef.current?.querySelector<HTMLElement>("[data-testid=notice-preview]")
         if (!panel) return
-        rowRefs.current.get(open)?.scrollIntoView({ block: "start" })
+        boxRef.current?.scrollIntoView({ block: "start" })
         panel.focus({ preventScroll: true })
         setFocusPending(false)
       })
@@ -127,11 +154,21 @@ export default function NoticeRows({
 
   return (
     <div id={id} className="flex flex-col gap-2 p-2" data-testid={`notices-${code}`}>
-      <div className="max-w-full overflow-x-auto rounded-md border bg-background">
+      <div
+        ref={boxRef}
+        // Without select buttons (the importer's dialog) the box takes the focus itself, so the keys
+        // scroll it.
+        {...(inFeed ? {} : { tabIndex: 0, role: "region", "aria-label": `Notices of ${code}` })}
+        data-testid="notice-box"
+        // scroll-pt: a focused button is never under the table's head. The preview finds the box by
+        // overflow-x-auto (NoticePreview.tsx), so not overflow-auto.
+        className="scrollbar-visible max-h-[70vh] max-w-full scroll-mt-24 scroll-pt-9 overflow-x-auto overflow-y-auto rounded-md border bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
         <table className="w-max min-w-full text-left text-xs">
           <caption className="sr-only">{`Notices of ${code}`}</caption>
-          <thead>
-            <tr className="border-b bg-muted/50 text-muted-foreground">
+          {/* The head stays at the top of the box (a border would scroll away with the rows). */}
+          <thead className="sticky top-0 z-10 bg-background [&_th]:shadow-[inset_0_-1px_0_hsl(var(--border))]">
+            <tr className="bg-muted/50 text-muted-foreground">
               <th scope="col" className="px-2 py-1.5 font-medium">
                 Subject
               </th>
@@ -178,7 +215,7 @@ export default function NoticeRows({
                         : undefined
                     }
                     className={cn(
-                      "scroll-mt-24 border-b last:border-0 align-top",
+                      "border-b last:border-0 align-top",
                       inFeed && "cursor-pointer",
                       // Selected: its own background, stronger than hover's.
                       isOpen ? "bg-muted" : inFeed && "hover:bg-muted/40",

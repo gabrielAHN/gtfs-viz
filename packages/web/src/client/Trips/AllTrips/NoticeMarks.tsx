@@ -1,14 +1,15 @@
 // The marks on the trips view for the notice an Open link came from (val-ux2 routing, groups B, C
 // and D; what each code marks: lib/gtfs-validation/tripNoticeMarks.ts). Arriving with `noticeCode`
 // and a `noticeSubject` naming the selected trip (or the shape it uses), the Timetable marks the
-// stop-time rows at fault, the trip summary the field at fault, and the Map tab a card that draws the
-// stop or shape points at fault. Each mark carries data-notice-highlight="<code>", an edge or ring in
-// the severity's colour (--notice-mark) and an icon named "<Severity>: <Code title>". Selecting
-// another trip removes them; a row or field that cannot be found is not marked (never another one).
-import { useEffect, useMemo, useRef, type CSSProperties, type ReactNode } from "react"
+// stop-time rows at fault, the trip summary the field at fault, and the Map tab a card that names the
+// stop or shape points at fault and draws them on Show close-up. Each mark carries
+// data-notice-highlight="<code>", an edge or ring in the severity's colour (--notice-mark) and an icon
+// named "<Severity>: <Code title>". Selecting another trip removes them; a row or field that cannot be
+// found is not marked (never another one).
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react"
 import { useRouterState } from "@tanstack/react-router"
 import { useQuery } from "@tanstack/react-query"
-import { BiError, BiErrorCircle, BiInfoCircle } from "react-icons/bi"
+import { BiChevronDown, BiChevronUp, BiError, BiErrorCircle, BiInfoCircle } from "react-icons/bi"
 import { useDuckDB } from "@/context/duckdb.client"
 import { isCliSession } from "@/lib/cli/isCliSession"
 import { cn } from "@/lib/utils"
@@ -262,8 +263,11 @@ export function MarkedField({
   )
 }
 
-// The Map tab's card for a shape notice: what the notice names, drawn as on the Validation page.
+// The Map tab's card for a shape notice: the notice and what it names on two lines, above the trip's
+// own map. It arrives closed, as the validation section does; Show close-up draws what the notice
+// names as the Validation page does.
 export function NoticeMapCard({ marks, tripId }: { marks: TripMarks; tripId: string }) {
+  const [open, setOpen] = useState(false)
   const first = marks.notices.find((notice) => notice.geometry)
   if (!first?.geometry) return null
   const mark: Mark = {
@@ -272,26 +276,51 @@ export function NoticeMapCard({ marks, tripId }: { marks: TripMarks; tripId: str
     label: markLabel(first.severity, codeTitle(first.code)),
   }
   const more = marks.notices.length - 1
+  const mapId = `trip-notice-map-${tripId}`
+  const Chevron = open ? BiChevronUp : BiChevronDown
   return (
     <div
       {...markProps(mark, "map")}
       className={cn("scroll-mt-24 space-y-1 rounded-md border p-2", markClass(mark.severity))}
       style={RING}
     >
-      <p className="flex items-center gap-1.5 text-sm font-medium" data-notice-text>
-        <MarkIcon mark={mark} />
-        {codeTitle(first.code)}
-        {more > 0 && (
-          <span className="text-xs font-normal text-muted-foreground">
-            {`(1 of ${marks.notices.length} on this trip)`}
-          </span>
-        )}
-      </p>
-      <NoticeMapPanel
-        id={`trip-notice-map-${tripId}`}
-        geometry={first.geometry}
-        cacheKey={`trip:${tripId}:${first.code}`}
-      />
+      <div className="flex items-start gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-medium" data-notice-text>
+            <MarkIcon mark={mark} className="mr-1.5 align-[-2px]" />
+            {codeTitle(first.code)}
+            {more > 0 && (
+              <span className="ml-1.5 text-xs font-normal text-muted-foreground">
+                {`(1 of ${marks.notices.length} on this trip)`}
+              </span>
+            )}
+          </p>
+          {/* Open, the map's panel says it. */}
+          {!open && (
+            <p className="text-xs" data-testid="notice-map-summary">
+              {first.geometry.summary}
+            </p>
+          )}
+        </div>
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={mapId}
+          data-testid="notice-map-open"
+          onClick={() => setOpen(!open)}
+          className="inline-flex shrink-0 items-center gap-1 rounded py-1 text-xs font-medium underline underline-offset-2 hover:decoration-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {open ? "Hide close-up" : "Show close-up"}
+          <Chevron className="h-4 w-4 shrink-0" aria-hidden="true" />
+        </button>
+      </div>
+      {open && (
+        <NoticeMapPanel
+          id={mapId}
+          geometry={first.geometry}
+          cacheKey={`trip:${tripId}:${first.code}`}
+        />
+      )}
     </div>
   )
 }

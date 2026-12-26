@@ -13,6 +13,7 @@ Notable changes to GTFS Viz: the web app, the docs site, `@gtfs-viz/duckdb-clien
 
 ### Changed
 
+- Long validation output no longer fills the page. An opened code on the Validation page scrolls in its own box, both ways, with the column names and the opened notice in view. A selection's validation section scrolls its list the same way. On a trip's **Map** tab, a notice about its shape is two lines above the trip's map, and **Show close-up** draws it.
 - The lists on **Edits & Export** show 100 edits (25 in the review of a fix, 50 trips under **stop_times.txt**) and a button for more, so the page stays quick with tens of thousands of edits.
 - Exporting stop times, and checking an edit after it is saved, need about a quarter to a third of the memory they did on a large feed.
 

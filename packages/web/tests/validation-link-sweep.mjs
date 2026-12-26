@@ -175,11 +175,11 @@ const routingProbe = async (page, code, group) => {
   return { ...found, view }
 }
 
-// Group C: the marked card's map must have drawn the notice before the screenshot. The card's
-// preview must reach data-preview-state="ready" and its map canvas must show the notice's colours
-// (the place in orange, the matched point in violet, trip stops in blue: PreviewPointsMap.tsx), read
-// from a screenshot of the canvas (deck.gl's WebGL buffer is not readable after a frame). Waits up
-// to 20 s; returns { drawn, state, pixels }.
+// Group C: the marked card's map, opened here (the card arrives closed), must have drawn the notice
+// before the screenshot. The card's preview must reach data-preview-state="ready" and its map canvas
+// must show the notice's colours (the place in orange, the matched point in violet, trip stops in
+// blue: PreviewPointsMap.tsx), read from a screenshot of the canvas (deck.gl's WebGL buffer is not
+// readable after a frame). Waits up to 20 s; returns { drawn, state, pixels }.
 const NOTICE_COLOURS = [
   [249, 115, 22],
   [139, 92, 246],
@@ -188,11 +188,13 @@ const NOTICE_COLOURS = [
 const mapDrawn = async (page, code) => {
   const card = page.locator(`[data-notice-highlight="${code}"][data-notice-mark="map"]`).first()
   const preview = card.locator('[data-testid="notice-map-preview"]').first()
+  const show = card.locator('[data-testid="notice-map-open"][aria-expanded="false"]')
   let last = { drawn: false, state: "no map card", pixels: 0 }
   for (let waited = 0; waited <= 20_000; waited += 1_000) {
     if ((await card.count()) === 0) {
       last = { drawn: false, state: "no map card", pixels: 0 }
     } else {
+      if ((await show.count()) > 0) await show.click().catch(() => {})
       const state = (await preview.getAttribute("data-preview-state").catch(() => null)) ?? "none"
       const canvas = preview.locator("canvas").first()
       if (state === "ready" && (await canvas.count()) > 0) {

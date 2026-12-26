@@ -188,7 +188,7 @@ function StopsMap({
               "Location Type",
               "Wheelchair",
             ]}
-            details={<StopStatus stopId={String(clickData.stop_id)} />}
+            details={<StopStatus stopId={String(clickData.stop_id)} inPopup />}
             actions={
               <TooltipProvider delayDuration={300}>
                 <div className="space-y-2">

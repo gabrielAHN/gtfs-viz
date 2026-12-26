@@ -170,6 +170,9 @@
 //   90-94 the header's file button (agent/file-menu): the feed's name (cut with an ellipsis, the full
 //     name in its accessible name and tooltip), its dropdown (Import, Export, Validation with the
 //     count) by mouse and keyboard, Escape closing it at once, the phone sheet with navigation only
+//   95-96 long validation output scrolls in a box of its own (agent/notice-size): 95 an opened code's
+//     rows, the table's head and the opened notice in view; 96 over ten notices in a selection's
+//     section, and in a map's popup, which scrolls itself
 // Writes <out>/result.json, the screenshots and the downloaded report files.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
@@ -397,6 +400,32 @@ const openLinks = (page, code) => noticeTable(page, code).getByRole("link", { na
 // (notice-panel) when the notice has them.
 const inlineRows = (page, code) => noticeTable(page, code).getByTestId("notice-row")
 const inlineSelect = (page, code, n) => inlineRows(page, code).nth(n).getByTestId("notice-select")
+// The box a code's rows scroll in (notice-box): its visible size, how far it scrolls, and where the
+// table's head, last column, open row and preview are, in px from the visible part's top left. `page`
+// is the page around it: how far it scrolls sideways, and where it is.
+const readBox = (page, code) =>
+  noticeTable(page, code)
+    .getByTestId("notice-box")
+    .evaluate((box) => {
+      const { top, left } = box.getBoundingClientRect()
+      const at = (selector) => {
+        const r = box.querySelector(selector)?.getBoundingClientRect()
+        if (!r) return null
+        const y = top + box.clientTop
+        const x = left + box.clientLeft
+        return { top: r.top - y, bottom: r.bottom - y, left: r.left - x, right: r.right - x }
+      }
+      return {
+        width: box.clientWidth,
+        height: box.clientHeight,
+        scrolls: { x: box.scrollWidth - box.clientWidth, y: box.scrollHeight - box.clientHeight },
+        head: at("thead"),
+        lastColumn: at("thead th:last-child"),
+        row: at("tr[data-selected=true]"),
+        preview: at("[data-testid=notice-preview]"),
+        page: { x: document.documentElement.scrollWidth - innerWidth, y: scrollY },
+      }
+    })
 // What the open preview of `code`'s table shows, once it knows whether a page shows the notice.
 const readPreview = async (page, code) => {
   const preview = noticeTable(page, code).getByTestId("notice-preview")
@@ -1722,11 +1751,25 @@ try {
   })
 
   await scenario("8 bart-stops-extra-cell: import fails, report opens", async (s) => {
-    const { context } = await failedImport(s, "8", "bart-stops-extra-cell.zip", {
+    const code = "invalid_row_length"
+    const { context, page } = await failedImport(s, "8", "bart-stops-extra-cell.zip", {
       errorTitle: "GTFS import failed",
-      code: "invalid_row_length",
+      code,
       count: "289",
     })
+    // The dialog's rows open nothing: the box they scroll in takes the focus, and the keys scroll it.
+    await page.getByRole("button", { name: "View validation report" }).click()
+    await expandCode(page, code)
+    s.entry.data.box = await readBox(page, code)
+    assert.ok(s.entry.data.box.height <= 0.7 * 900, `the box's height: ${s.entry.data.box.height}`)
+    assert.ok(s.entry.data.box.scrolls.y > 0, "25 rows scroll in the box")
+    const box = page.getByRole("region", { name: `Notices of ${code}` })
+    await box.focus()
+    await page.keyboard.press("PageDown")
+    await page.waitForFunction((el) => el.scrollTop > 0, await box.elementHandle(), {
+      timeout: 5_000,
+    })
+    await s.shot(page, "8-box-scrolled")
     await context.close()
   })
 
@@ -7511,7 +7554,7 @@ try {
   //   75 group B, fast_travel_between_far_stops on TF (helpers/map-feed.mjs): Timetable active, both
   //     stop-time rows (sequences 1 and 10) marked and in the viewport; the status lists the notice
   //   76 group C, stop_too_far_from_shape on TA1: Map active (view=map in the URL), the notice's map
-  //     card marks stop G3 against shape SA
+  //     card names stop G3 and shape SA in two lines, and Show close-up draws them
   //   77 group D, trip_headsign_matches_intermediate_stop on T_zz_headsign (helpers/links-feed.mjs): the
   //     summary's Headsign field marked, and the stop row it matches (MID, sequence 2)
   //   78 the mark goes when another trip is selected (the selected-trip bar, then TB1 in the table)
@@ -7746,13 +7789,31 @@ try {
       assert.match(card.text, /Stop G3/)
       assert.match(card.text, /shape SA/)
       assert.ok(card.inViewport, "the map card is in the viewport on arrival")
-      // The card draws the stop and the shape (a map canvas) and says which ids it marks.
+      // The card arrives closed: the notice and what it names, with the trip's own map under it.
       const preview = page.locator('[data-notice-highlight][data-notice-mark="map"]').first()
+      const toggle = preview.getByTestId("notice-map-open")
+      const heightOf = () => preview.evaluate((el) => Math.round(el.getBoundingClientRect().height))
+      d.closed = { height: await heightOf(), button: await toggle.innerText() }
+      assert.equal(await toggle.getAttribute("aria-expanded"), "false")
+      assert.equal(d.closed.button, "Show close-up")
+      assert.equal(await preview.locator("canvas").count(), 0, "nothing drawn until Show close-up")
+      assert.ok(d.closed.height <= 80, `the closed card's height: ${d.closed.height}`)
+      // Show close-up draws the stop and the shape (a map canvas) and says which ids it marks.
+      await toggle.focus()
+      await page.keyboard.press("Enter")
+      assert.equal(await toggle.getAttribute("aria-expanded"), "true")
       await preview.locator("canvas").first().waitFor({ timeout: 60_000 })
-      d.highlight = await preview
-        .locator('[data-testid="notice-map-preview"]')
-        .getAttribute("data-highlight-from")
+      const drawn = preview.locator('[data-testid="notice-map-preview"]')
+      d.highlight = await drawn.getAttribute("data-highlight-from")
       assert.equal(d.highlight, "G3")
+      assert.equal(await toggle.getAttribute("aria-controls"), await drawn.getAttribute("id"))
+      assert.equal(await preview.getByTestId("notice-map-summary").count(), 1, "said once")
+      d.open = { height: await heightOf(), button: await toggle.innerText() }
+      await s.shot(page, "76-shape-open")
+      await toggle.click()
+      assert.equal(d.open.button, "Hide close-up")
+      assert.equal(await preview.locator("canvas").count(), 0)
+      assert.equal(await heightOf(), d.closed.height, "closed again")
       await statusListing(page, code, "trip:TA1")
       d.looks = await markLooks(s, page, code, "76-shape")
     },
@@ -10475,6 +10536,184 @@ try {
     },
   )
   // --- end agent/notice-landing ---
+  // --- agent/notice-size ---
+  // Long validation output scrolls in a box of its own (76: the trip Map tab's card arrives closed;
+  // 8: the importer's dialog):
+  //   95 BART: an opened code's rows, at 1280 and 390 px
+  //   96 over ten notices about one trip, at 1280 and 390 px, and about one platform in a map's popup
+
+  // The open notice in its box: the row under the table's head, the preview down to its end or, when
+  // it is taller, to the box's.
+  const openInBox = async (page, code, what) => {
+    let looks
+    for (let waited = 0; waited <= 10_000; waited += 250) {
+      looks = await readBox(page, code)
+      const underHead = looks.row.top - looks.head.bottom
+      if (underHead > -1 && (looks.preview.bottom < looks.height + 1 || underHead < 1)) return looks
+      await page.waitForTimeout(250)
+    }
+    assert.fail(`${what}: the open notice is out of view in its box: ${JSON.stringify(looks)}`)
+  }
+
+  await scenario(
+    "95 an opened code's rows scroll in their own box, at most 70% of the window high: the table's head and the opened notice stay in view, every column can be reached, the page never moves",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const { page } = await bartSession()
+      const code = "trip_headsign_matches_intermediate_stop"
+      // As the window shows it (`shot` scrolls everything on this page to the top first).
+      const shot = (name) => s.shot(page, `95-${name}`, undefined, true)
+      const box = noticeTable(page, code).getByTestId("notice-box")
+      const preview = box.getByTestId("notice-preview")
+      try {
+        for (const [width, height] of [
+          [1280, 900],
+          [390, 844],
+        ]) {
+          await page.setViewportSize({ width, height })
+          await validationPage(page, `?code=${code}`)
+          await inlineRows(page, code).first().waitFor({ timeout: 60_000 })
+          await page.waitForTimeout(500)
+          const looks = (d[width] = { rows: await readBox(page, code) })
+          assert.ok(looks.rows.height <= 0.7 * height, `${width}: ${looks.rows.height} px high`)
+          assert.ok(looks.rows.scrolls.y > 0, `${width}: 25 rows scroll in the box`)
+          assert.ok(looks.rows.page.x <= 0, `${width}: the page does not scroll sideways`)
+
+          // A row further down opens in view in the box, its rows and then its map; the page stays.
+          const select = inlineSelect(page, code, 20)
+          await select.scrollIntoViewIfNeeded()
+          const before = await readBox(page, code)
+          assert.ok(Math.abs(before.head.top) < 1, `${width}: the head stays at the box's top`)
+          await select.click()
+          await preview
+            .locator("[data-testid=notice-panel][data-state=ready]")
+            .waitFor({ timeout: 60_000 })
+          looks.open = await openInBox(page, code, `${width}, the feed rows`)
+          await shot(`${width}-rows`)
+          await preview.getByTestId("notice-view-map").click()
+          await preview.locator("canvas").first().waitFor({ timeout: 60_000 })
+          looks.map = await openInBox(page, code, `${width}, the map`)
+          await shot(`${width}-map`)
+          for (const [view, seen] of [
+            ["the feed rows", looks.open],
+            ["the map", looks.map],
+          ]) {
+            assert.equal(seen.page.y, before.page.y, `${width}: ${view} moved the page`)
+            assert.ok(seen.page.x <= 0, `${width}: ${view} made the page scroll sideways`)
+            assert.ok(seen.height <= 0.7 * height, `${width}: ${view}: ${seen.height} px high`)
+          }
+
+          // The last column can be reached; the preview stays in the visible part.
+          await box.evaluate((el) => (el.scrollLeft = el.scrollWidth))
+          looks.right = await readBox(page, code)
+          if (width === 390) assert.ok(looks.right.scrolls.x > 0, "390: a table wider than its box")
+          assert.ok(looks.right.lastColumn.right <= looks.right.width + 1, `${width}: last column`)
+          assert.ok(looks.right.preview.left > -1, `${width}: the preview's left edge`)
+          assert.ok(looks.right.preview.right <= looks.right.width + 1, `${width}: its right edge`)
+          await shot(`${width}-right`)
+          // Closed for the next width.
+          await select.click()
+          await preview.waitFor({ state: "detached", timeout: 5_000 })
+        }
+      } finally {
+        await page.setViewportSize({ width: 1280, height: 900 })
+      }
+    },
+  )
+
+  await scenario(
+    "96 over ten notices about one subject: the open section's list scrolls in at most 256 px, the page under it in view; in a map's popup it scrolls with the popup",
+    async (s) => {
+      const d = (s.entry.data = {})
+      const { page, context } = await linksSession()
+      try {
+        // Twelve more of a trip's notice and of a platform's, each about a row of its own.
+        await page.evaluate(() => {
+          const value = JSON.parse(sessionStorage.getItem("gtfs_validation_status"))
+          const { notices, summary, counts } = value.outcome
+          for (const [code, id] of [
+            ["trip_headsign_matches_intermediate_stop", "T_zz_headsign"],
+            ["pathway_unreachable_location", "U1"],
+          ]) {
+            const first = notices.find(
+              (notice) => notice.code === code && notice.notice.includes(`"${id}"`),
+            )
+            for (let row = 1001; row <= 1012; row++)
+              notices.push({
+                ...first,
+                csvRowNumber: row,
+                notice: JSON.stringify({ ...JSON.parse(first.notice), csvRowNumber: row }),
+              })
+            summary.find((entry) => entry.code === code).totalNotices += 12
+            counts[`${first.severity.toLowerCase()}s`] += 12
+          }
+          sessionStorage.setItem("gtfs_validation_status", JSON.stringify(value))
+        })
+        await page.reload()
+        await menuButton(page).waitFor({ timeout: 120_000 })
+
+        const section = statusLine(page)
+        const list = section.locator("[data-notice-list]")
+        const readList = () =>
+          list.evaluate((el) => {
+            const box = el.getBoundingClientRect()
+            const items = [...el.querySelectorAll("li")]
+            const last = items.at(-1).getBoundingClientRect()
+            return {
+              items: items.length,
+              height: el.clientHeight,
+              scrolls: el.scrollHeight - el.clientHeight,
+              overflow: getComputedStyle(el).overflowY,
+              lastInView: last.top > box.top - 1 && last.bottom < box.bottom + 1,
+              page: { x: document.documentElement.scrollWidth - innerWidth, y: scrollY },
+            }
+          })
+        const seeAll = section.getByRole("link", { name: "See all on the Validation page" })
+        const inWindow = (el) => {
+          const { top, bottom } = el.getBoundingClientRect()
+          return top >= 0 && bottom <= innerHeight
+        }
+        for (const [width, height] of [
+          [1280, 900],
+          [390, 844],
+        ]) {
+          await page.setViewportSize({ width, height })
+          await nav(page, "/trips/table?selectedTripId=T_zz_headsign")
+          await statusText(page, /^Validation: .*1\d infos/)
+          const toggle = section.getByRole("button").first()
+          if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click()
+          await section.scrollIntoViewIfNeeded()
+          const looks = (d[width] = { open: await readList() })
+          assert.equal(looks.open.items, 10)
+          assert.ok(looks.open.height <= 256, `${width}: the list is ${looks.open.height} px high`)
+          assert.ok(looks.open.scrolls > 0, `${width}: the list scrolls`)
+          assert.ok(looks.open.page.x <= 0, `${width}: the page does not scroll sideways`)
+          assert.match((await list.innerText()).trim(), /and \d+ more$/, "the end of the list")
+          assert.ok(await seeAll.evaluate(inWindow), `${width}: See all is in view under the list`)
+          await s.shot(page, `96-trip-${width}`)
+          await list.evaluate((el) => (el.scrollTop = el.scrollHeight))
+          looks.end = await readList()
+          assert.ok(looks.end.lastInView, `${width}: the last notice can be reached`)
+          assert.equal(looks.end.page.y, looks.open.page.y, `${width}: the page stays`)
+        }
+        await page.setViewportSize({ width: 1280, height: 900 })
+
+        // The popup of a platform on its station's map scrolls itself: one scrollbar, not two.
+        await nav(page, "/stations/parts/map?selectedStationId=ST1&selectedNodeId=U1")
+        await statusText(page, /^Validation: /)
+        await section.getByRole("button").first().click()
+        d.popup = await readList()
+        assert.equal(d.popup.items, 10)
+        assert.equal(d.popup.overflow, "visible", "the list has no scroll of its own in the popup")
+        await seeAll.scrollIntoViewIfNeeded()
+        assert.ok(await seeAll.evaluate(inWindow), "See all can be reached in the popup")
+        await s.shot(page, "96-popup")
+      } finally {
+        await context.close()
+      }
+    },
+  )
+  // --- end agent/notice-size ---
 } catch (error) {
   result.failure = String(error?.stack || error)
 } finally {

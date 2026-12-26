@@ -219,7 +219,7 @@ function FeedTableView({
     >
       <p className="font-mono text-xs font-medium">{table.file}</p>
       {table.state === "rows" ? (
-        <div className="max-w-full overflow-x-auto rounded border bg-background">
+        <div className="scrollbar-visible max-w-full overflow-x-auto rounded border bg-background">
           {table.layout === "pair" ? (
             <PairTable table={table} plan={plan} />
           ) : (
