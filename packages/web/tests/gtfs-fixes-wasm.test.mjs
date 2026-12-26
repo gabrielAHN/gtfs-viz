@@ -574,12 +574,15 @@ const feeds = async () => {
           "same_name_and_description_for_stop 6",
         ],
       },
-      // Not lines 21006 and 21008.
+      // Not lines 21006 and 21008. The import reads R4's description as two spaces and a quote: a problem that
+      // the export has and the file does not, with or without an edit. After the save it has a fix as well.
       {
         name: "broken quote",
         files: brokenQuoteFeedFiles(),
         date: FIXES_DATE,
         buttons: ["same_name_and_description_for_route 2"],
+        added: [{ code: "leading_or_trailing_whitespaces", severity: "WARNING", count: 1 }],
+        later: ["leading_or_trailing_whitespaces"],
       },
       // Not lines 3, 4 and 7.
       {
@@ -757,7 +760,7 @@ test("every fix the app offers clears its notice", { skip, timeout: 3_600_000 },
       assert.deepEqual(all.skipped, [])
       assert.equal(all.planned.length, result.fixable.length)
       assert.equal(all.check.left, 0, "Fix all leaves notices")
-      assert.deepEqual(serious(all.check.added), [], "Fix all adds notices")
+      assert.deepEqual(serious(all.check.added), feed.added ?? [], "Fix all adds notices")
       assert.equal(all.outdated, null)
       assert.deepEqual(all.saved, all.check, "the save does what the check announced")
       assert.deepEqual(missingFrom(all.planned, all.stored).length, all.planned.length)
