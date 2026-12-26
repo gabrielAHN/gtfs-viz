@@ -328,8 +328,18 @@ test("the rows of a file, by the line they end on", async () => {
       const one = await m.rowsEndingOn(file, new Set([last]), size)
       assert.deepEqual([...one], [[last, rows[last]]], `the last one of ${text}, ${size}`)
     }
-  const latin1 = new Blob([Uint8Array.from("caf\u00e9\n1\n", (char) => char.charCodeAt(0))])
-  assert.deepEqual([...(await m.rowsEndingOn(latin1, new Set([1])))], [[1, "caf\ufffd"]])
+  // A row that is not UTF-8 is left out (bytes: \u00e9 in Latin-1, half a character, half a pair, and a character of
+  // four bytes cut at the end of the row). One with the sign for such bytes in it is not.
+  for (const bytes of [[0xe9], [0xe6, 0x9d], [0xed, 0xa0, 0x80], [0xf0, 0x9f, 0x9a]]) {
+    const file = new Blob(["1,x\n2,", Uint8Array.from(bytes), "\n3,\ufffd\ufffd\ufffd\n"])
+    assert.deepEqual(
+      [...(await m.rowsEndingOn(file, new Set([1, 2, 3])))],
+      [
+        [1, "1,x"],
+        [3, "3,\ufffd\ufffd\ufffd"],
+      ],
+    )
+  }
 })
 
 test("a file is read only as far as its rows are needed", async () => {

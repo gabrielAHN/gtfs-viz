@@ -38,18 +38,27 @@ const isOpenAfter = (line: Uint8Array, open: boolean): boolean => {
   }
 }
 
+// The text of a row, or null when it is not UTF-8.
+const textOf = (row: Uint8Array): string | null => {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(row).replace(/\r$/, "")
+  } catch {
+    return null
+  }
+}
+
 // The rows that end on these lines (the first line is 1), without their line break. The validator numbers a
-// row by the line it ends on. A row with a quote that is not closed goes on to the end of the file. It is left
-// out: read_csv does not have its values.
+// row by the line it ends on. Two kinds of rows are left out, as read_csv does not have their values: one that
+// is not UTF-8, and one with a quote that is not closed, which goes on to the end of the file.
 export async function rowsEndingOn(
   file: Blob,
   lines: ReadonlySet<number>,
   partSize = PART_SIZE,
 ): Promise<Map<number, string>> {
   const rows = new Map<number, string>()
-  const decoder = new TextDecoder("utf-8", { ignoreBOM: true })
   const add = (number: number, row: Uint8Array) => {
-    if (lines.has(number)) rows.set(number, decoder.decode(row).replace(/\r$/, ""))
+    const text = lines.has(number) ? textOf(row) : null
+    if (text !== null) rows.set(number, text)
   }
   // The validator leaves out a byte order mark at the beginning, or two.
   const marks = new Uint8Array(await file.slice(0, 6).arrayBuffer())
