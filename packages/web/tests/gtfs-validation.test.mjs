@@ -1206,7 +1206,7 @@ const readFrom = (sql) => /read_csv_auto\('([^']+)'/.exec(sql)[1]
 // The ids a file is asked for.
 const idsAsked = (sql) =>
   JSON.parse(/from_json\('(.*)', '\["VARCHAR"\]'\)/.exec(sql)[1].replaceAll("''", "'"))
-const fixesDb = ({ failOn } = {}) =>
+const fixesDb = ({ failOn, onRead } = {}) =>
   fakeDb({
     fixes: true,
     onQuery: (sql) => {
@@ -1214,7 +1214,10 @@ const fixesDb = ({ failOn } = {}) =>
       if (sql.includes("FROM gtfs_validation_notices")) return result_(FIXED_NOTICES)
       const filename = /FROM gtfs_viz_fixes f .*WHERE f\.filename = '([^']+)'/.exec(sql)?.[1]
       if (filename) return result_(FIX_ROWS.filter((row) => row.filename === filename))
-      if (sql.includes("read_csv_auto(")) return result_(idsAsked(sql).map(appRow))
+      if (sql.includes("read_csv_auto(")) {
+        onRead?.(sql)
+        return result_(idsAsked(sql).map(appRow))
+      }
     },
   })
 
@@ -1347,10 +1350,10 @@ test("a fix needs its row in the file, as the import reads the file", async () =
   assert.deepEqual(one.fix.edits[0].key, { route_id: "O'Hare" })
   assert.equal(one.asked.length, 1, "only the file with a fix is read")
   assert.ok(one.asked[0].includes(`from_json('["O''Hare"]', `))
-  // PRAGMA gtfs_import's own call, and no error at a line break in a value.
+  // PRAGMA gtfs_import's own call, and every column of the file, so that the same rows are lost.
   assert.ok(
     one.asked[0].includes(
-      "FROM read_csv_auto('gtfs-validate-test/routes.txt', all_varchar = true, null_padding = true, quote = '\"', ignore_errors = true, parallel = false)",
+      "FROM read_csv_auto('gtfs-validate-test/routes.txt', all_varchar = true, null_padding = true, quote = '\"', ignore_errors = true)",
     ),
   )
   // Neither a row with spaces around its id is found, nor one of two that only such spaces tell apart.
@@ -1359,15 +1362,47 @@ test("a fix needs its row in the file, as the import reads the file", async () =
       "concat_ws(',', regexp_replace(route_id, '^[\\x00-\\x20]+|[\\x00-\\x20]+$', '', 'g')) AS gtfs_viz_id",
     ),
   )
+  assert.ok(one.asked[0].includes(", concat(*COLUMNS(*)) AS gtfs_viz_row, * FROM "))
   assert.match(
     one.asked[0],
-    / GROUP BY gtfs_viz_id HAVING count\(\*\) = 1 AND min\(gtfs_viz_raw_id\) = gtfs_viz_id$/,
+    / GROUP BY gtfs_viz_id HAVING count\(gtfs_viz_row\) = 1 AND min\(gtfs_viz_raw_id\) = gtfs_viz_id$/,
   )
   assert.equal((await run([])).fix, undefined, "none or two rows have the id")
   assert.equal((await run([{ ...row, route_color: "1A2B3C" }])).fix, undefined, "another value")
   // The import finds a column whatever its case.
   const capitals = { gtfs_viz_id: "O'Hare", Route_ID: "O'Hare", Route_Color: "#1A2B3C" }
   assert.equal((await run([capitals])).fix.edits[0].newValue, "1A2B3C")
+})
+
+test("a line break in the last column of a file does not cost its fixes", async () => {
+  const reads = []
+  const db = fixesDb({
+    onRead: (sql) => {
+      reads.push(sql)
+      if (sql.includes("stops.txt") && !sql.includes("parallel = false"))
+        throw new Error(
+          "Parameter Not Allowed Error: CSV Error on Line: 9\n The parallel scanner does not support null_padding in conjunction with quoted new lines. Please disable the parallel csv reader with parallel=false\n  file = stops.txt",
+        )
+    },
+  })
+  const outcome = await v.validateGTFSFeed(
+    db,
+    feed(),
+    opts({ includeNotices: true, warn: (...parts) => assert.fail(parts) }),
+  )
+  assert.deepEqual(
+    outcome.notices.filter((notice) => notice.fix).map((notice) => notice.filename),
+    ["stops.txt", "stop_times.txt"],
+  )
+  const [first, again, other] = reads
+  assert.equal(
+    again,
+    first.replace("ignore_errors = true)", "ignore_errors = true, parallel = false)"),
+  )
+  assert.notEqual(again, first)
+  assert.equal(readFrom(other), "gtfs-validate-test/stop_times.txt")
+  assert.equal(reads.length, 3)
+  assertCleanedUp(db)
 })
 
 test("fixes that cannot be read leave the report without them, with a warning", async () => {

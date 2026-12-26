@@ -502,9 +502,11 @@ export async function resolveRowKeys(
 }
 
 // The rows of a file that the app finds by `ids` (keyText of fixes.ts), with their `fields`. The app's rows
-// are the ones PRAGMA gtfs_import reads, so the file is read as it reads it (parallel = false: a line break in
-// a value is no error). The validator's rows do not tell: it drops a row it cannot read, and it trims the ids.
-// The app does not, so a row " S1 " is never found, nor is an S1 beside it.
+// are the ones PRAGMA gtfs_import reads, so the file is read with its options, and with all of its columns
+// (gtfs_viz_row): a character that is not UTF-8, in any of them, loses its row, and a quote in the wrong
+// place ("12" B) loses the rows after it in a long file. The validator's rows do not tell: it reads some of
+// those, it drops others that it cannot read, and it trims the ids. The app does not, so a row " S1 " is
+// never found, nor is an S1 beside it.
 async function rowsByIds(
   conn: ValidationConnection,
   path: string,
@@ -520,11 +522,13 @@ async function rowsByIds(
       .join(", ")})`
   const trimmed = (column: string) =>
     `regexp_replace(${column}, '^[\\x00-\\x20]+|[\\x00-\\x20]+$', '', 'g')`
-  const rows = rowsOf(
-    await conn.query(
-      `SELECT gtfs_viz_id, any_value(COLUMNS('(?i)^(${[...keys, ...fields].join("|")})$')) FROM (SELECT ${id((column) => column)} AS gtfs_viz_raw_id, ${id(trimmed)} AS gtfs_viz_id, * FROM read_csv_auto(${sqlText(path)}, all_varchar = true, null_padding = true, quote = '"', ignore_errors = true, parallel = false)) WHERE gtfs_viz_id IN (SELECT unnest(from_json(${sqlText(JSON.stringify([...ids]))}, '["VARCHAR"]'))) GROUP BY gtfs_viz_id HAVING count(*) = 1 AND min(gtfs_viz_raw_id) = gtfs_viz_id`,
-    ),
-  )
+  const read = (option = "") =>
+    conn.query(
+      `SELECT gtfs_viz_id, any_value(COLUMNS('(?i)^(${[...keys, ...fields].join("|")})$')) FROM (SELECT ${id((column) => column)} AS gtfs_viz_raw_id, ${id(trimmed)} AS gtfs_viz_id, concat(*COLUMNS(*)) AS gtfs_viz_row, * FROM read_csv_auto(${sqlText(path)}, all_varchar = true, null_padding = true, quote = '"', ignore_errors = true${option})) WHERE gtfs_viz_id IN (SELECT unnest(from_json(${sqlText(JSON.stringify([...ids]))}, '["VARCHAR"]'))) GROUP BY gtfs_viz_id HAVING count(gtfs_viz_row) = 1 AND min(gtfs_viz_raw_id) = gtfs_viz_id`,
+    )
+  // That read fails on a line break in the last column. A feed with one cannot be imported, but the app's
+  // export, which a recheck validates, has its own order of columns.
+  const rows = rowsOf(await read().catch(() => read(", parallel = false")))
   const lowerCase = (row: Record<string, unknown>) =>
     Object.fromEntries(Object.entries(row).map(([column, value]) => [column.toLowerCase(), value]))
   return new Map(rows.map((row) => [String(row.gtfs_viz_id), lowerCase(row)]))

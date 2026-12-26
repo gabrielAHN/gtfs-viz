@@ -28,11 +28,13 @@ import { mkdir, readFile, readdir, writeFile } from "node:fs/promises"
 import { basename, join, resolve } from "node:path"
 import test from "node:test"
 import {
+  brokenQuoteFeedFiles,
   cellsFeedFiles,
   colorFeedFiles,
   FIXES_DATE,
   fixesFeedFiles,
   idsFeedFiles,
+  latin1FeedFiles,
   rowsFeedFiles,
   sharedIdsFeedFiles,
   twinRowsFeedFiles,
@@ -71,7 +73,8 @@ window.__app = {
 
 // The page side: everything below runs in Chromium.
 async function pageRun(feed) {
-  const { files, date, label, each, forms, byHand, ids, sharedIds, twinTrips, twinRows } = feed
+  const { files, date, label, latin1 } = feed
+  const { each, forms, byHand, ids, sharedIds, twinTrips, twinRows } = feed
   const app = window.__app
   const duckdb = await import("/duckdb/duckdb-browser.mjs")
   const worker = new Worker("/duckdb/duckdb-browser-eh.worker.js")
@@ -92,7 +95,10 @@ async function pageRun(feed) {
     await conn.query("SET memory_limit = '3000MB'")
     await conn.query("SET preserve_insertion_order = false")
     const zip = new app.JSZip()
-    for (const [name, text] of Object.entries(files)) zip.file(name, text)
+    const encoder = new TextEncoder()
+    const bytesOf = (text) =>
+      latin1 ? Uint8Array.from(text, (char) => char.charCodeAt(0)) : encoder.encode(text)
+    for (const [name, text] of Object.entries(files)) zip.file(name, bytesOf(text))
     const blob = await zip.generateAsync({ type: "blob", compression: "STORE" })
     await app.importGTFSFromZip(conn, new File([blob], label, { type: "application/zip" }), db, {})
     await app.setupGTFSData(conn)
@@ -105,10 +111,9 @@ async function pageRun(feed) {
         throw new Error(`${outcome.status}: ${outcome.message} ${outcome.detail ?? ""}`)
       return outcome
     }
-    const encoder = new TextEncoder()
     const imported = Object.entries(files).map(([name, text]) => ({
       name,
-      bytes: encoder.encode(text),
+      bytes: bytesOf(text),
       rows: 0,
     }))
     const outcome = await validate(imported)
@@ -569,6 +574,21 @@ const feeds = async () => {
           "same_name_and_description_for_stop 6",
         ],
       },
+      // Not line 21004.
+      {
+        name: "broken quote",
+        files: brokenQuoteFeedFiles(),
+        date: FIXES_DATE,
+        buttons: ["same_name_and_description_for_route 2"],
+      },
+      // Not line 3.
+      {
+        name: "latin1",
+        files: latin1FeedFiles(),
+        date: FIXES_DATE,
+        latin1: true,
+        buttons: ["same_name_and_description_for_route 2"],
+      },
       // Every time can be read, or the edits would have the whole feed validated.
       {
         name: "twin rows, an edit by hand",
@@ -630,6 +650,7 @@ test("every fix the app offers clears its notice", { skip, timeout: 3_600_000 },
           files: feed.files,
           date: feed.date,
           label: `${feed.name}.zip`,
+          latin1: feed.latin1 === true,
           each: env.GTFS_FIXES_EACH ? Number(env.GTFS_FIXES_EACH) : (feed.each ?? null),
           forms: feed.forms === true,
           byHand: feed.byHand === true,

@@ -33,6 +33,12 @@
 //   R7: to the validator they are S3 and R7. The app finds rows by their id, so the fixes of all these have no
 //   button; S4 and R2 have the same problems, with one. T1's first stop time (`firstTime`) cannot be read
 //   either; the app has its stop_sequence, 01, as a number.
+// brokenQuoteFeedFiles: the quotes of R2, after 21,000 other routes, end before its description does. The
+//   import loses that route and those after it, the validator reads them: R3 has the same problem as R1, and
+//   no button.
+// latin1FeedFiles: in Latin-1 (`latin1` in the test), where the é of R2 is a byte that is not UTF-8. It is in
+//   a column that GTFS does not have, so the validator reads the route, but the import loses it: R2 has the
+//   same problem as R1, and no button.
 // twinTripsFeedFiles: two trips whose ids differ only in their case. t8 goes past midnight, which has a
 //   fix as long as trips.txt has both.
 const csv = (header, rows) =>
@@ -375,6 +381,62 @@ export const colorFeedFiles = () => ({
     [["R1", "A", "1", "Main Street", "3.0", "#4080", "#FFF"]],
   ),
 })
+
+// The other files of the two feeds below.
+const withRoutes = (routes) => ({
+  "agency.txt": AGENCY,
+  "stops.txt": csv(
+    ["stop_id", "stop_name", "stop_lat", "stop_lon"],
+    [
+      ["S1", "First Stop", "40.7500", "-73.9800"],
+      ["S2", "Second Stop", "40.7600", "-73.9700"],
+    ],
+  ),
+  "routes.txt": routes,
+  "trips.txt": csv(
+    ["route_id", "service_id", "trip_id", "trip_headsign"],
+    [["R1", "SV", "T1", "Second Stop"]],
+  ),
+  "stop_times.txt": csv(
+    ["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence"],
+    [
+      ["T1", "08:00:00", "08:00:00", "S1", "1"],
+      ["T1", "08:10:00", "08:10:00", "S2", "2"],
+    ],
+  ),
+  "calendar.txt": calendar([["SV", ...every("1"), "20260101", "20271231"]]),
+})
+const ROUTE = [
+  "route_id",
+  "agency_id",
+  "route_short_name",
+  "route_long_name",
+  "route_type",
+  "route_desc",
+]
+
+export const brokenQuoteFeedFiles = () =>
+  withRoutes(
+    [
+      csv(ROUTE, [
+        ["R1", "A", "1", "Main Street", "3", "Main Street"],
+        ...Array.from({ length: 21_000 }, (_, n) => [`F${n}`, "A", "", `Filler ${n}`, "3", ""]),
+      ]),
+      'R2,A,2,Harbor Road,3,"By the" harbor\r\n',
+      "R3,A,3,Mill Road,3,Mill Road\r\n",
+    ].join(""),
+  )
+
+export const latin1FeedFiles = () =>
+  withRoutes(
+    csv(
+      [...ROUTE, "line_notes"],
+      [
+        ["R1", "A", "1", "Main Street", "3", "Main Street", ""],
+        ["R2", "A", "2", "Harbor Road", "3", "Harbor Road", "To the caf\u00e9"],
+      ],
+    ),
+  )
 
 export const twinRowsFeedFiles = (firstTime = "8:00") => ({
   "agency.txt": AGENCY,
