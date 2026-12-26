@@ -3,6 +3,7 @@
 // on its notice (NoticeRow.fix); the Edits page shows them and saves them (lib/duckdb/DataEditing/
 // fixEdits.ts). Rows are named by their primary key, never by their place in a file.
 import { noticeFields, noticeFilename, positionValue } from "./entities"
+import { cellsOf } from "./fileLines"
 import type { NoticeRow } from "./report"
 
 // One edit: a value to write, or a row to delete (field null).
@@ -114,7 +115,8 @@ const repeatedIds = (notices: readonly NoticeRow[]): Set<string> =>
       .map((notice) => `${noticeFilename(notice)} ${noticeFields(notice).fieldValue1}`),
   )
 
-export type NoticeWithFix = { notice: NoticeRow; fix: NoticeFix }
+// `rowNumbers`: the validator's number of the row of each edit, the line that the row ends on.
+export type NoticeWithFix = { notice: NoticeRow; fix: NoticeFix; rowNumbers: number[] }
 
 // The notices' fixes, from their rows of gtfs_validation_fixes(): those the app can make every edit of, for
 // half a fix fixes nothing. It needs the key of each row, and no other row with it. The validator keeps no
@@ -136,11 +138,12 @@ export const fixesOf = (
     const list = byNotice.get(noticeId(notice.code, notice.notice))
     if (!list) continue
     const edits: FixEdit[] = []
+    const rowNumbers: number[] = []
     for (const row of list) {
       const filename = text(row.filename) ?? ""
       const field = text(row.field)
-      const ownRow =
-        filename === noticeFilename(notice) && Number(row.csv_row_number) === notice.csvRowNumber
+      const rowNumber = Number(row.csv_row_number)
+      const ownRow = filename === noticeFilename(notice) && rowNumber === notice.csvRowNumber
       const key = keyFrom(filename, row.key ?? (ownRow ? notice.rowKey : null))
       if (!key || !canEditInApp(filename, field)) break
       if (repeated.has(`${filename} ${keyText(key)}`)) break
@@ -152,9 +155,10 @@ export const fixesOf = (
         newValue: text(row.new_value),
         step: Number(row.step),
       })
+      rowNumbers.push(rowNumber)
     }
     if (edits.length !== list.length) continue
-    fixes.push({ notice, fix: { description: text(list[0].description) ?? "", edits } })
+    fixes.push({ notice, fix: { description: text(list[0].description) ?? "", edits }, rowNumbers })
   }
   return fixes
 }
@@ -173,20 +177,65 @@ export const editedCells = (fixes: readonly NoticeWithFix[]): Map<string, Edited
   return cells
 }
 
-// A file's rows by their id (keyText), each with its values as the file has them.
-export type RowsById = ReadonlyMap<string, Readonly<Record<string, unknown>>>
+// A row that the app finds by its id: its cells as they come in the file, and the values of its id and of the
+// edited fields by their name.
+export type AppRow = {
+  cells: readonly (string | null)[]
+  values: Readonly<Record<string, unknown>>
+}
 
-// Sets `fix` on the notices whose rows the app finds by their ids. `rows`: by file, the rows of the
-// editedCells that it finds. The app and the validator can read a broken line in two ways, so a row must
-// also have the value that the fix replaces.
+// What a file has for its edits: the rows that the app finds, by their id (keyText), and the lines
+// (linesToRead) by their number.
+export type FileRows = {
+  rows: ReadonlyMap<string, AppRow>
+  lines: ReadonlyMap<number, string>
+}
+
+// The lines that a row takes when it ends on line `last`: a line break in a value is one more.
+const linesOfRow = ({ cells }: AppRow, last: number): number[] => {
+  let first = last
+  for (const cell of cells) if (cell?.includes("\n")) first -= cell.split("\n").length - 1
+  return Array.from({ length: last - first + 1 }, (_, i) => first + i)
+}
+
+// The lines of a file that its edited rows are on, for attachFixes.
+export const linesToRead = (
+  fixes: readonly NoticeWithFix[],
+  filename: string,
+  rows: FileRows["rows"],
+): Set<number> => {
+  const numbers = new Set<number>()
+  for (const { fix, rowNumbers } of fixes)
+    for (const [i, edit] of fix.edits.entries()) {
+      const row = edit.filename === filename ? rows.get(keyText(edit.key)) : undefined
+      if (row) for (const number of linesOfRow(row, rowNumbers[i])) numbers.add(number)
+    }
+  return numbers
+}
+
+// Whether a row of the app is the one that ends on line `last`.
+const isOnLine = (row: AppRow, lines: FileRows["lines"], last: number): boolean => {
+  const text = linesOfRow(row, last).map((number) => lines.get(number) ?? "")
+  const cells = cellsOf(text.join("\n").replace(/\r$/, ""))
+  const count = Math.max(cells.length, row.cells.length)
+  for (let i = 0; i < count; i++) if ((cells[i] ?? "") !== (row.cells[i] ?? "")) return false
+  return true
+}
+
+// Sets `fix` on the notices whose rows the app finds by their ids. `files`: what the files with edits have.
+// The row with the id must be the very row that the validator means: when two have it, the import can lose
+// that one and keep the other, which the validator could not read. And as the two can read a broken line in
+// two ways, it must have the value that the fix replaces.
 export const attachFixes = (
   fixes: readonly NoticeWithFix[],
-  rows: ReadonlyMap<string, RowsById>,
+  files: ReadonlyMap<string, FileRows>,
 ): void => {
-  for (const { notice, fix } of fixes) {
-    const found = fix.edits.every(({ filename, key, field, oldValue }) => {
-      const row = rows.get(filename)?.get(keyText(key))
-      return row && (field === null || sameValue(text(row[field]), oldValue))
+  for (const { notice, fix, rowNumbers } of fixes) {
+    const found = fix.edits.every(({ filename, key, field, oldValue }, i) => {
+      const file = files.get(filename)
+      const row = file?.rows.get(keyText(key))
+      if (!file || !row || !isOnLine(row, file.lines, rowNumbers[i])) return false
+      return field === null || sameValue(text(row.values[field]), oldValue)
     })
     if (found) notice.fix = fix
   }

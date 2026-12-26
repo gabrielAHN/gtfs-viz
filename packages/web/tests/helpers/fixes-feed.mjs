@@ -35,10 +35,10 @@
 //   either; the app has its stop_sequence, 01, as a number.
 // brokenQuoteFeedFiles: the quotes of R2, after 21,000 other routes, end before its description does. The
 //   import loses that route and those after it, the validator reads them: R3 has the same problem as R1, and
-//   no button.
+//   no button. The app has another R3, whose type the validator cannot read, with the same description.
 // latin1FeedFiles: in Latin-1 (`latin1` in the test), where the é of R2 is a byte that is not UTF-8. It is in
 //   a column that GTFS does not have, so the validator reads the route, but the import loses it: R2 has the
-//   same problem as R1, and no button.
+//   same problem as R1, and no button. Nor has R3, where the app has another one as above.
 // twinTripsFeedFiles: two trips whose ids differ only in their case. t8 goes past midnight, which has a
 //   fix as long as trips.txt has both.
 const csv = (header, rows) =>
@@ -331,6 +331,16 @@ export const longFeedFiles = () => ({
   "calendar.txt": calendar([["SV", ...every("1"), "20260101", "20271231"]]),
 })
 
+const SHAPES = csv(
+  ["shape_id", "shape_pt_lat", "shape_pt_lon", "shape_pt_sequence"],
+  [
+    ["SH1", "40.7500", "-73.9800", "1"],
+    ["SH1", "40.7600", "-73.9700", "2"],
+    ["SH1", "40.7700", "-73.9600", "3"],
+    ["SH1", "40.7800", "-73.9500", "4"],
+  ],
+)
+
 export const cellsFeedFiles = () => ({
   "agency.txt": AGENCY,
   "stops.txt": csv(
@@ -350,15 +360,7 @@ export const cellsFeedFiles = () => ({
     ["route_id", "service_id", "trip_id", "trip_headsign", "shape_id"],
     [["R1", "SV", "T1", "Third\nStop", "SH1"]],
   ),
-  "shapes.txt": csv(
-    ["shape_id", "shape_pt_lat", "shape_pt_lon", "shape_pt_sequence"],
-    [
-      ["SH1", "40.7500", "-73.9800", "1"],
-      ["SH1", "40.7600", "-73.9700", "2"],
-      ["SH1", "40.7700", "-73.9600", "3"],
-      ["SH1", "40.7800", "-73.9500", "4"],
-    ],
-  ),
+  "shapes.txt": SHAPES,
   "stop_times.txt": csv(
     ["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence"],
     [
@@ -394,9 +396,10 @@ const withRoutes = (routes) => ({
   ),
   "routes.txt": routes,
   "trips.txt": csv(
-    ["route_id", "service_id", "trip_id", "trip_headsign"],
-    [["R1", "SV", "T1", "Second Stop"]],
+    ["route_id", "service_id", "trip_id", "trip_headsign", "shape_id"],
+    [["R1", "SV", "T1", "Second Stop", "SH1"]],
   ),
+  "shapes.txt": SHAPES,
   "stop_times.txt": csv(
     ["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence"],
     [
@@ -420,6 +423,7 @@ export const brokenQuoteFeedFiles = () =>
     [
       csv(ROUTE, [
         ["R1", "A", "1", "Main Street", "3", "Main Street"],
+        ["R3", "A", "3", "Elm Court", "bus", "Mill Road"],
         ...Array.from({ length: 21_000 }, (_, n) => [`F${n}`, "A", "", `Filler ${n}`, "3", ""]),
       ]),
       'R2,A,2,Harbor Road,3,"By the" harbor\r\n',
@@ -434,6 +438,8 @@ export const latin1FeedFiles = () =>
       [
         ["R1", "A", "1", "Main Street", "3", "Main Street", ""],
         ["R2", "A", "2", "Harbor Road", "3", "Harbor Road", "To the caf\u00e9"],
+        ["R3", "A", "3", "Mill Road", "3", "Mill Road", "To the caf\u00e9"],
+        ["R3", "A", "3", "Elm Court", "bus", "Mill Road", ""],
       ],
     ),
   )

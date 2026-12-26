@@ -574,14 +574,14 @@ const feeds = async () => {
           "same_name_and_description_for_stop 6",
         ],
       },
-      // Not line 21004.
+      // Not line 21005.
       {
         name: "broken quote",
         files: brokenQuoteFeedFiles(),
         date: FIXES_DATE,
         buttons: ["same_name_and_description_for_route 2"],
       },
-      // Not line 3.
+      // Not lines 3 and 4.
       {
         name: "latin1",
         files: latin1FeedFiles(),

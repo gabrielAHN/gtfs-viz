@@ -1196,12 +1196,29 @@ const FIX_ROWS = [
   }),
   fixRow(2, { field: "route_color", from: "#1A2B3C", to: "1A2B3C" }),
 ]
-// The rows that the app finds in the files, by their id.
+// The rows that the app finds in the files, by their id. They are on the lines of their notices.
 const APP_ROWS = {
   S1: { stop_id: "S1", stop_name: "MAIN ST" },
   "T1,1": { trip_id: "T1", stop_sequence: "1", arrival_time: null },
 }
-const appRow = (id) => ({ gtfs_viz_id: id, ...APP_ROWS[id] })
+const foundRow = (id, values) => ({
+  gtfs_viz_id: id,
+  ...values,
+  gtfs_viz_cells: JSON.stringify(Object.values(values)),
+})
+const appRow = (id) => foundRow(id, APP_ROWS[id])
+const FIXES_TEXT = {
+  "stops.txt": "stop_id,stop_name\r\nS0,Old Orchard\r\nS1,MAIN ST\r\n",
+  "stop_times.txt": `trip_id,stop_sequence,arrival_time\n${"T0,1,08:00:00\n".repeat(3)}T1,1,\n`,
+}
+// `reads`: the files read, in order.
+const fixesFeed = (texts = FIXES_TEXT, reads = []) => ({
+  ...feed(),
+  read: async (name) => {
+    reads.push(name)
+    return new TextEncoder().encode(texts[name] ?? `${name} bytes`).buffer
+  },
+})
 const readFrom = (sql) => /read_csv_auto\('([^']+)'/.exec(sql)[1]
 // The ids a file is asked for.
 const idsAsked = (sql) =>
@@ -1225,9 +1242,10 @@ test("the notices get their fixes, after the report is handed over", async () =>
   const db = fixesDb()
   const progress = []
   const reports = []
+  const reads = []
   const outcome = await v.validateGTFSFeed(
     db,
-    feed(),
+    fixesFeed(FIXES_TEXT, reads),
     opts({
       includeNotices: true,
       onProgress: (p) => progress.push(p),
@@ -1300,6 +1318,7 @@ test("the notices get their fixes, after the report is handed over", async () =>
       ],
     ],
   )
+  assert.deepEqual(reads.slice(-2), ["stops.txt", "stop_times.txt"], "once more each")
   assert.equal(progress.at(-1).message, "Looking for notices that can be fixed")
   const percents = progress.map((p) => p.percent)
   assert.deepEqual(
@@ -1318,8 +1337,8 @@ test("a fix needs its row in the file, as the import reads the file", async () =
     csv_row_number: 2n,
     notice: JSON.stringify({ ...fields, fieldValue: "#1A2B3C" }),
   }
-  // `found`: the rows that the app finds.
-  const run = async (found) => {
+  // `found`: the rows that the app finds. `line`: the notice's.
+  const run = async (found, line = "O'Hare,#1A2B3C") => {
     const asked = []
     const db = fakeDb({
       fixes: true,
@@ -1337,15 +1356,18 @@ test("a fix needs its row in the file, as the import reads the file", async () =
     })
     const outcome = await v.validateGTFSFeed(
       db,
-      { ...feed(), files: [{ name: "routes.txt", sizeBytes: 100 }] },
+      {
+        ...fixesFeed({ "routes.txt": `route_id,route_color\n${line}\n` }),
+        files: [{ name: "routes.txt", sizeBytes: 100 }],
+      },
       opts({ includeNotices: true, resolveRowKeys: true, warn: (...parts) => assert.fail(parts) }),
     )
     assert.deepEqual(outcome.notices[0].rowKey, { route_id: "O'Hare" })
     assertCleanedUp(db)
     return { asked, fix: outcome.notices[0].fix }
   }
-  const row = { gtfs_viz_id: "O'Hare", route_id: "O'Hare", route_color: "#1A2B3C" }
-  const one = await run([row])
+  const row = { route_id: "O'Hare", route_color: "#1A2B3C" }
+  const one = await run([foundRow("O'Hare", row)])
   assert.equal(one.fix.edits[0].newValue, "1A2B3C")
   assert.deepEqual(one.fix.edits[0].key, { route_id: "O'Hare" })
   assert.equal(one.asked.length, 1, "only the file with a fix is read")
@@ -1362,19 +1384,29 @@ test("a fix needs its row in the file, as the import reads the file", async () =
       "concat_ws(',', regexp_replace(route_id, '^[\\x00-\\x20]+|[\\x00-\\x20]+$', '', 'g')) AS gtfs_viz_id",
     ),
   )
-  assert.ok(one.asked[0].includes(", concat(*COLUMNS(*)) AS gtfs_viz_row, * FROM "))
+  assert.ok(
+    one.asked[0].includes(
+      "any_value(to_json(list_value(*COLUMNS(* EXCLUDE (gtfs_viz_raw_id, gtfs_viz_id)))))::VARCHAR AS gtfs_viz_cells FROM ",
+    ),
+  )
   assert.match(
     one.asked[0],
-    / GROUP BY gtfs_viz_id HAVING count\(gtfs_viz_row\) = 1 AND min\(gtfs_viz_raw_id\) = gtfs_viz_id$/,
+    / GROUP BY gtfs_viz_id HAVING count\(\*\) = 1 AND min\(gtfs_viz_raw_id\) = gtfs_viz_id$/,
   )
   assert.equal((await run([])).fix, undefined, "none or two rows have the id")
-  assert.equal((await run([{ ...row, route_color: "1A2B3C" }])).fix, undefined, "another value")
+  const other = { ...row, route_color: "1A2B3C" }
+  assert.equal((await run([foundRow("O'Hare", other)])).fix, undefined, "another row")
+  assert.equal(
+    (await run([foundRow("O'Hare", other)], "O'Hare,1A2B3C")).fix,
+    undefined,
+    "another value",
+  )
   // The import finds a column whatever its case.
-  const capitals = { gtfs_viz_id: "O'Hare", Route_ID: "O'Hare", Route_Color: "#1A2B3C" }
-  assert.equal((await run([capitals])).fix.edits[0].newValue, "1A2B3C")
+  const capitals = { Route_ID: "O'Hare", Route_Color: "#1A2B3C" }
+  assert.equal((await run([foundRow("O'Hare", capitals)])).fix.edits[0].newValue, "1A2B3C")
 })
 
-test("a line break in the last column of a file does not cost its fixes", async () => {
+test("a line break in a value of a file does not cost its fixes", async () => {
   const reads = []
   const db = fixesDb({
     onRead: (sql) => {
@@ -1387,7 +1419,7 @@ test("a line break in the last column of a file does not cost its fixes", async 
   })
   const outcome = await v.validateGTFSFeed(
     db,
-    feed(),
+    fixesFeed(),
     opts({ includeNotices: true, warn: (...parts) => assert.fail(parts) }),
   )
   assert.deepEqual(
@@ -1410,7 +1442,7 @@ test("fixes that cannot be read leave the report without them, with a warning", 
   const warnings = []
   const outcome = await v.validateGTFSFeed(
     db,
-    feed(),
+    fixesFeed(),
     opts({ includeNotices: true, warn: (...parts) => warnings.push(parts) }),
   )
   assert.equal(outcome.status, "complete")
@@ -1427,7 +1459,7 @@ test("a file whose rows cannot be read costs the fixes in it only, with a warnin
   const warnings = []
   const outcome = await v.validateGTFSFeed(
     db,
-    feed(),
+    fixesFeed(),
     opts({ includeNotices: true, warn: (...parts) => warnings.push(parts) }),
   )
   assert.equal(outcome.status, "complete")
@@ -1438,6 +1470,8 @@ test("a file whose rows cannot be read costs the fixes in it only, with a warnin
   assert.deepEqual(warnings, [
     ["Could not read the fixes of the validation notices:", "Binder Error: no such thing"],
   ])
+  // Only a line break makes it read the file in another way.
+  assert.equal(db.log.filter((sql) => sql.includes("read_csv_auto(")).length, 2)
   assertCleanedUp(db)
 })
 
@@ -1449,7 +1483,8 @@ test("no fixes are read without the notices", async () => {
 })
 
 test("the downloads do not have the fixes", async () => {
-  const outcome = await v.validateGTFSFeed(fixesDb(), feed(), opts({ includeNotices: true }))
+  const outcome = await v.validateGTFSFeed(fixesDb(), fixesFeed(), opts({ includeNotices: true }))
+  assert.equal(outcome.notices.filter((notice) => notice.fix).length, 2)
   const report = v.buildReport(outcome.summary, outcome.notices, "bart.zip", DATE)
   assert.doesNotMatch(v.renderReportJson(report), /fix|Main St/i)
   assert.doesNotMatch(v.renderNoticesCsv(outcome.summary, outcome.notices), /fix|Main St/i)

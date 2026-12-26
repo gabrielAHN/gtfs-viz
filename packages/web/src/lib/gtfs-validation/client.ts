@@ -9,10 +9,13 @@ import {
   attachFixes,
   editedCells,
   fixesOf,
+  linesToRead,
+  type AppRow,
   type EditedCells,
+  type FileRows,
   type FixRow,
-  type RowsById,
 } from "./fixes"
+import { linesOf } from "./fileLines"
 import { dropLeftOutNotices } from "./leftOut"
 import {
   countNotices,
@@ -501,18 +504,18 @@ export async function resolveRowKeys(
   }
 }
 
-// The rows of a file that the app finds by `ids` (keyText of fixes.ts), with their `fields`. The app's rows
-// are the ones PRAGMA gtfs_import reads, so the file is read with its options, and with all of its columns
-// (gtfs_viz_row): a character that is not UTF-8, in any of them, loses its row, and a quote in the wrong
-// place ("12" B) loses the rows after it in a long file. The validator's rows do not tell: it reads some of
-// those, it drops others that it cannot read, and it trims the ids. The app does not, so a row " S1 " is
-// never found, nor is an S1 beside it.
+// The rows of a file that the app finds by `ids` (keyText of fixes.ts), with the values of their `fields`.
+// The app's rows are the ones PRAGMA gtfs_import reads, so the file is read with its options, and with all of
+// its columns: a character that is not UTF-8, in any of them, loses its row, and a quote in the wrong place
+// ("12" B) loses the rows after it in a long file. The validator's rows do not tell: it reads some of those,
+// it drops others that it cannot read, and it trims the ids. The app does not, so a row " S1 " is never found,
+// nor is an S1 beside it.
 async function rowsByIds(
   conn: ValidationConnection,
   path: string,
   filename: string,
   { ids, fields }: EditedCells,
-): Promise<RowsById> {
+): Promise<FileRows["rows"]> {
   const keys = FIX_KEY_COLUMNS[filename]
   const id = (textOf: (column: string) => string) =>
     `concat_ws(',', ${keys
@@ -524,14 +527,24 @@ async function rowsByIds(
     `regexp_replace(${column}, '^[\\x00-\\x20]+|[\\x00-\\x20]+$', '', 'g')`
   const read = (option = "") =>
     conn.query(
-      `SELECT gtfs_viz_id, any_value(COLUMNS('(?i)^(${[...keys, ...fields].join("|")})$')) FROM (SELECT ${id((column) => column)} AS gtfs_viz_raw_id, ${id(trimmed)} AS gtfs_viz_id, concat(*COLUMNS(*)) AS gtfs_viz_row, * FROM read_csv_auto(${sqlText(path)}, all_varchar = true, null_padding = true, quote = '"', ignore_errors = true${option})) WHERE gtfs_viz_id IN (SELECT unnest(from_json(${sqlText(JSON.stringify([...ids]))}, '["VARCHAR"]'))) GROUP BY gtfs_viz_id HAVING count(gtfs_viz_row) = 1 AND min(gtfs_viz_raw_id) = gtfs_viz_id`,
+      `SELECT gtfs_viz_id, any_value(COLUMNS('(?i)^(${[...keys, ...fields].join("|")})$')), any_value(to_json(list_value(*COLUMNS(* EXCLUDE (gtfs_viz_raw_id, gtfs_viz_id)))))::VARCHAR AS gtfs_viz_cells FROM (SELECT ${id((column) => column)} AS gtfs_viz_raw_id, ${id(trimmed)} AS gtfs_viz_id, * FROM read_csv_auto(${sqlText(path)}, all_varchar = true, null_padding = true, quote = '"', ignore_errors = true${option})) WHERE gtfs_viz_id IN (SELECT unnest(from_json(${sqlText(JSON.stringify([...ids]))}, '["VARCHAR"]'))) GROUP BY gtfs_viz_id HAVING count(*) = 1 AND min(gtfs_viz_raw_id) = gtfs_viz_id`,
     )
-  // That read fails on a line break in the last column. A feed with one cannot be imported, but the app's
+  // Its parallel read fails on some line breaks in a value. A feed with one cannot be imported, but the app's
   // export, which a recheck validates, has its own order of columns.
-  const rows = rowsOf(await read().catch(() => read(", parallel = false")))
+  const rows = rowsOf(
+    await read().catch((error) => {
+      if (!/parallel/.test(errorText(error))) throw error
+      return read(", parallel = false")
+    }),
+  )
   const lowerCase = (row: Record<string, unknown>) =>
     Object.fromEntries(Object.entries(row).map(([column, value]) => [column.toLowerCase(), value]))
-  return new Map(rows.map((row) => [String(row.gtfs_viz_id), lowerCase(row)]))
+  return new Map(
+    rows.map(({ gtfs_viz_id, gtfs_viz_cells, ...values }): [string, AppRow] => [
+      String(gtfs_viz_id),
+      { cells: JSON.parse(String(gtfs_viz_cells)), values: lowerCase(values) },
+    ]),
+  )
 }
 
 // Reads the notices' fixes (gtfs_validation_fixes, gtfs 1.2.0 on) and sets them on the notices, on
@@ -544,6 +557,7 @@ export async function resolveFixes(
   notices: NoticeRow[],
   options: Pick<ValidationOptions, "signal" | "onProgress" | "warn"> & {
     rawPath: (filename: string) => Promise<string | null>
+    rawFile: (filename: string) => Promise<Blob | null>
   },
   mode?: ValidationMode,
 ): Promise<void> {
@@ -586,17 +600,21 @@ export async function resolveFixes(
       }
     }
     const fixes = fixesOf(notices, rows)
-    const appRows = new Map<string, RowsById>()
+    const edited = new Map<string, FileRows>()
     for (const [filename, cells] of editedCells(fixes)) {
       if (options.signal?.aborted) throw new CancelledError()
       try {
         const path = await options.rawPath(filename)
-        if (path) appRows.set(filename, await rowsByIds(conn, path, filename, cells))
+        const file = await options.rawFile(filename)
+        if (!path || !file) continue
+        const rows = await rowsByIds(conn, path, filename, cells)
+        const lines = await linesOf(file, linesToRead(fixes, filename, rows))
+        edited.set(filename, { rows, lines })
       } catch (error) {
         warn(error)
       }
     }
-    attachFixes(fixes, appRows)
+    attachFixes(fixes, edited)
   } catch (error) {
     if (error instanceof CancelledError) throw error
     warn(error)
@@ -817,24 +835,32 @@ export async function validateGTFSFeed(
         }
       }
     }
-    // A feed file registered again for read_csv (the load sections dropped them to free memory); it is
+    const rawFiles = new Map<string, Blob>()
+    const rawFile = async (filename: string) => {
+      if (!files.includes(filename)) return null
+      let file = rawFiles.get(filename)
+      if (!file) {
+        file = useBlobs
+          ? await feed.blob!(filename)
+          : new Blob([(await feed.read(filename)) as BlobPart])
+        rawFiles.set(filename, file)
+      }
+      return file
+    }
+    // The same file registered again for read_csv (the load sections dropped them to free memory); it is
     // dropped with the others when the run ends.
     const rawPath = async (filename: string) => {
-      if (!files.includes(filename)) return null
+      const file = await rawFile(filename)
+      if (!file) return null
       const path = `${prefix}/${filename}`
       if (!registered.includes(path)) {
-        const data = useBlobs ? await feed.blob!(filename) : await feed.read(filename)
         registered.push(path)
-        if (data instanceof Blob) await db.registerFileBlob!(path, data)
-        else
-          await db.registerFileBuffer(
-            path,
-            data instanceof Uint8Array ? data : new Uint8Array(data),
-          )
+        if (useBlobs) await db.registerFileBlob!(path, file)
+        else await db.registerFileBuffer(path, new Uint8Array(await file.arrayBuffer()))
       }
       return path
     }
-    const reading = { signal, onProgress, warn: options.warn, rawPath }
+    const reading = { signal, onProgress, warn: options.warn, rawPath, rawFile }
     // The validator's row tables live on this connection until it closes (finally below).
     if (options.includeNotices && notices && options.resolveRowKeys) {
       await resolveRowKeys(conn, notices, reading, mode)

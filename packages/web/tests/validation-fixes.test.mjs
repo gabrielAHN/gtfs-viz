@@ -17,6 +17,7 @@ const bundled = await build({
     contents: `
       export * from "@/lib/gtfs-validation/fixes"
       export * from "@/lib/gtfs-validation/fixText"
+      export { cellsOf, linesOf } from "@/lib/gtfs-validation/fileLines"
       export { noticeKey } from "@/lib/gtfs-validation/noticeKey"
       export { columnLabel } from "@/lib/gtfs-validation/fieldLabels"
       export { otherFieldsOf } from "@/lib/duckdb/DataEditing/otherFields"
@@ -217,38 +218,159 @@ test("no fix edits a row whose id the validator found twice", () => {
   )
 })
 
+// What a file has for its edits: rows by their id, each one with the line it is on.
+const onLines = (rows) => ({
+  rows: new Map(
+    Object.entries(rows).map(([id, [, values]]) => [id, { cells: Object.values(values), values }]),
+  ),
+  lines: new Map(Object.values(rows).map(([line, values]) => [line, Object.values(values).join()])),
+})
+
 test("a notice gets its fix when the app finds each row it edits", () => {
   const stop = notice("mixed_case_recommended_field", "stops.txt", 2)
-  const twin = notice("mixed_case_recommended_field", "stops.txt", 3)
+  // Two rows of one file.
+  const pair = notice("mixed_case_recommended_field", "stops.txt", 3)
   // The same id in another file.
+  const twin = notice("mixed_case_recommended_field", "stops.txt", 4)
   const route = notice("invalid_url", "routes.txt", 4)
-  const both = notice("same_stop_and_route_url", "stops.txt", 5)
+  const both = notice("same_stop_and_route_url", "stops.txt", 2)
   const time = notice("missing_trip_edge", "stop_times.txt", 6)
   const trip = notice("missing_recommended_field", "trips.txt", 7)
-  const notices = [stop, twin, route, both, time, trip]
+  const notices = [stop, pair, twin, route, both, time, trip]
+  const on = (line) => ({ csv_row_number: BigInt(line) })
   const fixes = m.fixesOf(notices, [
-    fixRow(stop, "stops.txt", "stop_name", { stop_id: "S1" }),
-    fixRow(twin, "stops.txt", "stop_name", { stop_id: "S2" }),
-    fixRow(route, "routes.txt", "route_url", { route_id: "S2" }),
-    fixRow(both, "stops.txt", "stop_url", { stop_id: "S1" }),
-    fixRow(both, "routes.txt", "route_url", { route_id: "R1" }),
-    fixRow(time, "stop_times.txt", "arrival_time", { trip_id: "T1", stop_sequence: "2" }),
-    fixRow(trip, "trips.txt", "trip_headsign", { trip_id: "T1" }),
+    fixRow(stop, "stops.txt", "stop_name", { stop_id: "S1" }, on(2)),
+    fixRow(pair, "stops.txt", "stop_name", { stop_id: "S1" }, on(2)),
+    fixRow(pair, "stops.txt", "stop_name", { stop_id: "S3" }, on(3)),
+    fixRow(twin, "stops.txt", "stop_name", { stop_id: "S2" }, on(4)),
+    fixRow(route, "routes.txt", "route_url", { route_id: "S2" }, on(4)),
+    fixRow(both, "stops.txt", "stop_url", { stop_id: "S1" }, on(2)),
+    fixRow(both, "routes.txt", "route_url", { route_id: "R1" }, on(5)),
+    fixRow(time, "stop_times.txt", "arrival_time", { trip_id: "T1", stop_sequence: "2" }, on(6)),
+    fixRow(trip, "trips.txt", "trip_headsign", { trip_id: "T1" }, on(7)),
   ])
   assert.equal(fixes.length, notices.length)
-  m.attachFixes(
-    fixes,
+  const files = new Map([
     // S2 is not one stop (a route has that id and value), nor R1 one route. Nothing is known of trips.txt.
-    new Map([
-      ["stops.txt", new Map([["S1", { stop_name: "a", stop_url: "a" }]])],
-      ["routes.txt", new Map([["S2", { route_url: "a", stop_name: "a" }]])],
-      ["stop_times.txt", new Map([["T1,2", { arrival_time: "a" }]])],
+    [
+      "stops.txt",
+      onLines({
+        S1: [2, { stop_id: "S1", stop_name: "a", stop_url: "a" }],
+        S3: [3, { stop_id: "S3", stop_name: "a", stop_url: "" }],
+      }),
+    ],
+    ["routes.txt", onLines({ S2: [4, { route_id: "S2", route_url: "a", stop_name: "a" }] })],
+    [
+      "stop_times.txt",
+      onLines({ "T1,2": [6, { trip_id: "T1", stop_sequence: "02", arrival_time: "a" }] }),
+    ],
+  ])
+  assert.deepEqual(
+    ["stops.txt", "routes.txt", "stop_times.txt"].map((filename) => [
+      ...m.linesToRead(fixes, filename, files.get(filename).rows),
     ]),
+    [[2, 3], [4], [6]],
   )
+  m.attachFixes(fixes, files)
   assert.deepEqual(
     notices.map((row) => m.isFixable(row, [])),
-    [true, false, true, false, true, false],
+    [true, true, false, true, false, true, false],
   )
+})
+
+test("a fix needs the very row that the validator means", () => {
+  const name = notice("mixed_case_recommended_field", "stops.txt", 5)
+  // Whether the app's row of S1 is the one that ends on line 5, and the lines read for it.
+  const isRow = (lines, cells) => {
+    const row = { ...name }
+    const values = { stop_id: "S1", stop_name: "a" }
+    const fixes = m.fixesOf(
+      [row],
+      [fixRow(row, "stops.txt", "stop_name", { stop_id: "S1" }, { csv_row_number: 5n })],
+    )
+    const rows = new Map([["S1", { cells, values }]])
+    m.attachFixes(fixes, new Map([["stops.txt", { rows, lines: new Map(lines) }]]))
+    return [m.isFixable(row, []), ...m.linesToRead(fixes, "stops.txt", rows)]
+  }
+  for (const [line, cells, expected] of [
+    ["S1,a,x", ["S1", "a", "x"], true],
+    ["S1,a,x\r", ["S1", "a", "x"], true],
+    ['"S1", "a" ,"x"\r', ["S1", "a", "x"], true],
+    ['S1,a,  "x" ', ["S1", "a", '  "x" '], true],
+    // Cells that are empty, or not there.
+    ['S1,a,"",', ["S1", "a", null, null], true],
+    ["S1,a", ["S1", "a", null], true],
+    ["S1,a,,", ["S1", "a", null], true],
+    // Another row with the id: the import lost line 5, which has a character that is not UTF-8.
+    ["S1,a,caf\ufffd", ["S1", "a", null], false],
+    ["S1,a,x", ["S1", "a", "y"], false],
+    ["S1,a,x", ["S1", "x", "a"], false],
+    ["S1,a,x,9", ["S1", "a", "x"], false],
+    ["S1,a", ["S1", "a", "x"], false],
+    [" S1 ,a,x", ["S1", "a", "x"], false],
+  ])
+    assert.deepEqual(isRow([[5, line]], cells), [expected, 5], line)
+  // A line break in a value: the row began before.
+  const twoLines = [
+    [4, 'S1,a,"x'],
+    [5, 'y"'],
+  ]
+  assert.deepEqual(isRow(twoLines, ["S1", "a", "x\ny"]), [true, 4, 5])
+  assert.deepEqual(isRow(twoLines, ["S1", "a", "x y"]), [false, 5])
+  const threeLines = [
+    [3, 'S1,"a\r'],
+    [4, "\r"],
+    [5, 'b",x\r'],
+  ]
+  assert.deepEqual(isRow(threeLines, ["S1", "a\r\n\r\nb", "x"]), [true, 3, 4, 5])
+  assert.deepEqual(isRow([], ["S1", "a", "x"]), [false, 5], "the file is shorter")
+})
+
+test("the lines of a file, read in parts", async () => {
+  const file = new Blob(['\ufeffid,name\r\n1,Z\u00fcrich\r\n\r\n2,"\u6771\n\u4eac"\r\n3,x'])
+  const lines = ["id,name\r", "1,Z\u00fcrich\r", "\r", '2,"\u6771', '\u4eac"\r', "3,x"]
+  const numbered = lines.map((line, i) => [i + 1, line])
+  for (const size of [1, 2, 3, 7, 12, undefined]) {
+    assert.deepEqual([...(await m.linesOf(file, new Set([1, 2, 3, 4, 5, 6, 7]), size))], numbered)
+    assert.deepEqual(
+      [...(await m.linesOf(file, new Set([5, 2]), size))],
+      [numbered[1], numbered[4]],
+    )
+  }
+  // Only as far as the last one that is asked for.
+  const reads = []
+  const part = { size: file.size, slice: (from, to) => reads.push(from) && file.slice(from, to) }
+  assert.deepEqual([...(await m.linesOf(part, new Set([2]), 10))], [numbered[1]])
+  assert.deepEqual(reads, [0, 10, 20])
+  assert.deepEqual([...(await m.linesOf(part, new Set()))], [])
+  assert.equal(reads.length, 3, "nothing is asked for")
+  const latin1 = new Blob([Uint8Array.from("caf\u00e9\n1\n", (char) => char.charCodeAt(0))])
+  assert.deepEqual(
+    [...(await m.linesOf(latin1, new Set([1, 2])))],
+    [
+      [1, "caf\ufffd"],
+      [2, "1"],
+    ],
+  )
+})
+
+test("the cells of a row, as read_csv reads them", () => {
+  for (const [row, cells] of [
+    ["S1,Main St,", ["S1", "Main St", ""]],
+    ["", [""]],
+    ['S2, "Oak" ,"","say ""hi"""', ["S2", "Oak", "", 'say "hi"']],
+    ['S3,"Two, or\nthree"  ', ["S3", "Two, or\nthree"]],
+    // Two spaces before the quotes: they are part of the value.
+    ['S3,  "x" ,  "a, b"', ["S3", '  "x" ', '  "a', ' b"']],
+    // Spaces are part of a value, a quote inside one without quotes too, and other blanks before one.
+    ['S4," in ", out ', ["S4", " in ", " out "]],
+    ['S5,12" Main,x"y"', ["S5", '12" Main', 'x"y"']],
+    ['S6,\t"tab"', ["S6", '\t"tab"']],
+    // The import loses such a row.
+    ['S7,"12" B,x', ["S7", '"12" B', "x"]],
+    ['S8,"no end,x', ["S8", '"no end', "x"]],
+  ])
+    assert.deepEqual(m.cellsOf(row), cells, row)
 })
 
 test("a fix needs the value it replaces in the row that the app finds", () => {
@@ -258,7 +380,7 @@ test("a fix needs the value it replaces in the row that the app finds", () => {
       [name],
       [fixRow(name, "stops.txt", field, { stop_id: "S1" }, { old_value })],
     )
-    m.attachFixes(fixes, new Map([["stops.txt", new Map([["S1", row]])]]))
+    m.attachFixes(fixes, new Map([["stops.txt", onLines({ S1: [2, row] })]]))
     return m.isFixable(name, [])
   }
   const cases = [
@@ -290,7 +412,7 @@ test("a fix needs the value it replaces in the row that the app finds", () => {
   // A row to delete.
   const idle = notice("service_has_no_active_day_of_the_week", "calendar.txt", 4)
   const fixes = m.fixesOf([idle], [fixRow(idle, "calendar.txt", null, { service_id: "S1" })])
-  m.attachFixes(fixes, new Map([["calendar.txt", new Map([["S1", { service_id: "S1" }]])]]))
+  m.attachFixes(fixes, new Map([["calendar.txt", onLines({ S1: [2, { service_id: "S1" }] })]]))
   assert.equal(m.isFixable(idle, []), true)
 })
 
