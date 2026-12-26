@@ -17,7 +17,7 @@ const bundled = await build({
     contents: `
       export * from "@/lib/gtfs-validation/fixes"
       export * from "@/lib/gtfs-validation/fixText"
-      export { cellsOf, linesOf } from "@/lib/gtfs-validation/fileLines"
+      export { hasValuesOf, rowsEndingOn } from "@/lib/gtfs-validation/fileRows"
       export { noticeKey } from "@/lib/gtfs-validation/noticeKey"
       export { columnLabel } from "@/lib/gtfs-validation/fieldLabels"
       export { otherFieldsOf } from "@/lib/duckdb/DataEditing/otherFields"
@@ -131,7 +131,7 @@ test("a notice has a fix when the app can make every edit of it", () => {
     [name, both, half, unread, unknown, otherRow, otherFile, none, idle],
     [
       fixRow(name, "stops.txt", "stop_name", { stop_id: "S1" }),
-      fixRow(both, "stops.txt", "stop_url", { stop_id: "S2" }),
+      fixRow(both, "stops.txt", "stop_url", { stop_id: "S2" }, { csv_row_number: 3n }),
       fixRow(both, "routes.txt", "route_url", { route_id: "R1" }, { new_value: null }),
       // The app can make the first edit only: half a fix fixes nothing.
       fixRow(half, "stop_times.txt", "arrival_time", { trip_id: "T1", stop_sequence: "1" }),
@@ -140,7 +140,7 @@ test("a notice has a fix when the app can make every edit of it", () => {
       fixRow(unknown, "routes.txt", "route_color", null, { csv_row_number: 3n }),
       fixRow(otherRow, "trips.txt", "trip_headsign", null, { csv_row_number: 9n }),
       fixRow(otherFile, "trips.txt", "trip_headsign", null, { csv_row_number: 9n }),
-      fixRow(idle, "calendar.txt", null, { service_id: "S1" }),
+      fixRow(idle, "calendar.txt", null, { service_id: "S1" }, { csv_row_number: 4n }),
     ],
   )
   assert.deepEqual(
@@ -156,13 +156,15 @@ test("a notice has a fix when the app can make every edit of it", () => {
     step: 10,
   })
   assert.deepEqual(fixes[2].fix.edits[0].key, { route_id: "R2" })
-  const cells = (ids, fields) => ({ ids: new Set(ids), fields: new Set(fields) })
+  const cells = (ids, lines, fields) => {
+    return { ids: new Set(ids), lines: new Set(lines), fields: new Set(fields) }
+  }
   assert.deepEqual(
     [...m.editedCells(fixes)],
     [
-      ["stops.txt", cells(["S1", "S2"], ["stop_name", "stop_url"])],
-      ["routes.txt", cells(["R1", "R2"], ["route_url", "route_color"])],
-      ["calendar.txt", cells(["S1"], [])],
+      ["stops.txt", cells(["S1", "S2"], [2, 3], ["stop_name", "stop_url"])],
+      ["routes.txt", cells(["R1", "R2"], [2], ["route_url", "route_color"])],
+      ["calendar.txt", cells(["S1"], [4], [])],
     ],
   )
 })
@@ -218,12 +220,14 @@ test("no fix edits a row whose id the validator found twice", () => {
   )
 })
 
-// What a file has for its edits: rows by their id, each one with the line it is on.
+// What a file has for its edits: rows by their id, each one with the line it ends on.
 const onLines = (rows) => ({
   rows: new Map(
     Object.entries(rows).map(([id, [, values]]) => [id, { cells: Object.values(values), values }]),
   ),
-  lines: new Map(Object.values(rows).map(([line, values]) => [line, Object.values(values).join()])),
+  written: new Map(
+    Object.values(rows).map(([line, values]) => [line, Object.values(values).join()]),
+  ),
 })
 
 test("a notice gets its fix when the app finds each row it edits", () => {
@@ -265,12 +269,6 @@ test("a notice gets its fix when the app finds each row it edits", () => {
       onLines({ "T1,2": [6, { trip_id: "T1", stop_sequence: "02", arrival_time: "a" }] }),
     ],
   ])
-  assert.deepEqual(
-    ["stops.txt", "routes.txt", "stop_times.txt"].map((filename) => [
-      ...m.linesToRead(fixes, filename, files.get(filename).rows),
-    ]),
-    [[2, 3], [4], [6]],
-  )
   m.attachFixes(fixes, files)
   assert.deepEqual(
     notices.map((row) => m.isFixable(row, [])),
@@ -279,98 +277,104 @@ test("a notice gets its fix when the app finds each row it edits", () => {
 })
 
 test("a fix needs the very row that the validator means", () => {
-  const name = notice("mixed_case_recommended_field", "stops.txt", 5)
-  // Whether the app's row of S1 is the one that ends on line 5, and the lines read for it.
-  const isRow = (lines, cells) => {
-    const row = { ...name }
-    const values = { stop_id: "S1", stop_name: "a" }
+  // Whether the app's row of S1 is the row of the notice, which ends on line 5.
+  const isRow = (written, cells) => {
+    const name = notice("mixed_case_recommended_field", "stops.txt", 5)
     const fixes = m.fixesOf(
-      [row],
-      [fixRow(row, "stops.txt", "stop_name", { stop_id: "S1" }, { csv_row_number: 5n })],
+      [name],
+      [fixRow(name, "stops.txt", "stop_name", { stop_id: "S1" }, { csv_row_number: 5n })],
     )
-    const rows = new Map([["S1", { cells, values }]])
-    m.attachFixes(fixes, new Map([["stops.txt", { rows, lines: new Map(lines) }]]))
-    return [m.isFixable(row, []), ...m.linesToRead(fixes, "stops.txt", rows)]
+    const rows = new Map([["S1", { cells, values: { stop_id: "S1", stop_name: "a" } }]])
+    m.attachFixes(fixes, new Map([["stops.txt", { rows, written: new Map(written) }]]))
+    return m.isFixable(name, [])
   }
-  for (const [line, cells, expected] of [
+  assert.equal(isRow([[5, "S1,a,x"]], ["S1", "a", "x"]), true)
+  // Another row with the id: the import lost the one on line 5, for a character that is not UTF-8.
+  assert.equal(isRow([[5, "S1,a,caf\ufffd"]], ["S1", "a", null]), false)
+  // The same with a value that begins on the line before, which the import does not see.
+  assert.equal(isRow([[5, 'S1,a,  "caf\ufffd\nS1,a,"x"']], ["S1", "a", "x"]), false)
+  assert.equal(isRow([[4, "S1,a,x"]], ["S1", "a", "x"]), false, "not on this line")
+})
+
+test("the rows of a file, by the line they end on", async () => {
+  const files = [
+    // Any line breaks, and none at the end.
+    ["id,name\r\n1,Z\u00fcrich\n\n3,x", { 1: "id,name", 2: "1,Z\u00fcrich", 3: "", 4: "3,x" }],
+    // Values on two lines.
+    ['1,"a\nb","c\r\nd"\r\n2,x\n', { 3: '1,"a\nb","c\r\nd"', 4: "2,x", 5: "" }],
+    // A quote begins a value after any spaces and tabs, but not after a text.
+    ['1, \t "a\nb"\n2,12" c\n3,x "d\n', { 2: '1, \t "a\nb"', 3: '2,12" c', 4: '3,x "d', 5: "" }],
+    // The text after the quotes of a value is a part of it.
+    ['1,"a" "b\n2,"a"b","c\nd"\n', { 1: '1,"a" "b', 3: '2,"a"b","c\nd"', 4: "" }],
+    // Two quotes are one in the value.
+    ['1,"a""\nb""",c\n2,""\n', { 2: '1,"a""\nb""",c', 3: '2,""', 4: "" }],
+    // A comment, and a value that looks like one.
+    ['#,"a\n1,"b\n#""\nc"\n', { 1: '#,"a', 4: '1,"b\n#""\nc"', 5: "" }],
+    // A quote that is not closed: its value goes on to the end.
+    ['1,x\n2,"a\nb,c\n', { 1: "1,x", 4: '2,"a\nb,c\n' }],
+    // Byte order marks. The validator leaves out two at the beginning.
+    ['\ufeff\ufeff"a\nb"\n\ufeff"c\n', { 2: '"a\nb"', 3: '\ufeff"c', 4: "" }],
+    ['\ufeff\ufeff\ufeff"a\nb"\n', { 1: '\ufeff"a', 2: 'b"', 3: "" }],
+  ]
+  for (const [text, rows] of files)
+    for (const size of [1, 2, 3, 7, undefined]) {
+      const file = new Blob([text])
+      const all = await m.rowsEndingOn(file, new Set([1, 2, 3, 4, 5]), size)
+      assert.deepEqual(Object.fromEntries(all), rows, `${text}, ${size}`)
+      const last = Number(Object.keys(rows).at(-1))
+      const one = await m.rowsEndingOn(file, new Set([last]), size)
+      assert.deepEqual([...one], [[last, rows[last]]], `the last one of ${text}, ${size}`)
+    }
+  const latin1 = new Blob([Uint8Array.from("caf\u00e9\n1\n", (char) => char.charCodeAt(0))])
+  assert.deepEqual([...(await m.rowsEndingOn(latin1, new Set([1])))], [[1, "caf\ufffd"]])
+})
+
+test("a file is read only as far as its rows are needed", async () => {
+  const reads = []
+  const reading = (size, part) => ({
+    size,
+    slice: (from, to) => {
+      reads.push(from)
+      return part(from, to)
+    },
+  })
+  const file = new Blob(["id,name\n1,Main Street\n2,Oak Square\n3,x\n"])
+  const part = reading(file.size, (from, to) => file.slice(from, to))
+  assert.deepEqual([...(await m.rowsEndingOn(part, new Set([2]), 10))], [[2, "1,Main Street"]])
+  assert.deepEqual(reads.splice(0), [0, 0, 10, 20])
+  // Nor on and on for a quote that is not closed.
+  const size = 16 * 1024 * 1024
+  const open = new Blob(['"'.padEnd(size)])
+  const long = reading(4 * size, () => open)
+  assert.deepEqual([...(await m.rowsEndingOn(long, new Set([2])))], [])
+  assert.deepEqual(reads, [0, 0])
+})
+
+test("whether the cells that read_csv gives are the values of a row", () => {
+  for (const [row, cells, expected] of [
     ["S1,a,x", ["S1", "a", "x"], true],
-    ["S1,a,x\r", ["S1", "a", "x"], true],
-    ['"S1", "a" ,"x"\r', ["S1", "a", "x"], true],
-    ['S1,a,  "x" ', ["S1", "a", '  "x" '], true],
-    // Cells that are empty, or not there.
-    ['S1,a,"",', ["S1", "a", null, null], true],
-    ["S1,a", ["S1", "a", null], true],
-    ["S1,a,,", ["S1", "a", null], true],
-    // Another row with the id: the import lost line 5, which has a character that is not UTF-8.
-    ["S1,a,caf\ufffd", ["S1", "a", null], false],
     ["S1,a,x", ["S1", "a", "y"], false],
     ["S1,a,x", ["S1", "x", "a"], false],
+    // It leaves out the quotes of a value,
+    ['"S1", "a" ,"x, ""y"""', ["S1", "a", 'x, "y"'], true],
+    ['S1,"a\r\n\nb",x', ["S1", "a\r\n\nb", "x"], true],
+    ['S1,"a\nb",x', ["S1", "a b", "x"], false],
+    // or keeps them: after two spaces or a tab, and in a text.
+    ['S1,  "a" ,\t"x"', ["S1", '  "a" ', '\t"x"'], true],
+    ['S1,12" Main,x"y"', ["S1", '12" Main', 'x"y"'], true],
+    // Then a comma in them ends the value, and the app has other ones than the validator.
+    ['S1,  "a, b"', ["S1", '  "a', ' b"'], false],
+    // Spaces are a part of a value.
+    ["S1, a ,x", ["S1", " a ", "x"], true],
+    ["S1, a ,x", ["S1", "a", "x"], false],
+    // Cells that are empty, or not there.
+    ['S1,a,"",', ["S1", "a", null, null], true],
+    ["S1,a", ["S1", "a", null, null], true],
+    ["S1,a,,", ["S1", "a"], true],
+    ["S1,a", ["S1", "a", null, "x"], false],
     ["S1,a,x,9", ["S1", "a", "x"], false],
-    ["S1,a", ["S1", "a", "x"], false],
-    [" S1 ,a,x", ["S1", "a", "x"], false],
   ])
-    assert.deepEqual(isRow([[5, line]], cells), [expected, 5], line)
-  // A line break in a value: the row began before.
-  const twoLines = [
-    [4, 'S1,a,"x'],
-    [5, 'y"'],
-  ]
-  assert.deepEqual(isRow(twoLines, ["S1", "a", "x\ny"]), [true, 4, 5])
-  assert.deepEqual(isRow(twoLines, ["S1", "a", "x y"]), [false, 5])
-  const threeLines = [
-    [3, 'S1,"a\r'],
-    [4, "\r"],
-    [5, 'b",x\r'],
-  ]
-  assert.deepEqual(isRow(threeLines, ["S1", "a\r\n\r\nb", "x"]), [true, 3, 4, 5])
-  assert.deepEqual(isRow([], ["S1", "a", "x"]), [false, 5], "the file is shorter")
-})
-
-test("the lines of a file, read in parts", async () => {
-  const file = new Blob(['\ufeffid,name\r\n1,Z\u00fcrich\r\n\r\n2,"\u6771\n\u4eac"\r\n3,x'])
-  const lines = ["id,name\r", "1,Z\u00fcrich\r", "\r", '2,"\u6771', '\u4eac"\r', "3,x"]
-  const numbered = lines.map((line, i) => [i + 1, line])
-  for (const size of [1, 2, 3, 7, 12, undefined]) {
-    assert.deepEqual([...(await m.linesOf(file, new Set([1, 2, 3, 4, 5, 6, 7]), size))], numbered)
-    assert.deepEqual(
-      [...(await m.linesOf(file, new Set([5, 2]), size))],
-      [numbered[1], numbered[4]],
-    )
-  }
-  // Only as far as the last one that is asked for.
-  const reads = []
-  const part = { size: file.size, slice: (from, to) => reads.push(from) && file.slice(from, to) }
-  assert.deepEqual([...(await m.linesOf(part, new Set([2]), 10))], [numbered[1]])
-  assert.deepEqual(reads, [0, 10, 20])
-  assert.deepEqual([...(await m.linesOf(part, new Set()))], [])
-  assert.equal(reads.length, 3, "nothing is asked for")
-  const latin1 = new Blob([Uint8Array.from("caf\u00e9\n1\n", (char) => char.charCodeAt(0))])
-  assert.deepEqual(
-    [...(await m.linesOf(latin1, new Set([1, 2])))],
-    [
-      [1, "caf\ufffd"],
-      [2, "1"],
-    ],
-  )
-})
-
-test("the cells of a row, as read_csv reads them", () => {
-  for (const [row, cells] of [
-    ["S1,Main St,", ["S1", "Main St", ""]],
-    ["", [""]],
-    ['S2, "Oak" ,"","say ""hi"""', ["S2", "Oak", "", 'say "hi"']],
-    ['S3,"Two, or\nthree"  ', ["S3", "Two, or\nthree"]],
-    // Two spaces before the quotes: they are part of the value.
-    ['S3,  "x" ,  "a, b"', ["S3", '  "x" ', '  "a', ' b"']],
-    // Spaces are part of a value, a quote inside one without quotes too, and other blanks before one.
-    ['S4," in ", out ', ["S4", " in ", " out "]],
-    ['S5,12" Main,x"y"', ["S5", '12" Main', 'x"y"']],
-    ['S6,\t"tab"', ["S6", '\t"tab"']],
-    // The import loses such a row.
-    ['S7,"12" B,x', ["S7", '"12" B', "x"]],
-    ['S8,"no end,x', ["S8", '"no end', "x"]],
-  ])
-    assert.deepEqual(m.cellsOf(row), cells, row)
+    assert.equal(m.hasValuesOf(row, cells), expected, `${row} | ${cells.join(" | ")}`)
 })
 
 test("a fix needs the value it replaces in the row that the app finds", () => {

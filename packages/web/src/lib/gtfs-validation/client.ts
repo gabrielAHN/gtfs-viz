@@ -9,13 +9,12 @@ import {
   attachFixes,
   editedCells,
   fixesOf,
-  linesToRead,
   type AppRow,
   type EditedCells,
   type FileRows,
   type FixRow,
 } from "./fixes"
-import { linesOf } from "./fileLines"
+import { rowsEndingOn } from "./fileRows"
 import { dropLeftOutNotices } from "./leftOut"
 import {
   countNotices,
@@ -394,7 +393,7 @@ export const rawRowAgrees = (notice: NoticeRow, row: Record<string, unknown>): b
 // validator numbers a row by the line it ends on, so csv_row_number N is the row after N - 2 rows and
 // line breaks in values (the header is line 1). read_csv skips blank lines, so after one it is a later
 // row. A row is taken only when it agrees with its notice (rawRowAgrees), but a later one with the same
-// value does too: attachFixes compares the row of a fix with its line.
+// value does too: attachFixes compares the row of a fix with the one on its line.
 async function rowKeysFromRawFile(
   conn: ValidationConnection,
   path: string,
@@ -608,8 +607,7 @@ export async function resolveFixes(
         const file = await options.rawFile(filename)
         if (!path || !file) continue
         const rows = await rowsByIds(conn, path, filename, cells)
-        const lines = await linesOf(file, linesToRead(fixes, filename, rows))
-        edited.set(filename, { rows, lines })
+        edited.set(filename, { rows, written: await rowsEndingOn(file, cells.lines) })
       } catch (error) {
         warn(error)
       }

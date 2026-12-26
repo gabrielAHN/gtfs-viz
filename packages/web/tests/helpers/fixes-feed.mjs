@@ -38,7 +38,9 @@
 //   no button. The app has another R3, whose type the validator cannot read, with the same description.
 // latin1FeedFiles: in Latin-1 (`latin1` in the test), where the é of R2 is a byte that is not UTF-8. It is in
 //   a column that GTFS does not have, so the validator reads the route, but the import loses it: R2 has the
-//   same problem as R1, and no button. Nor has R3, where the app has another one as above.
+//   same problem as R1, and no button. Nor has R3, where the app has another one as above, and R4: two
+//   spaces and a quote begin a value for the validator, not for the import, so the end of that value on the
+//   next line is a route R4 of its own in the app.
 // twinTripsFeedFiles: two trips whose ids differ only in their case. t8 goes past midnight, which has a
 //   fix as long as trips.txt has both.
 const csv = (header, rows) =>
@@ -433,15 +435,19 @@ export const brokenQuoteFeedFiles = () =>
 
 export const latin1FeedFiles = () =>
   withRoutes(
-    csv(
-      [...ROUTE, "line_notes"],
-      [
-        ["R1", "A", "1", "Main Street", "3", "Main Street", ""],
-        ["R2", "A", "2", "Harbor Road", "3", "Harbor Road", "To the caf\u00e9"],
-        ["R3", "A", "3", "Mill Road", "3", "Mill Road", "To the caf\u00e9"],
-        ["R3", "A", "3", "Elm Court", "bus", "Mill Road", ""],
-      ],
-    ),
+    [
+      csv(
+        [...ROUTE, "line_notes"],
+        [
+          ["R1", "A", "1", "Main Street", "3", "Main Street", ""],
+          ["R2", "A", "2", "Harbor Road", "3", "Harbor Road", "To the caf\u00e9"],
+          ["R3", "A", "3", "Mill Road", "3", "Mill Road", "To the caf\u00e9"],
+          ["R3", "A", "3", "Elm Court", "bus", "Mill Road", ""],
+        ],
+      ),
+      'R4,A,4,Park Lane,3,Park Lane,  "To the caf\u00e9\r\n',
+      'R4,A,4,Oak Road,3,Park Lane,"x"\r\n',
+    ].join(""),
   )
 
 export const twinRowsFeedFiles = (firstTime = "8:00") => ({

@@ -581,7 +581,7 @@ const feeds = async () => {
         date: FIXES_DATE,
         buttons: ["same_name_and_description_for_route 2"],
       },
-      // Not lines 3 and 4.
+      // Not lines 3, 4 and 7.
       {
         name: "latin1",
         files: latin1FeedFiles(),

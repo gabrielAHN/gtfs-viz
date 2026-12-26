@@ -3,7 +3,7 @@
 // on its notice (NoticeRow.fix); the Edits page shows them and saves them (lib/duckdb/DataEditing/
 // fixEdits.ts). Rows are named by their primary key, never by their place in a file.
 import { noticeFields, noticeFilename, positionValue } from "./entities"
-import { cellsOf } from "./fileLines"
+import { hasValuesOf } from "./fileRows"
 import type { NoticeRow } from "./report"
 
 // One edit: a value to write, or a row to delete (field null).
@@ -163,15 +163,16 @@ export const fixesOf = (
   return fixes
 }
 
-// What fixes edit, by file: the ids (keyText) of the rows, and the fields.
-export type EditedCells = { ids: Set<string>; fields: Set<string> }
+// What fixes edit, by file: the ids (keyText) of the rows, the lines they end on, and the fields.
+export type EditedCells = { ids: Set<string>; lines: Set<number>; fields: Set<string> }
 export const editedCells = (fixes: readonly NoticeWithFix[]): Map<string, EditedCells> => {
   const cells = new Map<string, EditedCells>()
-  for (const { fix } of fixes)
-    for (const { filename, key, field } of fix.edits) {
-      const inFile = cells.get(filename) ?? { ids: new Set(), fields: new Set() }
+  for (const { fix, rowNumbers } of fixes)
+    for (const [i, { filename, key, field }] of fix.edits.entries()) {
+      const inFile = cells.get(filename) ?? { ids: new Set(), lines: new Set(), fields: new Set() }
       cells.set(filename, inFile)
       inFile.ids.add(keyText(key))
+      inFile.lines.add(rowNumbers[i])
       if (field !== null) inFile.fields.add(field)
     }
   return cells
@@ -184,47 +185,16 @@ export type AppRow = {
   values: Readonly<Record<string, unknown>>
 }
 
-// What a file has for its edits: the rows that the app finds, by their id (keyText), and the lines
-// (linesToRead) by their number.
+// What a file has for its edits: the rows that the app finds, by their id (keyText), and the rows as they are
+// written, by the line they end on (rowsEndingOn).
 export type FileRows = {
   rows: ReadonlyMap<string, AppRow>
-  lines: ReadonlyMap<number, string>
-}
-
-// The lines that a row takes when it ends on line `last`: a line break in a value is one more.
-const linesOfRow = ({ cells }: AppRow, last: number): number[] => {
-  let first = last
-  for (const cell of cells) if (cell?.includes("\n")) first -= cell.split("\n").length - 1
-  return Array.from({ length: last - first + 1 }, (_, i) => first + i)
-}
-
-// The lines of a file that its edited rows are on, for attachFixes.
-export const linesToRead = (
-  fixes: readonly NoticeWithFix[],
-  filename: string,
-  rows: FileRows["rows"],
-): Set<number> => {
-  const numbers = new Set<number>()
-  for (const { fix, rowNumbers } of fixes)
-    for (const [i, edit] of fix.edits.entries()) {
-      const row = edit.filename === filename ? rows.get(keyText(edit.key)) : undefined
-      if (row) for (const number of linesOfRow(row, rowNumbers[i])) numbers.add(number)
-    }
-  return numbers
-}
-
-// Whether a row of the app is the one that ends on line `last`.
-const isOnLine = (row: AppRow, lines: FileRows["lines"], last: number): boolean => {
-  const text = linesOfRow(row, last).map((number) => lines.get(number) ?? "")
-  const cells = cellsOf(text.join("\n").replace(/\r$/, ""))
-  const count = Math.max(cells.length, row.cells.length)
-  for (let i = 0; i < count; i++) if ((cells[i] ?? "") !== (row.cells[i] ?? "")) return false
-  return true
+  written: ReadonlyMap<number, string>
 }
 
 // Sets `fix` on the notices whose rows the app finds by their ids. `files`: what the files with edits have.
 // The row with the id must be the very row that the validator means: when two have it, the import can lose
-// that one and keep the other, which the validator could not read. And as the two can read a broken line in
+// that one and keep the other, which the validator could not read. And as the two can read a broken header in
 // two ways, it must have the value that the fix replaces.
 export const attachFixes = (
   fixes: readonly NoticeWithFix[],
@@ -234,7 +204,8 @@ export const attachFixes = (
     const found = fix.edits.every(({ filename, key, field, oldValue }, i) => {
       const file = files.get(filename)
       const row = file?.rows.get(keyText(key))
-      if (!file || !row || !isOnLine(row, file.lines, rowNumbers[i])) return false
+      const written = file?.written.get(rowNumbers[i])
+      if (!row || written === undefined || !hasValuesOf(written, row.cells)) return false
       return field === null || sameValue(text(row.values[field]), oldValue)
     })
     if (found) notice.fix = fix
