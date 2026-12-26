@@ -20,6 +20,10 @@ const MATCH: [number, number, number, number] = [139, 92, 246, 255]
 const MAP_WIDTH = 560
 const MAP_HEIGHT = 380
 
+// A notice's map takes at most half of the box its row opens in (max-h-[70vh] in NoticeRows.tsx), so
+// the notice and its map are in view together. Never under 14rem: fitView's margin still holds.
+export const NOTICE_MAP_HEIGHT = "h-72 max-h-[max(14rem,35vh)] sm:h-96"
+
 // The view that fits the points: the centre of their box and the zoom at which the box fills the map.
 export const fitView = (
   points: ReadonlyArray<{ lat: number; lon: number }>,
@@ -64,7 +68,7 @@ export const fitView = (
 
 export default function PreviewPointsMap({
   preview,
-  heightClassName = "h-72 sm:h-96",
+  heightClassName = NOTICE_MAP_HEIGHT,
 }: {
   preview: Points
   heightClassName?: string

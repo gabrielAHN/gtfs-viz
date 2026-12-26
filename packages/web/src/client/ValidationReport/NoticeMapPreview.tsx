@@ -20,7 +20,7 @@ import {
   type NoticeGeometry,
 } from "@/lib/gtfs-validation/noticeGeometry"
 import type { NoticeRow } from "@/lib/gtfs-validation/report"
-import PreviewPointsMap, { fitView } from "./PreviewPointsMap"
+import PreviewPointsMap, { NOTICE_MAP_HEIGHT, fitView } from "./PreviewPointsMap"
 
 const subjectOf = (row: NoticeRow, index: number): string => {
   const subject = noticeSubjects(row)[0]
@@ -44,7 +44,7 @@ function TripSectionMap({ preview, tripId }: { preview: TripSection; tripId: str
     () => ({ fromStopIdx: preview.fromIdx, toStopIdx: preview.toIdx }),
     [preview.fromIdx, preview.toIdx],
   )
-  // The map fits the section's own stops, for the smallest map it is drawn in (h-72 by a phone's width):
+  // The map fits the section's own stops, for a small map (h-72 by a phone's width):
   // the trip map's own fit is for the whole trip and leaves a long section running off the map.
   const fitTo = useMemo(() => {
     const ends = [preview.fromIdx, preview.toIdx].sort((a, b) => a - b)
@@ -71,7 +71,7 @@ function TripSectionMap({ preview, tripId }: { preview: TripSection; tripId: str
       </div>
       <TripMap
         trips={trips}
-        heightClassName="h-72 sm:h-96"
+        heightClassName={NOTICE_MAP_HEIGHT}
         highlightedSegmentRange={range}
         fitTo={fitTo}
         deletedStopIndices={NO_DELETED_STOPS as Set<number>}

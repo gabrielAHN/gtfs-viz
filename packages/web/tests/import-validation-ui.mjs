@@ -10539,7 +10539,7 @@ try {
   // --- agent/notice-size ---
   // Long validation output scrolls in a box of its own (76: the trip Map tab's card arrives closed;
   // 8: the importer's dialog):
-  //   95 BART: an opened code's rows, at 1280 and 390 px
+  //   95 BART: an opened code's rows, in a laptop's window and a phone's
   //   96 over ten notices about one trip, at 1280 and 390 px, and about one platform in a map's popup
 
   // The open notice in its box: the row under the table's head, the preview down to its end or, when
@@ -10567,7 +10567,7 @@ try {
       const preview = box.getByTestId("notice-preview")
       try {
         for (const [width, height] of [
-          [1280, 900],
+          [1280, 800],
           [390, 844],
         ]) {
           await page.setViewportSize({ width, height })
@@ -10601,6 +10601,9 @@ try {
             assert.equal(seen.page.y, before.page.y, `${width}: ${view} moved the page`)
             assert.ok(seen.page.x <= 0, `${width}: ${view} made the page scroll sideways`)
             assert.ok(seen.height <= 0.7 * height, `${width}: ${view}: ${seen.height} px high`)
+            // On a laptop the notice is whole in the box, with its rows and with its map.
+            if (width === 1280)
+              assert.ok(seen.preview.bottom < seen.height + 1, `${view}: ${JSON.stringify(seen)}`)
           }
 
           // The last column can be reached; the preview stays in the visible part.
