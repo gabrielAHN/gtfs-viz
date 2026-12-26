@@ -1196,6 +1196,10 @@ const FIX_ROWS = [
   }),
   fixRow(2, { field: "route_color", from: "#1A2B3C", to: "1A2B3C" }),
 ]
+const readFrom = (sql) => /read_csv_auto\('([^']+)'/.exec(sql)[1]
+// The ids a file is asked for.
+const idsAsked = (sql) =>
+  JSON.parse(/from_json\('(.*)', '\["VARCHAR"\]'\)/.exec(sql)[1].replaceAll("''", "'"))
 const fixesDb = ({ failOn } = {}) =>
   fakeDb({
     fixes: true,
@@ -1204,6 +1208,7 @@ const fixesDb = ({ failOn } = {}) =>
       if (sql.includes("FROM gtfs_validation_notices")) return result_(FIXED_NOTICES)
       const filename = /FROM gtfs_viz_fixes f .*WHERE f\.filename = '([^']+)'/.exec(sql)?.[1]
       if (filename) return result_(FIX_ROWS.filter((row) => row.filename === filename))
+      if (sql.includes("read_csv_auto(")) return result_(idsAsked(sql).map((id) => ({ id })))
     },
   })
 
@@ -1256,19 +1261,8 @@ test("the notices get their fixes, after the report is handed over", async () =>
         },
       ],
     },
-    // The notice's own row: its key is the notice's.
-    invalid_color: {
-      description: "Fix 2.",
-      edits: [
-        {
-          filename: "routes.txt",
-          field: "route_color",
-          oldValue: "#1A2B3C",
-          newValue: "1A2B3C",
-          step: 30,
-        },
-      ],
-    },
+    // The ids of its row were not read (resolveRowKeys).
+    invalid_color: undefined,
     equal_shape_distance_same_coordinates: undefined,
   })
   // Only the files the app edits are asked for: the fixes of shapes.txt need the most work.
@@ -1276,6 +1270,20 @@ test("the notices get their fixes, after the report is handed over", async () =>
   assert.match(
     create,
     /WHERE filename IN \('stops\.txt', 'pathways\.txt', 'routes\.txt', 'trips\.txt', 'stop_times\.txt', 'calendar\.txt'\)$/,
+  )
+  // The files with a fix are read again for the ids of its rows. The app has a stop_sequence as a number.
+  assert.deepEqual(
+    db.log
+      .filter((sql) => sql.includes("read_csv_auto("))
+      .map((sql) => [readFrom(sql), /concat_ws\(',', (.*)\) AS id/.exec(sql)[1], idsAsked(sql)]),
+    [
+      ["gtfs-validate-test/stops.txt", "stop_id", ["S1"]],
+      [
+        "gtfs-validate-test/stop_times.txt",
+        "trip_id, coalesce(try_cast(stop_sequence AS INTEGER), 0)",
+        ["T1,1"],
+      ],
+    ],
   )
   assert.equal(progress.at(-1).message, "Looking for notices that can be fixed")
   const percents = progress.map((p) => p.percent)
@@ -1286,7 +1294,7 @@ test("the notices get their fixes, after the report is handed over", async () =>
   assertCleanedUp(db)
 })
 
-test("a row the validator could not read has no fix when a row it read has the same id", async () => {
+test("a fix needs its row's id to be in the file once, as the import reads the file", async () => {
   const fields = { filename: "routes.txt", csvRowNumber: 2, fieldName: "route_color" }
   const notice = {
     code: "invalid_color",
@@ -1295,7 +1303,8 @@ test("a row the validator could not read has no fix when a row it read has the s
     csv_row_number: 2n,
     notice: JSON.stringify({ ...fields, fieldValue: "#1A2B3C" }),
   }
-  const run = async (twins) => {
+  // `found`: the ids that one row has.
+  const run = async (found) => {
     const asked = []
     const db = fakeDb({
       fixes: true,
@@ -1305,9 +1314,9 @@ test("a row the validator could not read has no fix when a row it read has the s
           return result_([{ n: "1", row: '{"n":1,"route_id":"O\'Hare","route_color":"#1A2B3C"}' }])
         if (/FROM gtfs_viz_fixes f .*f\.filename = 'routes\.txt'/.test(sql))
           return result_([{ ...FIX_ROWS[2], notice: notice.notice }])
-        if (/ FROM gtfs_v_\w+ t WHERE /.test(sql)) {
+        if (sql.includes("read_csv_auto(")) {
           asked.push(sql)
-          return result_(twins)
+          return result_(found.map((id) => ({ id })))
         }
       },
     })
@@ -1317,14 +1326,22 @@ test("a row the validator could not read has no fix when a row it read has the s
       opts({ includeNotices: true, resolveRowKeys: true, warn: (...parts) => assert.fail(parts) }),
     )
     assert.deepEqual(outcome.notices[0].rowKey, { route_id: "O'Hare" })
+    assertCleanedUp(db)
     return { asked, fix: outcome.notices[0].fix }
   }
-  const alone = await run([])
-  assert.equal(alone.fix.edits[0].newValue, "1A2B3C")
-  assert.equal(alone.asked.length, 1, "only the file with a fix in such a row is asked")
-  assert.match(alone.asked[0], / FROM gtfs_v_routes t WHERE .*from_json\('\["O''Hare"\]'/)
-  const twin = { filename: "routes.txt", csv_row_number: 3, key_route_id: "O'Hare" }
-  assert.equal((await run([twin])).fix, undefined)
+  const one = await run(["O'Hare"])
+  assert.equal(one.fix.edits[0].newValue, "1A2B3C")
+  assert.deepEqual(one.fix.edits[0].key, { route_id: "O'Hare" })
+  assert.equal(one.asked.length, 1, "only the file with a fix is read")
+  assert.ok(one.asked[0].includes(`from_json('["O''Hare"]', `))
+  // PRAGMA gtfs_import's own call, and no error at a line break in a value.
+  assert.ok(
+    one.asked[0].includes(
+      "FROM read_csv_auto('gtfs-validate-test/routes.txt', all_varchar = true, null_padding = true, quote = '\"', ignore_errors = true, parallel = false)",
+    ),
+  )
+  assert.match(one.asked[0], / GROUP BY id HAVING count\(\*\) = 1$/)
+  assert.equal((await run([])).fix, undefined, "none or two rows have it")
 })
 
 test("fixes that cannot be read leave the report without them, with a warning", async () => {
@@ -1338,6 +1355,25 @@ test("fixes that cannot be read leave the report without them, with a warning", 
   assert.equal(outcome.status, "complete")
   assert.equal(outcome.notices.length, FIXED_NOTICES.length)
   assert.ok(outcome.notices.every((notice) => notice.fix === undefined))
+  assert.deepEqual(warnings, [
+    ["Could not read the fixes of the validation notices:", "Binder Error: no such thing"],
+  ])
+  assertCleanedUp(db)
+})
+
+test("a file whose ids cannot be read costs the fixes in it only, with a warning", async () => {
+  const db = fixesDb({ failOn: "read_csv_auto('gtfs-validate-test/stops.txt'" })
+  const warnings = []
+  const outcome = await v.validateGTFSFeed(
+    db,
+    feed(),
+    opts({ includeNotices: true, warn: (...parts) => warnings.push(parts) }),
+  )
+  assert.equal(outcome.status, "complete")
+  assert.deepEqual(
+    outcome.notices.filter((notice) => notice.fix).map((notice) => notice.filename),
+    ["stop_times.txt"],
+  )
   assert.deepEqual(warnings, [
     ["Could not read the fixes of the validation notices:", "Binder Error: no such thing"],
   ])

@@ -17,7 +17,7 @@ export type RecheckRunOptions = {
   // Stops the run: its database is terminated at once and the run resolves as cancelled.
   signal?: AbortSignal
   // Reads the row keys of row-level notices from the validator's rows, as the import does
-  // (client.ts resolveRowKeys). Without them a fix can be for a row whose id another row has.
+  // (client.ts resolveRowKeys). Without them a row the validator could not read has no fix.
   resolveRowKeys?: boolean
   // Files left out of the import: not in the feed; their notices are not reported (leftOut.ts).
   leftOut?: readonly string[]

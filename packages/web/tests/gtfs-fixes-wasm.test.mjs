@@ -441,7 +441,7 @@ async function pageRun(feed) {
     return out
   }
 
-  // T1 and T4 get another headsign. That rechecks their routes, R1 and R4, which two rows have.
+  // Three trips get another headsign. That rechecks their routes, R1, R4 and R5, which two rows have.
   async function twinRows_() {
     const buttons = () =>
       app
@@ -450,7 +450,7 @@ async function pageRun(feed) {
         .map(({ code, notice }) => `${code} ${JSON.parse(notice).csvRowNumber}`)
         .sort()
     const out = { imported: buttons() }
-    for (const id of ["T1", "T4"]) {
+    for (const id of ["T1", "T4", "T5"]) {
       const [trip] = await rows(`SELECT * FROM trips WHERE trip_id = '${id}'`)
       await app.saveTripEdit(conn, { ...trip, trip_headsign: "Harbor Road" }, false)
     }
@@ -556,7 +556,8 @@ const feeds = async () => {
       },
       { name: "color", files: colorFeedFiles(), date: FIXES_DATE },
       { name: "rows", files: rowsFeedFiles(), date: FIXES_DATE, each: 1 },
-      // By code and line. The same problems in lines 2, 3 and 6 of routes.txt and line 3 of stops.txt have none.
+      // By code and line. The same problems in lines 2, 3, 6, 8 and 10 of routes.txt and line 3 of
+      // stops.txt have none.
       {
         name: "twin rows",
         files: twinRowsFeedFiles(),

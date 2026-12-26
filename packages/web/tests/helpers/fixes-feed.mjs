@@ -27,10 +27,11 @@
 //   can be T9 or a trip that is missing: T9 goes past midnight, and has no fix for its times.
 // sharedIdsFeedFiles: two stop times of T2 with one stop_sequence. If the wrong one is S4's, T2 shows
 //   Old Orchard and ends at S3, as T1 does: T1 has no headsign, and no fix for that.
-// twinRowsFeedFiles: two stops S2, two routes R1 and two routes R4. One R1 and one R4 have a color that
-//   cannot be read, and the other R4 has no notice. The app finds rows by their id, so their fixes have no
-//   button; S4 and R2 have the same problems, with one. T1's first stop time (`firstTime`) cannot be read
-//   either; the app has its stop_sequence, 01, as a number.
+// twinRowsFeedFiles: two stops S2 and two routes each of R1, R4 and R5. One R1, R4 and R5 have a color that
+//   cannot be read. The other R4 has no notice, and the other R5 has a cell too many: the validator does not
+//   read it, the app does. R6 has spaces around its id, in the app too. The app finds rows by their id, so
+//   the fixes of all these have no button; S4 and R2 have the same problems, with one. T1's first stop time
+//   (`firstTime`) cannot be read either; the app has its stop_sequence, 01, as a number.
 // twinTripsFeedFiles: two trips whose ids differ only in their case. t8 goes past midnight, which has a
 //   fix as long as trips.txt has both.
 const csv = (header, rows) =>
@@ -398,6 +399,9 @@ export const twinRowsFeedFiles = (firstTime = "8:00") => ({
       ["R3", "A", "3", "Mill Road", "Mill Road", "3", "1A2B3C"],
       ["R4", "A", "4", "Park Lane", "", "3", "#3C4D5E"],
       ["R4", "A", "4", "Park Lane", "", "3", "1A2B3C"],
+      ["R5", "A", "5", "Elm Court", "", "3", "#4D5E6F"],
+      ["R5", "A", "5", "Elm Court", "", "3", "1A2B3C", "1"],
+      [" R6 ", "A", "6", "Oak Road", "Oak Road", "3", "1A2B3C"],
     ],
   ),
   "trips.txt": csv(
@@ -407,6 +411,7 @@ export const twinRowsFeedFiles = (firstTime = "8:00") => ({
       ["R2", "SV", "T2", "Fourth Stop"],
       ["R3", "SV", "T3", "Fourth Stop"],
       ["R4", "SV", "T4", "Fourth Stop"],
+      ["R5", "SV", "T5", "Fourth Stop"],
     ],
   ),
   "stop_times.txt": csv(
@@ -416,6 +421,7 @@ export const twinRowsFeedFiles = (firstTime = "8:00") => ({
       ["T2", "09"],
       ["T3", "10"],
       ["T4", "11"],
+      ["T5", "12"],
     ].flatMap(([trip, hour]) => [
       [trip, trip === "T1" ? firstTime : `${hour}:00:00`, `${hour}:00:00`, "S1", "01"],
       [trip, `${hour}:10:00`, `${hour}:10:00`, "S2", "02"],

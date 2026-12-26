@@ -6,7 +6,7 @@ import { downloaded } from "@/lib/extensions"
 import { EXPORT_FILES, exportSources } from "@/lib/duckdb/DataExporting/subFeed"
 import { executeQuery, OTHER_FIELDS, toSqlString } from "@/lib/duckdb/QueryHelper"
 import { entityKey, noticePlace, noticeSubjects } from "@/lib/gtfs-validation/entities"
-import { FIX_KEY_COLUMNS, fixEditsOf, type KeyedEdit } from "@/lib/gtfs-validation/fixes"
+import { FIX_KEY_COLUMNS, fixEditsOf, type FixEdit } from "@/lib/gtfs-validation/fixes"
 import {
   recheckAfterSave,
   recheckBefore,
@@ -19,7 +19,7 @@ import { getValidationStatus, type StoredValidation } from "@/lib/gtfs-validatio
 import { notifyEditsChanged } from "./editsState"
 
 // An edit, and the codes of the notices it fixes.
-export type PlannedEdit = KeyedEdit & { codes: string[] }
+export type PlannedEdit = FixEdit & { codes: string[] }
 
 export type FixPlan = {
   // What a save writes: one edit per value or deleted row.
@@ -32,7 +32,7 @@ export type FixPlan = {
 
 export const SKIP_REASONS = {
   notImported: "Its file is not in the open feed.",
-  noRow: "Its row is not in the open feed. It was deleted, or its id has spaces around it.",
+  noRow: "Its row is no longer in the open feed.",
   manyRows: "Several rows have its id.",
   noColumn: "GTFS Viz does not keep this column.",
   changed: "The value was edited after the feed was validated.",
@@ -43,8 +43,8 @@ type FixFile = (typeof EXPORT_FILES)[number]
 const fileOf = (filename: string): FixFile | undefined =>
   EXPORT_FILES.find((file) => file.file === filename)
 
-const rowId = (edit: KeyedEdit) => JSON.stringify([edit.filename, ...Object.values(edit.key)])
-const cellId = (edit: KeyedEdit) => `${rowId(edit)}${edit.field ?? ""}`
+const rowId = (edit: FixEdit) => JSON.stringify([edit.filename, ...Object.values(edit.key)])
+const cellId = (edit: FixEdit) => `${rowId(edit)}${edit.field ?? ""}`
 
 const quoteIdent = (name: string) => `"${name.replace(/"/g, '""')}"`
 
@@ -62,7 +62,7 @@ const sameKey = (filename: string, row: string, keys: string) =>
     .map((column, index) => `CAST(${row}.${column} AS VARCHAR) = ${keys}.k${index + 1}`)
     .join(" AND ")
 
-const keyValues = (edit: KeyedEdit) => {
+const keyValues = (edit: FixEdit) => {
   const [first, second = null] = Object.values(edit.key)
   return `${toSqlString(first)}, ${toSqlString(second)}`
 }
@@ -94,7 +94,7 @@ let plans = 0
 // each file's columns in their order.
 const blockedEdits = async (
   conn: any,
-  edits: readonly KeyedEdit[],
+  edits: readonly FixEdit[],
   leftOut: readonly string[],
 ): Promise<{ blocked: Map<string, string>; columns: Map<string, readonly string[]> }> => {
   const blocked = new Map<string, string>()
@@ -204,7 +204,7 @@ export const planFixes = async (
       cells.set(cellId(edit), { ...(other && other.step > edit.step ? other : edit), codes })
     }
   }
-  const columnAt = (edit: KeyedEdit) =>
+  const columnAt = (edit: FixEdit) =>
     edit.field === null ? -1 : (columns.get(edit.filename)?.indexOf(edit.field) ?? -1)
   plan.edits = [...cells.values()]
     .filter((edit) => edit.field === null || !deleted.has(rowId(edit)))
@@ -251,14 +251,14 @@ const columnsOf = async (conn: any, table: string): Promise<Column[]> =>
     nullable: String(row.is_nullable) !== "NO",
   }))
 
-const updatedFields = (edits: readonly KeyedEdit[]) => [
+const updatedFields = (edits: readonly FixEdit[]) => [
   ...new Set(edits.flatMap((edit) => (edit.field === null ? [] : edit.field))),
 ]
 
 // Gives the Edit tables the edits need it for their other_fields (otherFields.ts). Before the edits'
 // transaction, so that no other save of the app meets a table being changed; an empty column is no
 // edit.
-const addOtherFields = async (conn: any, edits: readonly KeyedEdit[]) => {
+const addOtherFields = async (conn: any, edits: readonly FixEdit[]) => {
   for (const [filename, inFile] of groupBy(edits, (edit) => edit.filename)) {
     const file = fileOf(filename)
     if (!file) continue
@@ -272,7 +272,7 @@ const addOtherFields = async (conn: any, edits: readonly KeyedEdit[]) => {
 }
 
 // A connection of the edits' own, ready for their transaction.
-const openForEdits = async (db: any, edits: readonly KeyedEdit[]): Promise<any> => {
+const openForEdits = async (db: any, edits: readonly FixEdit[]): Promise<any> => {
   const conn = await db.connect()
   try {
     await addOtherFields(conn, edits)
@@ -293,7 +293,7 @@ const deleteCalendars = async (conn: any) => {
 
 // Writes the edits to the Edit tables: an Edit row for each row that has none, then the values. `conn`
 // is openForEdits', with a transaction open.
-const saveFixesWrites = async (conn: any, edits: readonly KeyedEdit[]): Promise<void> => {
+const saveFixesWrites = async (conn: any, edits: readonly FixEdit[]): Promise<void> => {
   await conn.query(
     "CREATE OR REPLACE TEMP TABLE gtfs_viz_fix_cells (file VARCHAR, k1 VARCHAR, k2 VARCHAR, field VARCHAR, value VARCHAR)",
   )
@@ -377,7 +377,7 @@ const SEEDS: Record<string, keyof RecheckSeeds> = {
 }
 
 // What the edits change, for the recheck; null when it is the whole feed's to check.
-export const fixSeeds = (edits: readonly KeyedEdit[]): RecheckSeeds | null => {
+export const fixSeeds = (edits: readonly FixEdit[]): RecheckSeeds | null => {
   const seeds = new Map<keyof RecheckSeeds, Set<string>>()
   const add = (key: keyof RecheckSeeds, id: string | null | undefined) => {
     if (!id) return

@@ -2,7 +2,7 @@
 // words for a fix (client/Export/components/FixReview.tsx).
 import type { FixCheck, FixPlan } from "@/lib/duckdb/DataEditing/fixEdits"
 import { codeTitle, FILE_ENTITIES, subjectLabel } from "./entities"
-import { isFixable, type KeyedEdit } from "./fixes"
+import { isFixable, type FixEdit } from "./fixes"
 import { NOTICE_KEY_PATTERN, noticeKey } from "./noticeKey"
 import type { NoticeRow } from "./report"
 
@@ -31,7 +31,7 @@ export const countText = (count: number, word: string): string =>
   `${count.toLocaleString()} ${word}${count === 1 ? "" : "s"}`
 
 // The row an edit is in: "stop S1", "trip T1, sequence 3".
-export const editRowLabel = ({ filename, key }: KeyedEdit): string => {
+export const editRowLabel = ({ filename, key }: FixEdit): string => {
   const entity = FILE_ENTITIES[filename]
   if (!entity) return Object.values(key).join(", ")
   const label = subjectLabel({ kind: entity.kind, id: key[entity.column] })
