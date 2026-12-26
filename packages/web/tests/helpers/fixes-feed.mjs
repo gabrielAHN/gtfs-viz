@@ -29,9 +29,10 @@
 //   Old Orchard and ends at S3, as T1 does: T1 has no headsign, and no fix for that.
 // twinRowsFeedFiles: two stops S2 and two routes each of R1, R4 and R5. One R1, R4 and R5 have a color that
 //   cannot be read. The other R4 has no notice, and the other R5 has a cell too many: the validator does not
-//   read it, the app does. R6 has spaces around its id, in the app too. The app finds rows by their id, so
-//   the fixes of all these have no button; S4 and R2 have the same problems, with one. T1's first stop time
-//   (`firstTime`) cannot be read either; the app has its stop_sequence, 01, as a number.
+//   read it, the app does. R6 has spaces around its id, in the app too, and so has a second row of S3 and of
+//   R7: to the validator they are S3 and R7. The app finds rows by their id, so the fixes of all these have no
+//   button; S4 and R2 have the same problems, with one. T1's first stop time (`firstTime`) cannot be read
+//   either; the app has its stop_sequence, 01, as a number.
 // twinTripsFeedFiles: two trips whose ids differ only in their case. t8 goes past midnight, which has a
 //   fix as long as trips.txt has both.
 const csv = (header, rows) =>
@@ -385,6 +386,7 @@ export const twinRowsFeedFiles = (firstTime = "8:00") => ({
       ["S2", "Second Stop", "By the gate", "40.7600", "-73.9700"],
       ["S3", "Third Stop", "", "40.7700", "-73.9600"],
       ["S4", "Fourth Stop", "Fourth Stop", "40.7800", "-73.9500"],
+      [" S3 ", "Fifth Stop", "Fifth Stop", "40.7900", "-73.9400"],
     ],
   ),
   "routes.txt": csv(
@@ -402,6 +404,8 @@ export const twinRowsFeedFiles = (firstTime = "8:00") => ({
       ["R5", "A", "5", "Elm Court", "", "3", "#4D5E6F"],
       ["R5", "A", "5", "Elm Court", "", "3", "1A2B3C", "1"],
       [" R6 ", "A", "6", "Oak Road", "Oak Road", "3", "1A2B3C"],
+      ["R7", "A", "7", "Bay Road", "Bay Road", "3", "1A2B3C"],
+      [" R7 ", "A", "7", "Bay Road", "Bay Road", "3", "1A2B3C"],
     ],
   ),
   "trips.txt": csv(

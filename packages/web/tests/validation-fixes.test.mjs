@@ -155,12 +155,13 @@ test("a notice has a fix when the app can make every edit of it", () => {
     step: 10,
   })
   assert.deepEqual(fixes[2].fix.edits[0].key, { route_id: "R2" })
+  const cells = (ids, fields) => ({ ids: new Set(ids), fields: new Set(fields) })
   assert.deepEqual(
-    [...m.editedIds(fixes)],
+    [...m.editedCells(fixes)],
     [
-      ["stops.txt", new Set(["S1", "S2"])],
-      ["routes.txt", new Set(["R1", "R2"])],
-      ["calendar.txt", new Set(["S1"])],
+      ["stops.txt", cells(["S1", "S2"], ["stop_name", "stop_url"])],
+      ["routes.txt", cells(["R1", "R2"], ["route_url", "route_color"])],
+      ["calendar.txt", cells(["S1"], [])],
     ],
   )
 })
@@ -178,12 +179,45 @@ test("the app has a stop_sequence as an integer", () => {
     const rowKey = { trip_id: "T1", stop_id: "S1", stop_sequence }
     const time = notice("invalid_time", "stop_times.txt", 2, { rowKey })
     const fixes = m.fixesOf([time], [fixRow(time, "stop_times.txt", "arrival_time", null)])
-    const ids = [...(m.editedIds(fixes).get("stop_times.txt") ?? [])]
+    const ids = [...(m.editedCells(fixes).get("stop_times.txt")?.ids ?? [])]
     assert.deepEqual(ids, id === null ? [] : [id], stop_sequence)
   }
 })
 
-test("a notice gets its fix when one row has each id it edits", () => {
+test("no fix edits a row whose id the validator found twice", () => {
+  const twice = (filename, fieldName1, fieldValue1) => {
+    const fields = { filename, oldCsvRowNumber: 2, newCsvRowNumber: 3, fieldName1, fieldValue1 }
+    return notice("duplicate_key", filename, null, { notice: JSON.stringify(fields) })
+  }
+  const name = notice("mixed_case_recommended_field", "stops.txt", 3)
+  const otherName = notice("mixed_case_recommended_field", "stops.txt", 4)
+  // The same id in another file.
+  const route = notice("same_name_and_description_for_route", "routes.txt", 3)
+  const time = notice("missing_trip_edge", "stop_times.txt", 3)
+  const otherTime = notice("missing_trip_edge", "stop_times.txt", 4)
+  // Its second edit is in the stop.
+  const both = notice("same_stop_and_route_url", "stops.txt", 5)
+  const stopTwice = twice("stops.txt", "stop_id", "1")
+  const timeTwice = twice("stop_times.txt", "trip_id,stop_sequence", "T1,1")
+  const fixes = m.fixesOf(
+    [stopTwice, timeTwice, name, otherName, route, time, otherTime, both],
+    [
+      fixRow(name, "stops.txt", "stop_name", { stop_id: "1" }),
+      fixRow(otherName, "stops.txt", "stop_name", { stop_id: "2" }),
+      fixRow(route, "routes.txt", "route_desc", { route_id: "1" }),
+      fixRow(time, "stop_times.txt", "arrival_time", { trip_id: "T1", stop_sequence: "1" }),
+      fixRow(otherTime, "stop_times.txt", "arrival_time", { trip_id: "T1", stop_sequence: "2" }),
+      fixRow(both, "routes.txt", "route_url", { route_id: "2" }),
+      fixRow(both, "stops.txt", "stop_url", { stop_id: "1" }),
+    ],
+  )
+  assert.deepEqual(
+    fixes.map((item) => item.notice),
+    [otherName, route, otherTime],
+  )
+})
+
+test("a notice gets its fix when the app finds each row it edits", () => {
   const stop = notice("mixed_case_recommended_field", "stops.txt", 2)
   const twin = notice("mixed_case_recommended_field", "stops.txt", 3)
   // The same id in another file.
@@ -204,17 +238,60 @@ test("a notice gets its fix when one row has each id it edits", () => {
   assert.equal(fixes.length, notices.length)
   m.attachFixes(
     fixes,
-    // S2 is not one stop, nor R1 one route. Nothing is known of trips.txt.
+    // S2 is not one stop (a route has that id and value), nor R1 one route. Nothing is known of trips.txt.
     new Map([
-      ["stops.txt", new Set(["S1"])],
-      ["routes.txt", new Set(["S2"])],
-      ["stop_times.txt", new Set(["T1,2"])],
+      ["stops.txt", new Map([["S1", { stop_name: "a", stop_url: "a" }]])],
+      ["routes.txt", new Map([["S2", { route_url: "a", stop_name: "a" }]])],
+      ["stop_times.txt", new Map([["T1,2", { arrival_time: "a" }]])],
     ]),
   )
   assert.deepEqual(
     notices.map((row) => m.isFixable(row, [])),
     [true, false, true, false, true, false],
   )
+})
+
+test("a fix needs the value it replaces in the row that the app finds", () => {
+  const fixed = (row, field, old_value) => {
+    const name = notice("mixed_case_recommended_field", "stops.txt", 2)
+    const fixes = m.fixesOf(
+      [name],
+      [fixRow(name, "stops.txt", field, { stop_id: "S1" }, { old_value })],
+    )
+    m.attachFixes(fixes, new Map([["stops.txt", new Map([["S1", row]])]]))
+    return m.isFixable(name, [])
+  }
+  const cases = [
+    ["MAIN STREET", "MAIN STREET", true],
+    ["Aster Station", "MAIN STREET", false],
+    // The validator leaves out what is around a value and writes times and numbers its own way.
+    [" MAIN STREET\t", "MAIN STREET", true],
+    ["\u0001MAIN STREET\0", "MAIN STREET", true],
+    ["\u00a0MAIN STREET", "MAIN STREET", false],
+    ["8:00:00", "08:00:00", true],
+    ["008:00:00", "08:00:00", true],
+    ["18:00:00", "08:00:00", false],
+    ["00:10:00", "0:10:00", true],
+    ["40.7500", "40.75", true],
+    [".5", "0.5", true],
+    ["5.", "5.0", true],
+    ["5.0E-4", "0.0005", true],
+    ["5", "50", false],
+    ["", null, true],
+    [null, null, true],
+    ["Aster Station", null, false],
+    [null, "MAIN STREET", false],
+  ]
+  for (const [value, old, expected] of cases)
+    assert.equal(fixed({ stop_id: "S1", stop_name: value }, "stop_name", old), expected, value)
+  // The file does not have the column.
+  assert.equal(fixed({ stop_id: "S1" }, "stop_name", null), true)
+  assert.equal(fixed({ stop_id: "S1" }, "stop_name", "MAIN STREET"), false)
+  // A row to delete.
+  const idle = notice("service_has_no_active_day_of_the_week", "calendar.txt", 4)
+  const fixes = m.fixesOf([idle], [fixRow(idle, "calendar.txt", null, { service_id: "S1" })])
+  m.attachFixes(fixes, new Map([["calendar.txt", new Map([["S1", { service_id: "S1" }]])]]))
+  assert.equal(m.isFixable(idle, []), true)
 })
 
 test("a notice is fixable when its rows are in the open feed", () => {

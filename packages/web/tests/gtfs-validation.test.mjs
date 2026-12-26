@@ -1196,6 +1196,12 @@ const FIX_ROWS = [
   }),
   fixRow(2, { field: "route_color", from: "#1A2B3C", to: "1A2B3C" }),
 ]
+// The rows that the app finds in the files, by their id.
+const APP_ROWS = {
+  S1: { stop_id: "S1", stop_name: "MAIN ST" },
+  "T1,1": { trip_id: "T1", stop_sequence: "1", arrival_time: null },
+}
+const appRow = (id) => ({ gtfs_viz_id: id, ...APP_ROWS[id] })
 const readFrom = (sql) => /read_csv_auto\('([^']+)'/.exec(sql)[1]
 // The ids a file is asked for.
 const idsAsked = (sql) =>
@@ -1208,7 +1214,7 @@ const fixesDb = ({ failOn } = {}) =>
       if (sql.includes("FROM gtfs_validation_notices")) return result_(FIXED_NOTICES)
       const filename = /FROM gtfs_viz_fixes f .*WHERE f\.filename = '([^']+)'/.exec(sql)?.[1]
       if (filename) return result_(FIX_ROWS.filter((row) => row.filename === filename))
-      if (sql.includes("read_csv_auto(")) return result_(idsAsked(sql).map((id) => ({ id })))
+      if (sql.includes("read_csv_auto(")) return result_(idsAsked(sql).map(appRow))
     },
   })
 
@@ -1271,16 +1277,22 @@ test("the notices get their fixes, after the report is handed over", async () =>
     create,
     /WHERE filename IN \('stops\.txt', 'pathways\.txt', 'routes\.txt', 'trips\.txt', 'stop_times\.txt', 'calendar\.txt'\)$/,
   )
-  // The files with a fix are read again for the ids of its rows. The app has a stop_sequence as a number.
+  // The files with a fix are read again for its rows. The app has a stop_sequence as a number.
   assert.deepEqual(
     db.log
       .filter((sql) => sql.includes("read_csv_auto("))
-      .map((sql) => [readFrom(sql), /concat_ws\(',', (.*)\) AS id/.exec(sql)[1], idsAsked(sql)]),
+      .map((sql) => [
+        readFrom(sql),
+        /SELECT concat_ws\(',', (.*?)\) AS gtfs_viz_raw_id/.exec(sql)[1],
+        /COLUMNS\('(.*?)'\)/.exec(sql)[1],
+        idsAsked(sql),
+      ]),
     [
-      ["gtfs-validate-test/stops.txt", "stop_id", ["S1"]],
+      ["gtfs-validate-test/stops.txt", "stop_id", "(?i)^(stop_id|stop_name)$", ["S1"]],
       [
         "gtfs-validate-test/stop_times.txt",
         "trip_id, coalesce(try_cast(stop_sequence AS INTEGER), 0)",
+        "(?i)^(trip_id|stop_sequence|arrival_time)$",
         ["T1,1"],
       ],
     ],
@@ -1294,7 +1306,7 @@ test("the notices get their fixes, after the report is handed over", async () =>
   assertCleanedUp(db)
 })
 
-test("a fix needs its row's id to be in the file once, as the import reads the file", async () => {
+test("a fix needs its row in the file, as the import reads the file", async () => {
   const fields = { filename: "routes.txt", csvRowNumber: 2, fieldName: "route_color" }
   const notice = {
     code: "invalid_color",
@@ -1303,7 +1315,7 @@ test("a fix needs its row's id to be in the file once, as the import reads the f
     csv_row_number: 2n,
     notice: JSON.stringify({ ...fields, fieldValue: "#1A2B3C" }),
   }
-  // `found`: the ids that one row has.
+  // `found`: the rows that the app finds.
   const run = async (found) => {
     const asked = []
     const db = fakeDb({
@@ -1316,7 +1328,7 @@ test("a fix needs its row's id to be in the file once, as the import reads the f
           return result_([{ ...FIX_ROWS[2], notice: notice.notice }])
         if (sql.includes("read_csv_auto(")) {
           asked.push(sql)
-          return result_(found.map((id) => ({ id })))
+          return result_(found)
         }
       },
     })
@@ -1329,7 +1341,8 @@ test("a fix needs its row's id to be in the file once, as the import reads the f
     assertCleanedUp(db)
     return { asked, fix: outcome.notices[0].fix }
   }
-  const one = await run(["O'Hare"])
+  const row = { gtfs_viz_id: "O'Hare", route_id: "O'Hare", route_color: "#1A2B3C" }
+  const one = await run([row])
   assert.equal(one.fix.edits[0].newValue, "1A2B3C")
   assert.deepEqual(one.fix.edits[0].key, { route_id: "O'Hare" })
   assert.equal(one.asked.length, 1, "only the file with a fix is read")
@@ -1340,8 +1353,21 @@ test("a fix needs its row's id to be in the file once, as the import reads the f
       "FROM read_csv_auto('gtfs-validate-test/routes.txt', all_varchar = true, null_padding = true, quote = '\"', ignore_errors = true, parallel = false)",
     ),
   )
-  assert.match(one.asked[0], / GROUP BY id HAVING count\(\*\) = 1$/)
-  assert.equal((await run([])).fix, undefined, "none or two rows have it")
+  // Neither a row with spaces around its id is found, nor one of two that only such spaces tell apart.
+  assert.ok(
+    one.asked[0].includes(
+      "concat_ws(',', regexp_replace(route_id, '^[\\x00-\\x20]+|[\\x00-\\x20]+$', '', 'g')) AS gtfs_viz_id",
+    ),
+  )
+  assert.match(
+    one.asked[0],
+    / GROUP BY gtfs_viz_id HAVING count\(\*\) = 1 AND min\(gtfs_viz_raw_id\) = gtfs_viz_id$/,
+  )
+  assert.equal((await run([])).fix, undefined, "none or two rows have the id")
+  assert.equal((await run([{ ...row, route_color: "1A2B3C" }])).fix, undefined, "another value")
+  // The import finds a column whatever its case.
+  const capitals = { gtfs_viz_id: "O'Hare", Route_ID: "O'Hare", Route_Color: "#1A2B3C" }
+  assert.equal((await run([capitals])).fix.edits[0].newValue, "1A2B3C")
 })
 
 test("fixes that cannot be read leave the report without them, with a warning", async () => {
@@ -1361,7 +1387,7 @@ test("fixes that cannot be read leave the report without them, with a warning", 
   assertCleanedUp(db)
 })
 
-test("a file whose ids cannot be read costs the fixes in it only, with a warning", async () => {
+test("a file whose rows cannot be read costs the fixes in it only, with a warning", async () => {
   const db = fixesDb({ failOn: "read_csv_auto('gtfs-validate-test/stops.txt'" })
   const warnings = []
   const outcome = await v.validateGTFSFeed(

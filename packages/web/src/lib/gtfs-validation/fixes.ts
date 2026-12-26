@@ -94,11 +94,31 @@ const keyText = (key: Record<string, string>) => Object.values(key).join(",")
 
 const noticeId = (code: unknown, notice: unknown) => `${text(code)}\u0000${text(notice)}`
 
+// Whether two values are the same one written two ways: the validator leaves out the spaces and control
+// characters (all that come before "!") around a value, and it and the app's tables write numbers and
+// times their own way.
+const AROUND = /^[^!-\uffff]+|[^!-\uffff]+$/g
+const NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i
+const plainValue = (value: string | null) => {
+  const text = (value ?? "").replace(AROUND, "")
+  if (NUMBER.test(text)) return String(Number(text))
+  return text.replace(/^0+(?=\d+:\d\d:\d\d$)/, "")
+}
+export const sameValue = (a: string | null, b: string | null) => plainValue(a) === plainValue(b)
+
+// The ids (keyText) that the validator found on two rows, with their file: "stop_times.txt T1,3".
+const repeatedIds = (notices: readonly NoticeRow[]): Set<string> =>
+  new Set(
+    notices
+      .filter((notice) => notice.code === "duplicate_key")
+      .map((notice) => `${noticeFilename(notice)} ${noticeFields(notice).fieldValue1}`),
+  )
+
 export type NoticeWithFix = { notice: NoticeRow; fix: NoticeFix }
 
 // The notices' fixes, from their rows of gtfs_validation_fixes(): those the app can make every edit of, for
-// half a fix fixes nothing. It needs the key of each row. The validator keeps no typed row for one it could
-// not read; the ids of the notice's own row are then its rowKey.
+// half a fix fixes nothing. It needs the key of each row, and no other row with it. The validator keeps no
+// typed row for one it could not read; the ids of the notice's own row are then its rowKey.
 export const fixesOf = (
   notices: readonly NoticeRow[],
   rows: readonly FixRow[],
@@ -110,6 +130,7 @@ export const fixesOf = (
     if (list) list.push(row)
     else byNotice.set(id, [row])
   }
+  const repeated = repeatedIds(notices)
   const fixes: NoticeWithFix[] = []
   for (const notice of notices) {
     const list = byNotice.get(noticeId(notice.code, notice.notice))
@@ -122,6 +143,7 @@ export const fixesOf = (
         filename === noticeFilename(notice) && Number(row.csv_row_number) === notice.csvRowNumber
       const key = keyFrom(filename, row.key ?? (ownRow ? notice.rowKey : null))
       if (!key || !canEditInApp(filename, field)) break
+      if (repeated.has(`${filename} ${keyText(key)}`)) break
       edits.push({
         filename,
         key,
@@ -137,26 +159,37 @@ export const fixesOf = (
   return fixes
 }
 
-// The ids (keyText) of the rows that fixes edit, by file.
-export const editedIds = (fixes: readonly NoticeWithFix[]): Map<string, Set<string>> => {
-  const ids = new Map<string, Set<string>>()
+// What fixes edit, by file: the ids (keyText) of the rows, and the fields.
+export type EditedCells = { ids: Set<string>; fields: Set<string> }
+export const editedCells = (fixes: readonly NoticeWithFix[]): Map<string, EditedCells> => {
+  const cells = new Map<string, EditedCells>()
   for (const { fix } of fixes)
-    for (const { filename, key } of fix.edits) {
-      const inFile = ids.get(filename) ?? new Set<string>()
-      ids.set(filename, inFile.add(keyText(key)))
+    for (const { filename, key, field } of fix.edits) {
+      const inFile = cells.get(filename) ?? { ids: new Set(), fields: new Set() }
+      cells.set(filename, inFile)
+      inFile.ids.add(keyText(key))
+      if (field !== null) inFile.fields.add(field)
     }
-  return ids
+  return cells
 }
 
-// Sets `fix` on the notices whose rows the app can find: it looks for a row by its key, so it can edit
-// neither of two rows with one key. `single`: by file, the editedIds that one row of it has.
+// A file's rows by their id (keyText), each with its values as the file has them.
+export type RowsById = ReadonlyMap<string, Readonly<Record<string, unknown>>>
+
+// Sets `fix` on the notices whose rows the app finds by their ids. `rows`: by file, the rows of the
+// editedCells that it finds. The app and the validator can read a broken line in two ways, so a row must
+// also have the value that the fix replaces.
 export const attachFixes = (
   fixes: readonly NoticeWithFix[],
-  single: ReadonlyMap<string, ReadonlySet<string>>,
+  rows: ReadonlyMap<string, RowsById>,
 ): void => {
-  for (const { notice, fix } of fixes)
-    if (fix.edits.every(({ filename, key }) => single.get(filename)?.has(keyText(key))))
-      notice.fix = fix
+  for (const { notice, fix } of fixes) {
+    const found = fix.edits.every(({ filename, key, field, oldValue }) => {
+      const row = rows.get(filename)?.get(keyText(key))
+      return row && (field === null || sameValue(text(row[field]), oldValue))
+    })
+    if (found) notice.fix = fix
+  }
 }
 
 // The edits that fix a notice, or null when the app cannot fix it.

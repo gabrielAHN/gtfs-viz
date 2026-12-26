@@ -556,8 +556,8 @@ const feeds = async () => {
       },
       { name: "color", files: colorFeedFiles(), date: FIXES_DATE },
       { name: "rows", files: rowsFeedFiles(), date: FIXES_DATE, each: 1 },
-      // By code and line. The same problems in lines 2, 3, 6, 8 and 10 of routes.txt and line 3 of
-      // stops.txt have none.
+      // By code and line. The same problems in lines 2, 3, 6, 8, 10, 11 and 12 of routes.txt and lines 3
+      // and 7 of stops.txt have none.
       {
         name: "twin rows",
         files: twinRowsFeedFiles(),

@@ -4,7 +4,15 @@
 // removed when it ends, also on error and on cancel. UI-free, so tests drive it with a fake database.
 import { isLikelyDuckDBMemoryError } from "@/lib/gtfs-ingestion/memory"
 import { ROW_KEY_COLUMNS, noticeFields, noticeFilename, noticeSubjects } from "./entities"
-import { FIX_KEY_COLUMNS, attachFixes, editedIds, fixesOf, type FixRow } from "./fixes"
+import {
+  FIX_KEY_COLUMNS,
+  attachFixes,
+  editedCells,
+  fixesOf,
+  type EditedCells,
+  type FixRow,
+  type RowsById,
+} from "./fixes"
 import { dropLeftOutNotices } from "./leftOut"
 import {
   countNotices,
@@ -493,30 +501,39 @@ export async function resolveRowKeys(
   }
 }
 
-// Which of `ids` (keyText of fixes.ts) one row of a file has. The app's rows are the ones PRAGMA
-// gtfs_import reads, so the file is read as it reads it (parallel = false: a line break in a value is no
-// error). The validator's rows do not tell: it drops a row it cannot read and trims the ids.
-async function idsOfOneRow(
+// The rows of a file that the app finds by `ids` (keyText of fixes.ts), with their `fields`. The app's rows
+// are the ones PRAGMA gtfs_import reads, so the file is read as it reads it (parallel = false: a line break in
+// a value is no error). The validator's rows do not tell: it drops a row it cannot read, and it trims the ids.
+// The app does not, so a row " S1 " is never found, nor is an S1 beside it.
+async function rowsByIds(
   conn: ValidationConnection,
   path: string,
   filename: string,
-  ids: ReadonlySet<string>,
-): Promise<Set<string>> {
-  const columns = FIX_KEY_COLUMNS[filename].map((column) =>
-    column === "stop_sequence" ? `coalesce(try_cast(${column} AS INTEGER), 0)` : column,
-  )
+  { ids, fields }: EditedCells,
+): Promise<RowsById> {
+  const keys = FIX_KEY_COLUMNS[filename]
+  const id = (textOf: (column: string) => string) =>
+    `concat_ws(',', ${keys
+      .map((column) =>
+        column === "stop_sequence" ? `coalesce(try_cast(${column} AS INTEGER), 0)` : textOf(column),
+      )
+      .join(", ")})`
+  const trimmed = (column: string) =>
+    `regexp_replace(${column}, '^[\\x00-\\x20]+|[\\x00-\\x20]+$', '', 'g')`
   const rows = rowsOf(
     await conn.query(
-      `SELECT id FROM (SELECT concat_ws(',', ${columns.join(", ")}) AS id FROM read_csv_auto(${sqlText(path)}, all_varchar = true, null_padding = true, quote = '"', ignore_errors = true, parallel = false)) WHERE id IN (SELECT unnest(from_json(${sqlText(JSON.stringify([...ids]))}, '["VARCHAR"]'))) GROUP BY id HAVING count(*) = 1`,
+      `SELECT gtfs_viz_id, any_value(COLUMNS('(?i)^(${[...keys, ...fields].join("|")})$')) FROM (SELECT ${id((column) => column)} AS gtfs_viz_raw_id, ${id(trimmed)} AS gtfs_viz_id, * FROM read_csv_auto(${sqlText(path)}, all_varchar = true, null_padding = true, quote = '"', ignore_errors = true, parallel = false)) WHERE gtfs_viz_id IN (SELECT unnest(from_json(${sqlText(JSON.stringify([...ids]))}, '["VARCHAR"]'))) GROUP BY gtfs_viz_id HAVING count(*) = 1 AND min(gtfs_viz_raw_id) = gtfs_viz_id`,
     ),
   )
-  return new Set(rows.map((row) => String(row.id)))
+  const lowerCase = (row: Record<string, unknown>) =>
+    Object.fromEntries(Object.entries(row).map(([column, value]) => [column.toLowerCase(), value]))
+  return new Map(rows.map((row) => [String(row.gtfs_viz_id), lowerCase(row)]))
 }
 
 // Reads the notices' fixes (gtfs_validation_fixes, gtfs 1.2.0 on) and sets them on the notices, on
 // the validation connection before it closes. The files the app does not edit are left out, which
 // also skips the work of their fixes (shapes.txt needs the most). An older extension has no fixes;
-// any error leaves the notices without them (the notices of one file, when only its ids cannot be
+// any error leaves the notices without them (the notices of one file, when only its rows cannot be
 // read), is reported through `warn`, and never changes the outcome.
 export async function resolveFixes(
   conn: ValidationConnection,
@@ -565,17 +582,17 @@ export async function resolveFixes(
       }
     }
     const fixes = fixesOf(notices, rows)
-    const single = new Map<string, Set<string>>()
-    for (const [filename, ids] of editedIds(fixes)) {
+    const appRows = new Map<string, RowsById>()
+    for (const [filename, cells] of editedCells(fixes)) {
       if (options.signal?.aborted) throw new CancelledError()
       try {
         const path = await options.rawPath(filename)
-        if (path) single.set(filename, await idsOfOneRow(conn, path, filename, ids))
+        if (path) appRows.set(filename, await rowsByIds(conn, path, filename, cells))
       } catch (error) {
         warn(error)
       }
     }
-    attachFixes(fixes, single)
+    attachFixes(fixes, appRows)
   } catch (error) {
     if (error instanceof CancelledError) throw error
     warn(error)

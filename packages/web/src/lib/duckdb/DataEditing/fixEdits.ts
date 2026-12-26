@@ -6,7 +6,7 @@ import { downloaded } from "@/lib/extensions"
 import { EXPORT_FILES, exportSources } from "@/lib/duckdb/DataExporting/subFeed"
 import { executeQuery, OTHER_FIELDS, toSqlString } from "@/lib/duckdb/QueryHelper"
 import { entityKey, noticePlace, noticeSubjects } from "@/lib/gtfs-validation/entities"
-import { FIX_KEY_COLUMNS, fixEditsOf, type FixEdit } from "@/lib/gtfs-validation/fixes"
+import { FIX_KEY_COLUMNS, fixEditsOf, sameValue, type FixEdit } from "@/lib/gtfs-validation/fixes"
 import {
   recheckAfterSave,
   recheckBefore,
@@ -77,16 +77,6 @@ const groupBy = <T, K>(items: Iterable<T>, keyOf: (item: T) => K): Map<K, T[]> =
   }
   return groups
 }
-
-// Whether two values are the same one written two ways: the validator reads the file's text, the
-// app's tables hold numbers and times.
-const NUMBER = /^[+-]?\d+(\.\d+)?$/
-const plainValue = (value: string | null) => {
-  const text = (value ?? "").trim()
-  if (NUMBER.test(text)) return String(Number(text))
-  return /^\d:\d\d:\d\d$/.test(text) ? `0${text}` : text
-}
-const sameValue = (a: string | null, b: string | null) => plainValue(a) === plainValue(b)
 
 let plans = 0
 
