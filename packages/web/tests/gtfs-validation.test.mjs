@@ -1181,7 +1181,6 @@ const fixRow = (at, { field, from, to, key }) => {
     old_value: from,
     new_value: to,
     description: `Fix ${at}.`,
-    has_key: Boolean(key),
     ...Object.fromEntries(columns),
   }
 }
@@ -1283,6 +1282,47 @@ test("the notices get their fixes, after the report is handed over", async () =>
     [...percents].sort((a, b) => a - b),
   )
   assertCleanedUp(db)
+})
+
+test("a row the validator could not read has no fix when a row it read has the same id", async () => {
+  const fields = { filename: "routes.txt", csvRowNumber: 2, fieldName: "route_color" }
+  const notice = {
+    code: "invalid_color",
+    severity: "ERROR",
+    filename: "routes.txt",
+    csv_row_number: 2n,
+    notice: JSON.stringify({ ...fields, fieldValue: "#1A2B3C" }),
+  }
+  const run = async (twins) => {
+    const asked = []
+    const db = fakeDb({
+      fixes: true,
+      onQuery: (sql) => {
+        if (sql.includes("FROM gtfs_validation_notices")) return result_([notice])
+        if (sql.includes("read_csv("))
+          return result_([{ n: "1", row: '{"n":1,"route_id":"O\'Hare","route_color":"#1A2B3C"}' }])
+        if (/FROM gtfs_viz_fixes f .*f\.filename = 'routes\.txt'/.test(sql))
+          return result_([{ ...FIX_ROWS[2], notice: notice.notice }])
+        if (/ FROM gtfs_v_\w+ t WHERE /.test(sql)) {
+          asked.push(sql)
+          return result_(twins)
+        }
+      },
+    })
+    const outcome = await v.validateGTFSFeed(
+      db,
+      { ...feed(), files: [{ name: "routes.txt", sizeBytes: 100 }] },
+      opts({ includeNotices: true, resolveRowKeys: true, warn: (...parts) => assert.fail(parts) }),
+    )
+    assert.deepEqual(outcome.notices[0].rowKey, { route_id: "O'Hare" })
+    return { asked, fix: outcome.notices[0].fix }
+  }
+  const alone = await run([])
+  assert.equal(alone.fix.edits[0].newValue, "1A2B3C")
+  assert.equal(alone.asked.length, 1, "only the file with a fix in such a row is asked")
+  assert.match(alone.asked[0], / FROM gtfs_v_routes t WHERE .*from_json\('\["O''Hare"\]'/)
+  const twin = { filename: "routes.txt", csv_row_number: 3, key_route_id: "O'Hare" }
+  assert.equal((await run([twin])).fix, undefined)
 })
 
 test("fixes that cannot be read leave the report without them, with a warning", async () => {

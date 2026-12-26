@@ -35,6 +35,7 @@ import {
   idsFeedFiles,
   rowsFeedFiles,
   sharedIdsFeedFiles,
+  twinRowsFeedFiles,
   twinTripsFeedFiles,
 } from "./helpers/fixes-feed.mjs"
 import { startWasmPage } from "./helpers/wasm-page.mjs"
@@ -263,6 +264,19 @@ async function pageRun({ files, date, label, each, forms, byHand, ids, sharedIds
     return lines
   }
 
+  // A file's rows by their key: S2, and "S2 #2" for the second row with it.
+  function rowsByKey(filename, header, lines) {
+    const at = app.FIX_KEY_COLUMNS[filename].map((column) => header.indexOf(column))
+    const rows = new Map()
+    for (const line of lines) {
+      const id = at.map((i) => line[i]).join(" ")
+      let key = id
+      for (let n = 2; rows.has(key); n++) key = `${id} #${n}`
+      rows.set(key, line)
+    }
+    return rows
+  }
+
   // The cells that differ between two exports, by the row's key: { filename, key, field, value }, without
   // field and value for a row that is gone.
   function changedCells(was, now) {
@@ -274,12 +288,8 @@ async function pageRun({ files, date, label, each, forms, byHand, ids, sharedIds
       const [newHeader, ...newLines] = parseCsv(now[filename])
       if (!keyColumns || header.join() !== newHeader.join())
         throw new Error(`${filename}: ${keyColumns ? "other columns" : "not a file of the fixes"}`)
-      const at = keyColumns.map((column) => header.indexOf(column))
-      const keyOf = (line) => at.map((i) => line[i]).join(" ")
-      const left = new Map(newLines.map((line) => [keyOf(line), line]))
-      if (left.size !== newLines.length) throw new Error(`${filename}: a key twice`)
-      for (const line of lines) {
-        const key = keyOf(line)
+      const left = rowsByKey(filename, newHeader, newLines)
+      for (const [key, line] of rowsByKey(filename, header, lines)) {
         const edited = left.get(key)
         left.delete(key)
         if (!edited) changed.push({ filename, key })
@@ -299,11 +309,7 @@ async function pageRun({ files, date, label, each, forms, byHand, ids, sharedIds
     return edits.map(({ filename, key, field }) => {
       if (!files.has(filename)) {
         const [header, ...lines] = parseCsv(exported[filename])
-        const at = app.FIX_KEY_COLUMNS[filename].map((column) => header.indexOf(column))
-        files.set(filename, {
-          header,
-          lines: new Map(lines.map((line) => [at.map((i) => line[i]).join(" "), line])),
-        })
+        files.set(filename, { header, lines: rowsByKey(filename, header, lines) })
       }
       const { header, lines } = files.get(filename)
       const id = Object.values(key).join(" ")
@@ -524,6 +530,18 @@ const feeds = async () => {
       },
       { name: "color", files: colorFeedFiles(), date: FIXES_DATE },
       { name: "rows", files: rowsFeedFiles(), date: FIXES_DATE, each: 1 },
+      // By code and line. The same problems in lines 2, 3 and 6 of routes.txt and line 3 of stops.txt have none.
+      {
+        name: "twin rows",
+        files: twinRowsFeedFiles(),
+        date: FIXES_DATE,
+        buttons: [
+          "invalid_color 4",
+          "invalid_time 2",
+          "same_name_and_description_for_route 5",
+          "same_name_and_description_for_stop 6",
+        ],
+      },
     ]
   const list = []
   for (const dir of env.GTFS_FIXES_FEEDS.split(":")) {
@@ -655,6 +673,13 @@ test("every fix the app offers clears its notice", { skip, timeout: 3_600_000 },
         "a check saves nothing",
       )
       assert.deepEqual(result.exportChangedByChecks, [])
+
+      if (feed.buttons) {
+        const rows = result.fixable.map(
+          ({ code, notice }) => `${code} ${JSON.parse(notice).csvRowNumber}`,
+        )
+        assert.deepEqual(rows.sort(), feed.buttons, "the rows with a fix")
+      }
 
       const { all } = result
       if (result.fixable.length === 0) return

@@ -27,6 +27,10 @@
 //   can be T9 or a trip that is missing: T9 goes past midnight, and has no fix for its times.
 // sharedIdsFeedFiles: two stop times of T2 with one stop_sequence. If the wrong one is S4's, T2 shows
 //   Old Orchard and ends at S3, as T1 does: T1 has no headsign, and no fix for that.
+// twinRowsFeedFiles: two stops S2, two routes R1 and two routes R4. One R1 and one R4 have a color that
+//   cannot be read, and the other R4 has no notice. The app finds rows by their id, so their fixes have no
+//   button; S4 and R2 have the same problems, with one. T1's first stop time cannot be read either; the app
+//   has its stop_sequence, 01, as a number.
 // twinTripsFeedFiles: two trips whose ids differ only in their case. t8 goes past midnight, which has a
 //   fix as long as trips.txt has both.
 const csv = (header, rows) =>
@@ -368,4 +372,56 @@ export const colorFeedFiles = () => ({
     ],
     [["R1", "A", "1", "Main Street", "3.0", "#4080", "#FFF"]],
   ),
+})
+
+export const twinRowsFeedFiles = () => ({
+  "agency.txt": AGENCY,
+  "stops.txt": csv(
+    ["stop_id", "stop_name", "stop_desc", "stop_lat", "stop_lon"],
+    [
+      ["S1", "First Stop", "", "40.7500", "-73.9800"],
+      ["S2", "Second Stop", "Second Stop", "40.7600", "-73.9700"],
+      ["S2", "Second Stop", "By the gate", "40.7600", "-73.9700"],
+      ["S3", "Third Stop", "", "40.7700", "-73.9600"],
+      ["S4", "Fourth Stop", "Fourth Stop", "40.7800", "-73.9500"],
+    ],
+  ),
+  "routes.txt": csv(
+    [
+      ...["route_id", "agency_id", "route_short_name", "route_long_name", "route_desc"],
+      ...["route_type", "route_color"],
+    ],
+    [
+      ["R1", "A", "1", "Main Street", "", "3", "#1A2B3C"],
+      ["R1", "A", "1", "Main Street", "Main Street", "3", "1A2B3C"],
+      ["R2", "A", "2", "Harbor Road", "", "3", "#2B3C4D"],
+      ["R3", "A", "3", "Mill Road", "Mill Road", "3", "1A2B3C"],
+      ["R4", "A", "4", "Park Lane", "", "3", "#3C4D5E"],
+      ["R4", "A", "4", "Park Lane", "", "3", "1A2B3C"],
+    ],
+  ),
+  "trips.txt": csv(
+    ["route_id", "service_id", "trip_id", "trip_headsign"],
+    [
+      ["R1", "SV", "T1", "Fourth Stop"],
+      ["R2", "SV", "T2", "Fourth Stop"],
+      ["R3", "SV", "T3", "Fourth Stop"],
+      ["R4", "SV", "T4", "Fourth Stop"],
+    ],
+  ),
+  "stop_times.txt": csv(
+    ["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence"],
+    [
+      ["T1", "08"],
+      ["T2", "09"],
+      ["T3", "10"],
+      ["T4", "11"],
+    ].flatMap(([trip, hour]) => [
+      [trip, trip === "T1" ? "8:00" : `${hour}:00:00`, `${hour}:00:00`, "S1", "01"],
+      [trip, `${hour}:10:00`, `${hour}:10:00`, "S2", "02"],
+      [trip, `${hour}:20:00`, `${hour}:20:00`, "S3", "03"],
+      [trip, `${hour}:30:00`, `${hour}:30:00`, "S4", "04"],
+    ]),
+  ),
+  "calendar.txt": calendar([["SV", ...every("1"), "20260101", "20271231"]]),
 })

@@ -2,7 +2,7 @@
 // out from the feed's own data. The validation client reads them with the notices and keeps each one
 // on its notice (NoticeRow.fix); the Edits page shows them and saves them (lib/duckdb/DataEditing/
 // fixEdits.ts). Rows are named by their primary key, never by their place in a file.
-import { noticeFields, noticeFilename } from "./entities"
+import { noticeFields, noticeFilename, positionValue } from "./entities"
 import type { NoticeRow } from "./report"
 
 // One edit: a value to write, or a row to delete (field null).
@@ -55,9 +55,7 @@ export const canEditInApp = (filename: string, field: string | null): boolean =>
 const text = (value: unknown): string | null =>
   value === null || value === undefined ? null : String(value)
 
-// Sets `fix` on the notices from rows of gtfs_validation_fixes() (FixRow). A notice gets a fix only
-// when the app can make every edit of it: half a fix fixes nothing. Of two rows with one key it cannot
-// delete one, as it knows rows by their key.
+// A row of gtfs_validation_fixes().
 export type FixRow = {
   step: unknown
   code: unknown
@@ -72,9 +70,86 @@ export type FixRow = {
   key: Record<string, string> | null
 }
 
+// A row of a file with its key, null when it is not known.
+export type KeyedRow = Pick<FixRow, "filename" | "csv_row_number" | "key">
+
+// A row's key from its ids, or null when one is not known. The app has a stop_sequence as an integer: 3
+// for the 03 of a row read from the file, and another one for 0x10.
+const keyFrom = (
+  filename: string,
+  ids: Record<string, string> | null | undefined,
+): Record<string, string> | null => {
+  if (!ids) return null
+  const key: Record<string, string> = {}
+  for (const column of FIX_KEY_COLUMNS[filename] ?? []) {
+    let value = ids[column]
+    if (column === "stop_sequence") {
+      value = positionValue(column, value)
+      if (String(Number(value) | 0) !== value) return null
+    }
+    if (value === undefined || value === "") return null
+    key[column] = value
+  }
+  return key
+}
+
+// A row's key in one text, as duplicate_key writes it: "T1,3".
+const keyText = (key: Record<string, string>) => Object.values(key).join(",")
+const rowId = (filename: string, id: unknown) => `${filename}\u0000${id}`
+
+// The ids (keyText) of a file's rows with a fix that the validator could not read, from their notices.
+export const unreadIds = (
+  filename: string,
+  notices: readonly NoticeRow[],
+  rows: readonly FixRow[],
+): string[] => {
+  const numbers = new Set<number | null>()
+  for (const row of rows) if (!row.key) numbers.add(Number(row.csv_row_number))
+  const ids = new Set<string>()
+  if (numbers.size > 0)
+    for (const notice of notices) {
+      if (!numbers.has(notice.csvRowNumber) || noticeFilename(notice) !== filename) continue
+      const key = keyFrom(filename, notice.rowKey)
+      if (key) ids.add(keyText(key))
+    }
+  return [...ids]
+}
+
+// The keys two rows of a file have. The validator says so (duplicate_key) when it could read both; the
+// key of a row it could not read is its notice's rowKey.
+const sharedKeys = (notices: readonly NoticeRow[], rows: readonly KeyedRow[]): Set<string> => {
+  const shared = new Set<string>()
+  const numbers = new Map<string, number>()
+  const see = (filename: string, ids: Record<string, string> | null | undefined, row: number) => {
+    const key = keyFrom(filename, ids)
+    if (!key) return
+    const id = rowId(filename, keyText(key))
+    if ((numbers.get(id) ?? row) !== row) shared.add(id)
+    numbers.set(id, row)
+  }
+  for (const row of rows) see(text(row.filename) ?? "", row.key, Number(row.csv_row_number))
+  for (const notice of notices) {
+    const filename = noticeFilename(notice)
+    if (!filename || !FIX_KEY_COLUMNS[filename]) continue
+    if (notice.code === "duplicate_key")
+      shared.add(rowId(filename, noticeFields(notice).fieldValue1))
+    else if (notice.csvRowNumber !== null) see(filename, notice.rowKey, notice.csvRowNumber)
+  }
+  return shared
+}
+
 const noticeId = (code: unknown, notice: unknown) => `${text(code)}\u0000${text(notice)}`
 
-export const attachFixes = (notices: readonly NoticeRow[], rows: readonly FixRow[]): number => {
+// Sets `fix` on the notices from their rows of gtfs_validation_fixes(). A notice gets a fix only when the
+// app can make every edit of it: half a fix fixes nothing. The app finds a row by its key, so it can edit
+// neither of two rows with one key. `twins`: the rows the validator read that have one of the unreadIds.
+export const attachFixes = (
+  notices: readonly NoticeRow[],
+  rows: readonly FixRow[],
+  twins: readonly KeyedRow[] = [],
+): number => {
+  if (rows.length === 0) return 0
+  const shared = sharedKeys(notices, [...rows, ...twins])
   const byNotice = new Map<string, FixRow[]>()
   for (const row of rows) {
     const id = noticeId(row.code, row.notice)
@@ -85,17 +160,17 @@ export const attachFixes = (notices: readonly NoticeRow[], rows: readonly FixRow
   let fixed = 0
   for (const notice of notices) {
     const list = byNotice.get(noticeId(notice.code, notice.notice))
-    if (!list || notice.code === "duplicate_key") continue
+    if (!list) continue
     const edits: FixEdit[] = []
     for (const row of list) {
       const filename = text(row.filename) ?? ""
       const field = text(row.field)
       if (!canEditInApp(filename, field)) break
       const ownRow =
-        filename === noticeFilename(notice) &&
-        notice.csvRowNumber !== null &&
-        Number(row.csv_row_number) === notice.csvRowNumber
+        filename === noticeFilename(notice) && Number(row.csv_row_number) === notice.csvRowNumber
       if (!row.key && !ownRow) break
+      const key = keyFrom(filename, row.key ?? notice.rowKey)
+      if (key && shared.has(rowId(filename, keyText(key)))) break
       const edit: FixEdit = {
         filename,
         field,
@@ -113,18 +188,6 @@ export const attachFixes = (notices: readonly NoticeRow[], rows: readonly FixRow
   return fixed
 }
 
-const keyOf = (notice: NoticeRow, edit: FixEdit): Record<string, string> | null => {
-  const from = edit.key ?? notice.rowKey
-  if (!from) return null
-  const key: Record<string, string> = {}
-  for (const column of FIX_KEY_COLUMNS[edit.filename] ?? []) {
-    const value = from[column]
-    if (value === undefined || value === "") return null
-    key[column] = value
-  }
-  return key
-}
-
 export type KeyedEdit = Omit<FixEdit, "key"> & { key: Record<string, string> }
 
 // The edits that fix a notice, each with its row's key, or null when the app cannot fix it.
@@ -132,7 +195,7 @@ export const fixEditsOf = (notice: NoticeRow): KeyedEdit[] | null => {
   if (!notice.fix?.edits.length) return null
   const edits: KeyedEdit[] = []
   for (const edit of notice.fix.edits) {
-    const key = keyOf(notice, edit)
+    const key = keyFrom(edit.filename, edit.key ?? notice.rowKey)
     if (!key) return null
     edits.push({ ...edit, key })
   }

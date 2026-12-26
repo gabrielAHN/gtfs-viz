@@ -119,7 +119,15 @@ test("a notice gets its fix when the app can make every edit of it", () => {
   const elsewhere = notice("foreign_key_violation", "trips.txt", 9)
   const none = notice("unused_station", "stops.txt", 5)
   const idle = notice("service_has_no_active_day_of_the_week", "calendar.txt", 4)
-  const copy = notice("duplicate_key", "calendar.txt", 3)
+  const copy = notice("duplicate_key", "calendar.txt", null, {
+    notice: JSON.stringify({
+      filename: "calendar.txt",
+      fieldName1: "service_id",
+      fieldValue1: "S2",
+      newCsvRowNumber: 4,
+      oldCsvRowNumber: 3,
+    }),
+  })
   const notices = [name, both, half, unread, elsewhere, none, idle, copy]
   const count = m.attachFixes(notices, [
     fixRow(name, "stops.txt", "stop_name", { stop_id: "S1" }),
@@ -149,6 +157,111 @@ test("a notice gets its fix when the app can make every edit of it", () => {
     step: 10,
   })
   assert.equal("key" in unread.fix.edits[0], false)
+})
+
+test("a notice has no fix in a row whose id another row has", () => {
+  const about = (code_, filename, row, fields, extra) =>
+    notice(code_, filename, row, {
+      notice: JSON.stringify({ filename, csvRowNumber: row, ...fields }),
+      ...extra,
+    })
+  const twoRows = (filename, fieldName1, fieldValue1) =>
+    notice("duplicate_key", filename, null, {
+      notice: JSON.stringify({ filename, fieldName1, fieldValue1 }),
+    })
+  // [notice, the validator's key of its row (null: a row it could not read), the field, whether it has a fix]
+  const cases = [
+    // Two stops with one id: the one with capitals and the other one.
+    [about("mixed_case_recommended_field", "stops.txt", 3), { stop_id: "S2" }, "stop_name", false],
+    [about("mixed_case_recommended_field", "stops.txt", 4), { stop_id: "S2" }, "stop_name", false],
+    // One stop with two notices.
+    ...[
+      ["mixed_case_recommended_field", "stop_name"],
+      ["same_name_and_description_for_stop", "stop_desc"],
+    ].map(([code_, field]) => [
+      about(code_, "stops.txt", 5, {}, { rowKey: { stop_id: "S3" } }),
+      { stop_id: "S3" },
+      field,
+      true,
+    ]),
+    [twoRows("stops.txt", "stop_id", "S2")],
+    // The same id in another file, and one stop time of two trips and two of one trip.
+    [about("invalid_url", "routes.txt", 2), { route_id: "S2" }, "route_url", true],
+    ...[
+      [2, "T1", "2", false],
+      [3, "T1", "3", true],
+      [4, "T2", "2", true],
+    ].map(([row, trip_id, stop_sequence, fixed]) => [
+      about("missing_trip_edge", "stop_times.txt", row),
+      { trip_id, stop_sequence },
+      "arrival_time",
+      fixed,
+    ]),
+    [twoRows("stop_times.txt", "trip_id,stop_sequence", "T1,2")],
+    // The validator read only one of two rows with one id, so there is no duplicate_key: the color of the
+    // other one has its id from the file.
+    [about("route_long_name", "routes.txt", 6), { route_id: "R1" }, "route_long_name", false],
+    [
+      about("invalid_color", "routes.txt", 7, {}, { rowKey: { route_id: "R1" } }),
+      null,
+      "route_color",
+      false,
+    ],
+    [
+      about("invalid_color", "routes.txt", 8, {}, { rowKey: { route_id: "R2" } }),
+      null,
+      "route_color",
+      true,
+    ],
+    // The app has a stop_sequence as an integer, and does not find the row when it is none.
+    ...[
+      [9, "T4", "003", true],
+      [10, "T5", "04", false],
+      [14, "T6", "0x10", false],
+      [15, "T7", "99999999999", false],
+    ].map(([row, trip_id, stop_sequence, fixed]) => [
+      about(
+        "invalid_time",
+        "stop_times.txt",
+        row,
+        {},
+        { rowKey: { trip_id, stop_id: "S1", stop_sequence } },
+      ),
+      null,
+      "arrival_time",
+      fixed,
+    ]),
+    [
+      about("missing_trip_edge", "stop_times.txt", 11),
+      { trip_id: "T5", stop_sequence: "4" },
+      "arrival_time",
+      false,
+    ],
+    // The other route R3 has no notice and no fix: it is in `twins`.
+    [
+      about("invalid_color", "routes.txt", 12, {}, { rowKey: { route_id: "R3" } }),
+      null,
+      "route_color",
+      false,
+    ],
+  ]
+  const notices = cases.map(([row]) => row)
+  const rows = cases.flatMap(([row, key, field]) =>
+    field ? [fixRow(row, row.filename, field, key, { csv_row_number: row.csvRowNumber })] : [],
+  )
+  const wanted = cases.map(([, , , fixed]) => fixed === true)
+  // The ids to look for: of the rows with a fix that have no key.
+  assert.deepEqual(m.unreadIds("routes.txt", notices, rows), ["R1", "R2", "R3"])
+  assert.deepEqual(m.unreadIds("stop_times.txt", notices, rows), ["T4,3", "T5,4"])
+  assert.deepEqual(m.unreadIds("stops.txt", notices, rows), [])
+  const twins = [{ filename: "routes.txt", csv_row_number: 13n, key: { route_id: "R3" } }]
+  m.attachFixes(notices, rows, twins)
+  assert.deepEqual(
+    notices.map((row) => m.isFixable(row, [])),
+    wanted,
+  )
+  const t4 = notices.find((row) => row.rowKey?.trip_id === "T4")
+  assert.deepEqual(m.fixEditsOf(t4)[0].key, { trip_id: "T4", stop_sequence: "3" })
 })
 
 test("a notice is fixable when its rows are known and in the open feed", () => {

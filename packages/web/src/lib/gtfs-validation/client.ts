@@ -4,7 +4,7 @@
 // removed when it ends, also on error and on cancel. UI-free, so tests drive it with a fake database.
 import { isLikelyDuckDBMemoryError } from "@/lib/gtfs-ingestion/memory"
 import { ROW_KEY_COLUMNS, noticeFields, noticeFilename, noticeSubjects } from "./entities"
-import { FIX_KEY_COLUMNS, attachFixes, type FixRow } from "./fixes"
+import { FIX_KEY_COLUMNS, attachFixes, unreadIds, type FixRow, type KeyedRow } from "./fixes"
 import { dropLeftOutNotices } from "./leftOut"
 import {
   countNotices,
@@ -522,24 +522,37 @@ export async function resolveFixes(
       `CREATE OR REPLACE TEMP TABLE gtfs_viz_fixes AS SELECT step, code, notice::VARCHAR AS notice, filename, csv_row_number, field, old_value, new_value, description FROM gtfs_validation_fixes() WHERE filename IN (${files.map(sqlText).join(", ")})`,
     )
     const rows: FixRow[] = []
+    const twins: KeyedRow[] = []
     for (const filename of files) {
       if (options.signal?.aborted) throw new CancelledError()
+      const table = rowTableName(filename)
       const columns = FIX_KEY_COLUMNS[filename]
       const key = columns.map((column) => `t.${quoteIdent(column)}::VARCHAR AS key_${column}`)
-      for (const row of rowsOf(
-        await conn.query(
-          `SELECT f.*, t.csv_row_number IS NOT NULL AS has_key, ${key.join(", ")} FROM gtfs_viz_fixes f LEFT JOIN ${rowTableName(filename)} t ON t.csv_row_number = f.csv_row_number WHERE f.filename = ${sqlText(filename)} ORDER BY f.step, f.csv_row_number, f.field`,
-        ),
-      )) {
+      const keyed = (row: Record<string, unknown>) => {
         const values = columns.map((column) => [column, idValue(row[`key_${column}`])] as const)
-        const known = row.has_key === true && values.every(([, value]) => value !== null)
-        rows.push({
+        const known = values.every(([, value]) => value !== null)
+        return {
           ...(row as Omit<FixRow, "key">),
           key: known ? (Object.fromEntries(values) as Record<string, string>) : null,
-        })
+        }
       }
+      const fixes = rowsOf(
+        await conn.query(
+          `SELECT f.*, ${key.join(", ")} FROM gtfs_viz_fixes f LEFT JOIN ${table} t ON t.csv_row_number = f.csv_row_number WHERE f.filename = ${sqlText(filename)} ORDER BY f.step, f.csv_row_number, f.field`,
+        ),
+      ).map(keyed)
+      for (const row of fixes) rows.push(row)
+      const ids = unreadIds(filename, notices, fixes)
+      if (ids.length === 0) continue
+      const id = columns.map((column) => `t.${quoteIdent(column)}::VARCHAR`)
+      for (const row of rowsOf(
+        await conn.query(
+          `SELECT ${sqlText(filename)} AS filename, t.csv_row_number, ${key.join(", ")} FROM ${table} t WHERE concat_ws(',', ${id.join(", ")}) IN (SELECT unnest(from_json(${sqlText(JSON.stringify(ids))}, '["VARCHAR"]')))`,
+        ),
+      ))
+        twins.push(keyed(row))
     }
-    attachFixes(notices, rows)
+    attachFixes(notices, rows, twins)
   } catch (error) {
     if (error instanceof CancelledError) throw error
     options.warn?.("Could not read the fixes of the validation notices:", errorText(error))

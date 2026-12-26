@@ -342,7 +342,7 @@ export const noticeSubjects = (row: NoticeRow): EntityRef[] => {
 // (stop_sequence 1, date 2026-12-01) and, for the rows the validator could not parse, from the CSV
 // text; a recheck always from the CSV text (" 01", 20261201). So only a value the validator parses
 // (an integer that fits its INTEGER column) is written the typed way; any other is left as text.
-const positionValue = (column: string, value: string | undefined): string => {
+export const positionValue = (column: string, value: string | undefined): string => {
   const text = (value ?? "").trim()
   if (column === "date") return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text.replace(/-/g, "") : text
   if (column.endsWith("_sequence") && /^[+-]?\d+$/.test(text)) {
