@@ -193,9 +193,9 @@ export type FileRows = {
 }
 
 // Sets `fix` on the notices whose rows the app finds by their ids. `files`: what the files with edits have.
-// The row with the id must be the very row that the validator means: when two have it, the import can lose
-// that one and keep the other, which the validator could not read. And as the two can read a broken header in
-// two ways, it must have the value that the fix replaces.
+// The row with the id must have the values of the row that the validator means: when two have it, the import
+// can lose that one and keep the other, which the validator could not read. And as the two can read a broken
+// header in two ways, it must have the value that the fix replaces.
 export const attachFixes = (
   fixes: readonly NoticeWithFix[],
   files: ReadonlyMap<string, FileRows>,

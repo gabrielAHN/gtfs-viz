@@ -310,8 +310,11 @@ test("the rows of a file, by the line they end on", async () => {
     ['1,"a""\nb""",c\n2,""\n', { 2: '1,"a""\nb""",c', 3: '2,""', 4: "" }],
     // A comment, and a value that looks like one.
     ['#,"a\n1,"b\n#""\nc"\n', { 1: '#,"a', 4: '1,"b\n#""\nc"', 5: "" }],
-    // A quote that is not closed: its value goes on to the end.
-    ['1,x\n2,"a\nb,c\n', { 1: "1,x", 4: '2,"a\nb,c\n' }],
+    ['1,"a\nb"\n2,"c\nd"', { 2: '1,"a\nb"', 4: '2,"c\nd"' }],
+    // A quote that is not closed: its value goes on to the end, and the row is left out.
+    ['1,x\n2,"a\nb,c\n', { 1: "1,x" }],
+    ['1,x\n2,"a""', { 1: "1,x" }],
+    ['1,x\n2,"a"" ""b"', { 1: "1,x", 2: '2,"a"" ""b"' }],
     // Byte order marks. The validator leaves out two at the beginning.
     ['\ufeff\ufeff"a\nb"\n\ufeff"c\n', { 2: '"a\nb"', 3: '\ufeff"c', 4: "" }],
     ['\ufeff\ufeff\ufeff"a\nb"\n', { 1: '\ufeff"a', 2: 'b"', 3: "" }],
@@ -350,20 +353,29 @@ test("a file is read only as far as its rows are needed", async () => {
   assert.deepEqual(reads, [0, 0])
 })
 
-test("whether the cells that read_csv gives are the values of a row", () => {
+test("whether the cells of a row in the app are the values of a written one", () => {
   for (const [row, cells, expected] of [
     ["S1,a,x", ["S1", "a", "x"], true],
     ["S1,a,x", ["S1", "a", "y"], false],
     ["S1,a,x", ["S1", "x", "a"], false],
-    // It leaves out the quotes of a value,
+    // Without the quotes of a value.
     ['"S1", "a" ,"x, ""y"""', ["S1", "a", 'x, "y"'], true],
+    ['S1,"a","x"', ["S1", '"a"', "x"], false],
     ['S1,"a\r\n\nb",x', ["S1", "a\r\n\nb", "x"], true],
     ['S1,"a\nb",x', ["S1", "a b", "x"], false],
-    // or keeps them: after two spaces or a tab, and in a text.
-    ['S1,  "a" ,\t"x"', ["S1", '  "a" ', '\t"x"'], true],
     ['S1,12" Main,x"y"', ["S1", '12" Main', 'x"y"'], true],
-    // Then a comma in them ends the value, and the app has other ones than the validator.
+    // After two spaces or a tab read_csv keeps them, and a comma in them ends its value.
+    ['S1,  "a" ,\t"x"', ["S1", "a", "x"], true],
+    ['S1,  "a" ,x', ["S1", '  "a" ', "x"], false],
+    ['S1,a,\t"x"', ["S1", "a", '\t"x"'], false],
     ['S1,  "a, b"', ["S1", '  "a', ' b"'], false],
+    // With a text after them the row is not in the app, or not with the validator's value ("a"x here).
+    ['S1,"a"x,"a"x', ["S1", "a", '"a"x'], false],
+    ['S1,"a"x,x', ["S1", '"a"x', "x"], false],
+    ['S1,"a"x,x', ["S1", "a", "x"], false],
+    ['S1,"a" "b",x', ["S1", "a b", "x"], false],
+    ['S1,"a"\u00a0,x', ["S1", "a", "x"], false],
+    ['S1,"a"\t,x', ["S1", "a", "x"], true],
     // Spaces are a part of a value.
     ["S1, a ,x", ["S1", " a ", "x"], true],
     ["S1, a ,x", ["S1", "a", "x"], false],

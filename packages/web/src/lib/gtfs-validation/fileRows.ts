@@ -39,7 +39,8 @@ const isOpenAfter = (line: Uint8Array, open: boolean): boolean => {
 }
 
 // The rows that end on these lines (the first line is 1), without their line break. The validator numbers a
-// row by the line it ends on.
+// row by the line it ends on. A row with a quote that is not closed goes on to the end of the file. It is left
+// out: read_csv does not have its values.
 export async function rowsEndingOn(
   file: Blob,
   lines: ReadonlySet<number>,
@@ -81,22 +82,23 @@ export async function rowsEndingOn(
     rest = bytes.subarray(row)
     line -= row
   }
-  add(number, rest)
+  if (!isOpenAfter(rest.subarray(line), open)) add(number, rest)
   return rows
 }
 
-// A value of a row and what ends it: with its quotes, which spaces can come before and any text after, or
-// without any.
-const VALUE = /([^!-\uffff]*"([^"]*(?:""[^"]*)*)"[^,]*|[^,]*)(?:,|$)/g
+// A value of a row, by the rules of the validator: in quotes and with the text after them, or without quotes.
+const VALUE = /(?:[^!-\uffff]*"([^"]*(?:""[^"]*)*)"([^,]*)|([^,]*))(?:,|$)/g
 
-// Whether read_csv's cells are the values of a written row. read_csv leaves out the quotes of a value, or
-// keeps them as a part of it, for example after two spaces. It fills up a short row with empty cells.
+// Whether the cells of a row in the app are the values of a row of rowsEndingOn as the validator reads them. The
+// app can have another row with the id, so a cell that read_csv reads in its own way is not taken for the
+// value: it keeps the quotes that come after two spaces, and leaves out most rows with a text after the quotes.
+// It fills up a short row with empty cells.
 export const hasValuesOf = (row: string, cells: readonly (string | null)[]): boolean => {
   const values = [...row.matchAll(VALUE)]
   for (let i = 0; i < Math.max(values.length, cells.length); i++) {
-    const [, written = "", quoted] = values[i] ?? []
-    const cell = cells[i] ?? ""
-    if (cell !== written && cell !== quoted?.replace(/""/g, '"')) return false
+    const [, quoted, after = "", plain = ""] = values[i] ?? []
+    if (/[!-\uffff]/.test(after)) return false
+    if ((cells[i] ?? "") !== (quoted?.replace(/""/g, '"') ?? plain)) return false
   }
   return true
 }

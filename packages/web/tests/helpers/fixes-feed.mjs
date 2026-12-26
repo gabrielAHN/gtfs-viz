@@ -36,6 +36,8 @@
 // brokenQuoteFeedFiles: the quotes of R2, after 21,000 other routes, end before its description does. The
 //   import loses that route and those after it, the validator reads them: R3 has the same problem as R1, and
 //   no button. The app has another R3, whose type the validator cannot read, with the same description.
+//   Nor has R5, whose name and description both have quotes that end too early: the app has another R5,
+//   which is a part of R4's description to the validator, with the same description and another name.
 // latin1FeedFiles: in Latin-1 (`latin1` in the test), where the é of R2 is a byte that is not UTF-8. It is in
 //   a column that GTFS does not have, so the validator reads the route, but the import loses it: R2 has the
 //   same problem as R1, and no button. Nor has R3, where the app has another one as above, and R4: two
@@ -428,6 +430,9 @@ export const brokenQuoteFeedFiles = () =>
         ["R3", "A", "3", "Elm Court", "bus", "Mill Road"],
         ...Array.from({ length: 21_000 }, (_, n) => [`F${n}`, "A", "", `Filler ${n}`, "3", ""]),
       ]),
+      'R4,A,4,Park Lane,3,  "\r\n',
+      'R5,A,5,Oak Road,3,"""Oak Road""x"\r\n',
+      'R5,A,5,"Oak Road"x,3,"Oak Road"x\r\n',
       'R2,A,2,Harbor Road,3,"By the" harbor\r\n',
       "R3,A,3,Mill Road,3,Mill Road\r\n",
     ].join(""),

@@ -574,7 +574,7 @@ const feeds = async () => {
           "same_name_and_description_for_stop 6",
         ],
       },
-      // Not line 21005.
+      // Not lines 21006 and 21008.
       {
         name: "broken quote",
         files: brokenQuoteFeedFiles(),
