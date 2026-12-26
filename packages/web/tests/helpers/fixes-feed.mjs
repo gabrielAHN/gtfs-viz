@@ -29,8 +29,8 @@
 //   Old Orchard and ends at S3, as T1 does: T1 has no headsign, and no fix for that.
 // twinRowsFeedFiles: two stops S2, two routes R1 and two routes R4. One R1 and one R4 have a color that
 //   cannot be read, and the other R4 has no notice. The app finds rows by their id, so their fixes have no
-//   button; S4 and R2 have the same problems, with one. T1's first stop time cannot be read either; the app
-//   has its stop_sequence, 01, as a number.
+//   button; S4 and R2 have the same problems, with one. T1's first stop time (`firstTime`) cannot be read
+//   either; the app has its stop_sequence, 01, as a number.
 // twinTripsFeedFiles: two trips whose ids differ only in their case. t8 goes past midnight, which has a
 //   fix as long as trips.txt has both.
 const csv = (header, rows) =>
@@ -374,7 +374,7 @@ export const colorFeedFiles = () => ({
   ),
 })
 
-export const twinRowsFeedFiles = () => ({
+export const twinRowsFeedFiles = (firstTime = "8:00") => ({
   "agency.txt": AGENCY,
   "stops.txt": csv(
     ["stop_id", "stop_name", "stop_desc", "stop_lat", "stop_lon"],
@@ -417,7 +417,7 @@ export const twinRowsFeedFiles = () => ({
       ["T3", "10"],
       ["T4", "11"],
     ].flatMap(([trip, hour]) => [
-      [trip, trip === "T1" ? "8:00" : `${hour}:00:00`, `${hour}:00:00`, "S1", "01"],
+      [trip, trip === "T1" ? firstTime : `${hour}:00:00`, `${hour}:00:00`, "S1", "01"],
       [trip, `${hour}:10:00`, `${hour}:10:00`, "S2", "02"],
       [trip, `${hour}:20:00`, `${hour}:20:00`, "S3", "03"],
       [trip, `${hour}:30:00`, `${hour}:30:00`, "S4", "04"],

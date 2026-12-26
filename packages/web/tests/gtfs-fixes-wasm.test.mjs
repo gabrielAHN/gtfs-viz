@@ -20,7 +20,7 @@
 //      keep their rows' order.
 // On one feed, a stop gets another name by hand instead: a headsign that was its name has no fix until
 // the whole feed is validated again. On another, a fix waits for an id that its file does not have, and
-// on a third, for an id that two rows share.
+// on a third, for an id that two rows share. On the last, trips are edited whose routes have two rows.
 // A staged build without gtfs_validation_fixes() (gtfs before 1.2.0) must validate as before, with no
 // fixes.
 import assert from "node:assert/strict"
@@ -49,7 +49,9 @@ import JSZip from "jszip"
 import setupGTFSData, { importGTFSFromZip } from "@/lib/gtfs-ingestion"
 import { buildFeed } from "@/lib/duckdb/DataExporting/subFeed"
 import { memoryFeedRunner } from "@/lib/gtfs-validation/recheckRunner"
-import { configureRecheckRunner, rechecksIdle, revalidateAll } from "@/lib/gtfs-validation/recheck"
+import {
+  configureRecheckRunner, getLastRecheckStats, rechecksIdle, revalidateAll,
+} from "@/lib/gtfs-validation/recheck"
 import { getValidationStatus, setValidationStatus } from "@/lib/gtfs-validation/status"
 import { FIX_KEY_COLUMNS, fixEditsOf, isFixable } from "@/lib/gtfs-validation/fixes"
 import { checkFixes, planFixes, saveFixes } from "@/lib/duckdb/DataEditing/fixEdits"
@@ -63,11 +65,13 @@ window.__app = {
   rechecksIdle, revalidateAll, getValidationStatus, setValidationStatus, fixEditsOf, isFixable,
   checkFixes, planFixes, saveFixes, mutationEditStationFn, revertEditRows, mutationEditRouteFn,
   saveTripEdit, saveStopTimesEdits, fetchServiceTripStopTimesData, deleteTripCascade, FIX_KEY_COLUMNS,
+  getLastRecheckStats,
 }
 `
 
 // The page side: everything below runs in Chromium.
-async function pageRun({ files, date, label, each, forms, byHand, ids, sharedIds, twinTrips }) {
+async function pageRun(feed) {
+  const { files, date, label, each, forms, byHand, ids, sharedIds, twinTrips, twinRows } = feed
   const app = window.__app
   const duckdb = await import("/duckdb/duckdb-browser.mjs")
   const worker = new Worker("/duckdb/duckdb-browser-eh.worker.js")
@@ -139,6 +143,10 @@ async function pageRun({ files, date, label, each, forms, byHand, ids, sharedIds
     }
     if (twinTrips) {
       result.twinTrips = await twinTrips_()
+      return result
+    }
+    if (twinRows) {
+      result.twinRows = await twinRows_()
       return result
     }
 
@@ -433,6 +441,24 @@ async function pageRun({ files, date, label, each, forms, byHand, ids, sharedIds
     return out
   }
 
+  // T1 and T4 get another headsign. That rechecks their routes, R1 and R4, which two rows have.
+  async function twinRows_() {
+    const buttons = () =>
+      app
+        .getValidationStatus()
+        .outcome.notices.filter((notice) => app.isFixable(notice, []))
+        .map(({ code, notice }) => `${code} ${JSON.parse(notice).csvRowNumber}`)
+        .sort()
+    const out = { imported: buttons() }
+    for (const id of ["T1", "T4"]) {
+      const [trip] = await rows(`SELECT * FROM trips WHERE trip_id = '${id}'`)
+      await app.saveTripEdit(conn, { ...trip, trip_headsign: "Harbor Road" }, false)
+    }
+    await app.rechecksIdle()
+    const { error, fallback } = app.getLastRecheckStats()
+    return { ...out, edited: buttons(), error, wholeFeed: fallback }
+  }
+
   // T1's headsign waits until T2 has one stop time for each stop_sequence. The trip page numbers the
   // stop times it saves, which it does when one of them has another stop or time.
   async function sharedIds_() {
@@ -542,6 +568,13 @@ const feeds = async () => {
           "same_name_and_description_for_stop 6",
         ],
       },
+      // Every time can be read, or the edits would have the whole feed validated.
+      {
+        name: "twin rows, an edit by hand",
+        files: twinRowsFeedFiles("08:00:00"),
+        date: FIXES_DATE,
+        twinRows: true,
+      },
     ]
   const list = []
   for (const dir of env.GTFS_FIXES_FEEDS.split(":")) {
@@ -602,6 +635,7 @@ test("every fix the app offers clears its notice", { skip, timeout: 3_600_000 },
           ids: feed.ids === true,
           sharedIds: feed.sharedIds === true,
           twinTrips: feed.twinTrips === true,
+          twinRows: feed.twinRows === true,
         })
       } finally {
         await close()
@@ -640,6 +674,20 @@ test("every fix the app offers clears its notice", { skip, timeout: 3_600_000 },
           deleted: now("24:20:00", false),
           reverted: now(null, true),
           validatedAgain: now(null, false),
+        })
+        return
+      }
+      if (result.twinRows) {
+        const buttons = [
+          "invalid_color 4",
+          "same_name_and_description_for_route 5",
+          "same_name_and_description_for_stop 6",
+        ]
+        assert.deepEqual(result.twinRows, {
+          imported: buttons,
+          edited: buttons,
+          error: null,
+          wholeFeed: false,
         })
         return
       }

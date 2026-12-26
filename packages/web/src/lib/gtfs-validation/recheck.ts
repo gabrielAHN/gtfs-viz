@@ -993,7 +993,7 @@ const validateAffected = async (
   for (const file of files) stats.files[file.name] = file.rows
   const outcome: ValidationOutcome = await (
     await getRunner()
-  )(start.label, files, start.outcome.date, { signal, leftOut })
+  )(start.label, files, start.outcome.date, { signal, resolveRowKeys: true, leftOut })
   stats.ms.expand = expanded - t1
   stats.ms.build = t3 - expanded
   stats.ms.validate = performance.now() - t3
@@ -1237,7 +1237,7 @@ export const recheckTrial = (
   })
 }
 
-// The recheck's row-level notices get their row's ids from the sub-feed's own rows.
+// The recheck's row-level notices that the validator's rows gave no ids get them from the sub-feed's own.
 export const withRowKeys = (
   rows: readonly NoticeRow[],
   files: readonly FeedFile[],

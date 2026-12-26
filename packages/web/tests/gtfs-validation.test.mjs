@@ -988,6 +988,8 @@ test("rawRowAgrees: the raw row must agree with its notice, else it is not the r
   assert.equal(agrees(invalidUrl, { stop_id: "A", stop_url: "https://x.org" }), false)
   assert.equal(agrees(invalidUrl, { stop_id: "A", stop_url: null }), false)
   assert.equal(agrees(invalidUrl, { stop_id: "A" }), false, "no such column")
+  // The notice names the value without the spaces around it.
+  assert.equal(agrees(invalidUrl, { stop_id: "A", stop_url: " not a url " }), true)
   // A value that is a number in the notice is text in the raw row.
   const integer = fieldNotice("invalid_integer", "stop_times.txt", 3, {
     fieldName: "stop_sequence",

@@ -375,7 +375,8 @@ export const rawRowAgrees = (notice: NoticeRow, row: Record<string, unknown>): b
   if (!("fieldValue" in fields) || fields.fieldValue === null || fields.fieldValue === undefined) {
     return false
   }
-  return value === String(fields.fieldValue)
+  // The validator trims a value before it reads it, and names the trimmed one.
+  return value.trim() === String(fields.fieldValue).trim()
 }
 
 // Phase 2: the rows phase 1 could not find are read from the feed's raw file with read_csv. The

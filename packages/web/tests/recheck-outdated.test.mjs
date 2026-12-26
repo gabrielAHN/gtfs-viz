@@ -290,7 +290,8 @@ test("a stopped recheck marks the report it was about out of date, not failed", 
   await m.stopRechecks()
   await saving
   assert.equal(seen[0].signal.aborted, true)
-  assert.equal(seen[0].resolveRowKeys, undefined)
+  // As at import: the fixes need the rows' ids.
+  assert.equal(seen[0].resolveRowKeys, true)
   const after = m.getValidationStatus()
   assert.deepEqual(after.outdated, { reason: "Rechecking an edit was stopped." })
   assert.deepEqual(after.outcome.notices, [close("A", "B")])
