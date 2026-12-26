@@ -173,7 +173,7 @@
 //   95-97 long validation output scrolls in a box of its own (agent/notice-size): 95 an opened code's
 //     rows, the table's head and the opened notice in view; 96 over ten notices in a selection's
 //     section, and in a map's popup and the pathways editor's panel, which scroll themselves; 97 an id
-//     or a code wider than a phone's screen breaks into lines
+//     or a code wider than a phone's screen breaks into lines, and a calendar's weekdays stay whole
 // Writes <out>/result.json, the screenshots and the downloaded report files.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
@@ -10543,7 +10543,7 @@ try {
   //   95 BART: an opened code's rows, in a laptop's window and a phone's
   //   96 over ten notices about one trip, at 1280 and 390 px; about one platform in a map's popup; and
   //      about a platform and a pair of pathways in the pathways editor's panel, at both widths
-  //   97 a long code (BART) and long ids (the links feed), at 320 px
+  //   97 a long code (BART) and long ids (the links feed) at 320 px, and a calendar at 390 and 320 px
 
   // The open notice in its box: the row under the table's head, the preview down to its end or, when
   // it is taller, to the box's.
@@ -10790,7 +10790,7 @@ try {
   )
 
   await scenario(
-    "97 an id or a code wider than a phone's screen breaks into lines: in the preview, with its rows and with its map, on the trip's map card and in the page's section",
+    "97 an id or a code wider than a phone's screen breaks into lines and a short word does not: in the preview, with its rows, its map and its calendar, on the trip's map card and in the page's section",
     async (s) => {
       const d = (s.entry.data = {})
       // How far a frame's content runs past its right edge. A table in a box of its own does not count.
@@ -10827,6 +10827,28 @@ try {
       await preview.locator("canvas").first().waitFor({ timeout: 60_000 })
       d.map = await past(preview)
       await s.shot(page, "97-preview", undefined, true)
+
+      // A calendar's weekdays stay whole, and take a second line where they do not fit in one.
+      const noDay = "service_has_no_active_day_of_the_week"
+      const strip = previewOf(page, noDay)
+      await openPreview(page, noDay)
+      await strip.getByTestId("notice-view-calendar").click()
+      const weekdays = strip.getByRole("group", { name: "Weekdays the service runs" })
+      await weekdays.waitFor({ timeout: 60_000 })
+      for (const width of [390, 320]) {
+        await page.setViewportSize({ width, height: 700 })
+        await page.waitForTimeout(500)
+        const lines = await weekdays.evaluate((el) =>
+          [...el.children].map((day) => {
+            const name = document.createRange()
+            name.selectNodeContents(day.firstChild)
+            return name.getClientRects().length
+          }),
+        )
+        assert.deepEqual(lines, Array(7).fill(1), `${width}: lines per weekday`)
+        d[`calendar${width}`] = await past(strip)
+        await s.shot(page, `97-calendar-${width}`, undefined, true)
+      }
 
       await openFromPreview(page, code, /T_zz_shape_LONG/)
       const card = page.locator('[data-notice-highlight][data-notice-mark="map"]').first()

@@ -69,9 +69,11 @@ export default function NoticeWarning({
     )
   }
   return (
-    // A code or an id can be wider than a phone's screen, with no space in it: it breaks anywhere.
+    // A code or an id can be wider than a phone's screen, with no space in it. break-words breaks it in
+    // running text. An item of a flex row takes [overflow-wrap:anywhere] itself: on the section, that
+    // would squeeze every flex row's short words too (the calendar's weekdays).
     <section
-      className={cn("space-y-2 [overflow-wrap:anywhere]", className)}
+      className={cn("space-y-2 break-words", className)}
       data-testid="notice-warning"
       data-severity={SEVERITY_LABELS[severity]}
     >
@@ -83,7 +85,9 @@ export default function NoticeWarning({
         <h4 className="text-sm font-semibold" data-testid="notice-title">
           {codeTitle(notice.code)}
         </h4>
-        <code className="font-mono text-xs text-muted-foreground">{notice.code}</code>
+        <code className="font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">
+          {notice.code}
+        </code>
       </div>
       {description && (
         <p className="text-sm" data-testid="notice-description">

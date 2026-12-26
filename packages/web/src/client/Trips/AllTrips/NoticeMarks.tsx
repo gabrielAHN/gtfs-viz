@@ -279,11 +279,11 @@ export function NoticeMapCard({ marks, tripId }: { marks: TripMarks; tripId: str
   const mapId = `trip-notice-map-${tripId}`
   const Chevron = open ? BiChevronUp : BiChevronDown
   return (
-    // A long id breaks anywhere, as in NoticeWarning.
+    // A long id breaks into lines, as in NoticeWarning.
     <div
       {...markProps(mark, "map")}
       className={cn(
-        "scroll-mt-24 space-y-1 rounded-md border p-2 [overflow-wrap:anywhere]",
+        "scroll-mt-24 space-y-1 rounded-md border p-2 break-words",
         markClass(mark.severity),
       )}
       style={RING}

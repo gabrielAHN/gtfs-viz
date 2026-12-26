@@ -211,7 +211,7 @@ export default function ServiceCalendarStrip({
         {isMarked("service_id") ? (
           <Field name="service_id" marks={marks} marked>
             <span className="text-muted-foreground">Service ID</span>
-            <span className="font-medium">{serviceId}</span>
+            <span className="font-medium [overflow-wrap:anywhere]">{serviceId}</span>
           </Field>
         ) : null}
         <Field
@@ -237,7 +237,11 @@ export default function ServiceCalendarStrip({
         ) : (
           <Field name="weekdays" marks={marks} marked={isMarked("weekdays")} className="flex-wrap">
             <span className="text-muted-foreground">Runs</span>
-            <span role="group" aria-label="Weekdays the service runs" className="inline-flex gap-1">
+            <span
+              role="group"
+              aria-label="Weekdays the service runs"
+              className="inline-flex flex-wrap gap-1"
+            >
               {calendar.weekdays.map((day) => {
                 const dayMarked = isMarked(day.key)
                 return (

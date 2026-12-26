@@ -113,7 +113,7 @@ function NoticeItem({
     >
       <NoticeWarning notice={notice} compact>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-          {other && <span className="text-muted-foreground">{other}</span>}
+          {other && <span className="text-muted-foreground [overflow-wrap:anywhere]">{other}</span>}
           {notice.origin === "edit" && (
             <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
               Edited
@@ -134,8 +134,8 @@ function NoticeItem({
 }
 
 // Whether the section stands in something that scrolls itself, so that its list scrolls with that and
-// not on its own: a map's popup (MapClickPopup) or, below md, a panel of the pathways editor ("phone",
-// FlowPopupPanel).
+// not on its own: a map's popup (MapClickPopup) or a panel of the pathways editor (FlowPopupPanel).
+// "phone": it scrolls below md only, as a panel does unless it lists several pathways.
 type InPopup = boolean | "phone"
 
 // The selection's validation section: "Validation: N warnings", collapsed, listing the notices about
@@ -190,8 +190,8 @@ export default function SubjectStatus({
     ) : stored?.outdated ? (
       <span className="ml-1 text-muted-foreground">(may be out of date)</span>
     ) : null
-  // A long id breaks anywhere, as in NoticeWarning.
-  const base = cn("rounded-md border px-3 py-2 text-xs [overflow-wrap:anywhere]", className)
+  // A long id breaks into lines, as in NoticeWarning.
+  const base = cn("rounded-md border px-3 py-2 text-xs break-words", className)
 
   if (found.state !== "issues" && !fixed) {
     return (
