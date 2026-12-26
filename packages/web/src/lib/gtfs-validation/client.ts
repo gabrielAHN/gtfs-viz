@@ -392,9 +392,9 @@ export const rawRowAgrees = (notice: NoticeRow, row: Record<string, unknown>): b
 
 // Phase 2: the rows phase 1 could not find are read from the feed's raw file with read_csv. The
 // validator numbers a row by the line it ends on, so csv_row_number N is the row after N - 2 rows and
-// line breaks in values (the header is line 1). A row is taken only when it agrees with its notice
-// (rawRowAgrees); numbering that drifts (blank lines, which read_csv skips) therefore gives no key,
-// never a wrong one.
+// line breaks in values (the header is line 1). read_csv skips blank lines, so after one it is a later
+// row. A row is taken only when it agrees with its notice (rawRowAgrees), but a later one with the same
+// value does too: attachFixes compares the row of a fix with its line.
 async function rowKeysFromRawFile(
   conn: ValidationConnection,
   path: string,

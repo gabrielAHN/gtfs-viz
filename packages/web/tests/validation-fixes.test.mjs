@@ -230,7 +230,7 @@ test("a notice gets its fix when the app finds each row it edits", () => {
   const stop = notice("mixed_case_recommended_field", "stops.txt", 2)
   // Two rows of one file.
   const pair = notice("mixed_case_recommended_field", "stops.txt", 3)
-  // The same id in another file.
+  // The same id in another file, on the same line (S2) and on another one (S1).
   const twin = notice("mixed_case_recommended_field", "stops.txt", 4)
   const route = notice("invalid_url", "routes.txt", 4)
   const both = notice("same_stop_and_route_url", "stops.txt", 2)
@@ -247,7 +247,7 @@ test("a notice gets its fix when the app finds each row it edits", () => {
     fixRow(both, "stops.txt", "stop_url", { stop_id: "S1" }, on(2)),
     fixRow(both, "routes.txt", "route_url", { route_id: "R1" }, on(5)),
     fixRow(time, "stop_times.txt", "arrival_time", { trip_id: "T1", stop_sequence: "2" }, on(6)),
-    fixRow(trip, "trips.txt", "trip_headsign", { trip_id: "T1" }, on(7)),
+    fixRow(trip, "trips.txt", "trip_headsign", { trip_id: "S1" }, on(7)),
   ])
   assert.equal(fixes.length, notices.length)
   const files = new Map([
