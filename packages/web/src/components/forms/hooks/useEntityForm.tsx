@@ -27,6 +27,7 @@ import {
   STOP_STATION_QUERY_KEYS,
 } from "./stopStationConfig"
 import { getRouteFields, getRouteDefaults, ROUTE_QUERY_KEYS } from "./routeConfig"
+import { changedFields } from "../shared/changedFields"
 
 type UseEntityFormProps = {
   type: "station" | "stop" | "route"
@@ -187,12 +188,16 @@ export function useEntityForm({
   // stays true during the entire save cycle (DB write + table refresh).
 
   const mutationFn = useCallback(
-    async (formData: any) => {
+    async (formData: any, dirtyFields: Record<string, unknown>) => {
       let result: any
       if (isRoute) {
         result = isAddMode
           ? await mutationAddRouteFn({ conn, formData })
-          : await mutationEditRouteFn({ conn, formData, SelectRoute: ClickInfo })
+          : await mutationEditRouteFn({
+              conn,
+              formData: changedFields(formData, dirtyFields),
+              SelectRoute: ClickInfo,
+            })
       } else if (isAddMode) {
         await mutationAddStationFn({ conn, formData })
         result = {

@@ -5,20 +5,32 @@ import { withRecheck } from "@/lib/gtfs-validation/recheck"
 import { toGtfsColor } from "./gtfsColor"
 import { deleteRouteTripsCascade, routeDeleteSeeds } from "./deleteCascade"
 
-// A GTFS colour: the form's value, else the route's own colour (its "#rrggbb" display form), else
-// the default; always six hex digits without "#" (routes.txt would otherwise have invalid_color).
-const routeColorValue = (value: unknown, own: unknown, fallback: string) =>
-  toGtfsColor(value) ?? toGtfsColor(own) ?? fallback
+// A GTFS colour (six hex digits without "#"): the form's value, else the route's own as it is, which
+// can be none. RoutesTable's "#rrggbb" display form has a default for that, so it is not the route's.
+// A new route gets the default.
+const routeColorValue = (value: unknown, route: any, column: string, fallback: string) => {
+  const chosen = toGtfsColor(value)
+  if (chosen || !route) return chosen ?? fallback
+  const own = column in route ? route[column] : route[`${column}_hex`]
+  return toGtfsColor(own) ?? (own || null)
+}
 
 const routeTypeValue = (value: unknown, fallback: unknown) => {
   const parsed = Number(value ?? fallback ?? 3)
   return Number.isFinite(parsed) ? parsed : 3
 }
 
-const routeNameValue = (value: unknown, fallback: unknown) => {
+const ownName = (value: unknown) => (typeof value === "string" && value.trim() ? value : null)
+
+// The form has one field for the name and shows the short name, else the long one, else the id
+// (RoutesTable's route_name). A new name replaces the one it shows; the other one stays.
+const routeNames = (value: unknown, route: any, routeId: string) => {
+  const short = ownName(route?.route_short_name)
+  const long = ownName(route?.route_long_name)
   const next = typeof value === "string" ? value.trim() : ""
-  if (next) return next
-  return typeof fallback === "string" && fallback.trim() ? fallback.trim() : ""
+  if (!route) return { short: next || routeId, long }
+  if (!next || next === (short ?? long ?? String(routeId)).trim()) return { short, long }
+  return short === null && long !== null ? { short, long: next } : { short: next, long }
 }
 
 const routeLineValue = (value: unknown, fallback: unknown) => {
@@ -26,22 +38,25 @@ const routeLineValue = (value: unknown, fallback: unknown) => {
   return typeof fallback === "string" && fallback.trim() ? fallback.trim() : null
 }
 
+// The Edit row of a new route, or of SelectRoute (a RoutesTable row) with the fields in formData
+// replaced. A field that formData does not have stays as it is.
 export const routeEditRow = ({ formData, SelectRoute, status }: any) => {
   const routeId = SelectRoute?.route_id || formData.routeId
-  const routeName = routeNameValue(formData.routeName, SelectRoute?.route_name || routeId)
+  const names = routeNames(formData.routeName, SelectRoute, routeId)
   return {
     row_id: SelectRoute?.row_id || `edit_${routeId}`,
     route_id: routeId,
     agency_id: SelectRoute?.agency_id || null,
-    route_short_name: routeName,
-    route_long_name: null,
+    route_short_name: names.short,
+    route_long_name: names.long,
     route_desc: SelectRoute?.route_desc || null,
     route_type: routeTypeValue(formData.routeType, SelectRoute?.route_type),
     route_url: SelectRoute?.route_url || null,
-    route_color: routeColorValue(formData.routeColor, SelectRoute?.route_color_hex, "4f46e5"),
+    route_color: routeColorValue(formData.routeColor, SelectRoute, "route_color", "4f46e5"),
     route_text_color: routeColorValue(
       formData.routeTextColor,
-      SelectRoute?.route_text_color_hex,
+      SelectRoute,
+      "route_text_color",
       "ffffff",
     ),
     route_sort_order: SelectRoute?.route_sort_order ?? null,
@@ -93,20 +108,7 @@ const mutationDeleteRouteFnWrites = async ({ conn, SelectRoute }: any) => {
   if (SelectRoute?.status === "new" || SelectRoute?.status === "new edit") {
     return { routeId }
   }
-  await insertEditRow(
-    conn,
-    routeEditRow({
-      formData: {
-        routeName: SelectRoute?.route_name,
-        routeType: SelectRoute?.route_type,
-        routeColor: SelectRoute?.route_color_hex,
-        routeTextColor: SelectRoute?.route_text_color_hex,
-        shapePointsJson: SelectRoute?.shape_points_json,
-      },
-      SelectRoute,
-      status: "deleted",
-    }),
-  )
+  await insertEditRow(conn, routeEditRow({ formData: {}, SelectRoute, status: "deleted" }))
   return { routeId }
 }
 
