@@ -32,6 +32,15 @@ const selectionSeparatorColor = (theme: string) =>
 const routeTypeLineColor = (route: any) => safeHexToRgb(getRouteTypeColor(route.route_type_name))
 
 const RAW_WIDTH_PX = 4
+const CASING_PX = 2
+const HEAVY_VERTICES = 300000
+
+// Each line right after its own outline, so that where two routes have to cross one goes over the
+// other.
+const withCasings = (rows: any[], heavy: boolean): any[] =>
+  rows.flatMap((row) =>
+    heavy && routeModeRank(row.route_type_name) !== 2 ? [row] : [{ ...row, casing: true }, row],
+  )
 
 function buildChunkPaths(records: any[], routeLookup: Map<string, any>, cleaned: boolean): any[] {
   const enriched = (Array.isArray(records) ? records : []).map((rec: any) => {
@@ -209,76 +218,46 @@ function MapSection({
       ? pathsByRoute.get(hoverRouteId) || EMPTY
       : EMPTY
 
+  const drawRows: any[][] = useMemo(() => {
+    if (paths.length === 0) return [stopPaths]
+    if (!isCleaned) return drawChunks
+    const vertices = paths.reduce((sum: number, row: any) => sum + (row.path?.length || 0) / 2, 0)
+    return drawChunks.map((rows) => withCasings(rows, vertices > HEAVY_VERTICES))
+  }, [paths, stopPaths, drawChunks, isCleaned])
+
   const MapLayers = useMemo(() => {
     const layers: any[] = []
 
     if (linePaths.length > 0) {
       const casingRGB = theme === "dark" ? [15, 20, 30] : [249, 250, 252]
-      const totalVertices = paths.reduce((s: number, r: any) => s + (r.path?.length || 0) / 2, 0)
-      const heavy = totalVertices > 300000
-      const chunkData: any[][] = paths.length > 0 ? drawChunks : [stopPaths]
-      for (let ci = chunkData.length - 1; ci >= 0; ci--) {
-        const d = chunkData[ci]
-        if (!d || d.length === 0) continue
-        const layerKey = chunkData.length === 1 && paths.length > 0 ? "all" : String(ci)
-        if (isCleaned) {
-          const casingPaths = heavy
-            ? d.filter((r: any) => routeModeRank(r.route_type_name) === 2)
-            : d
-          if (casingPaths.length > 0) {
-            layers.push(
-              new FannedPathLayer({
-                fanZoom,
-                fanBundleRef,
-                fanMaxPx,
-                id: `routes-casing-${layerKey}`,
-                data: casingPaths,
-                getPath: (row: any) => row.path,
-                positionFormat: "XY",
-                _pathType: "open",
-                getFanCodes: (row: any) => row.fanCodes,
-                getColor: (row: any) => {
-                  const routeId = String(row.route_id)
-                  if (selectedRouteId && selectedRouteId !== routeId)
-                    return withAlpha(casingRGB, 40)
-                  return withAlpha(casingRGB, 240)
-                },
-                getWidth: (row: any) => laneWidthPxForRouteType(row.route_type_name) + 2,
-                widthUnits: "pixels",
-                updateTriggers: { getColor: [selectedRouteId] },
-                pickable: false,
-                capRounded: true,
-                jointRounded: true,
-              }),
-            )
-          }
-        }
+      for (let ci = drawRows.length - 1; ci >= 0; ci--) {
+        const data = drawRows[ci]
+        if (data.length === 0) continue
+        const layerKey = drawRows.length === 1 && paths.length > 0 ? "all" : String(ci)
         layers.push(
           new FannedPathLayer({
             fanZoom,
             fanBundleRef,
             fanMaxPx,
             id: `routes-shape-${layerKey}`,
-            data: d,
+            data,
             getPath: (row: any) => row.path,
             positionFormat: "XY",
             _pathType: "open",
             getFanCodes: (row: any) => row.fanCodes,
             getColor: (row: any) => {
-              const routeId = String(row.route_id)
-              const color = routeTypeLineColor(row)
-              if (!selectedRouteId || selectedRouteId === routeId) return withAlpha(color, 255)
-              return withAlpha(color, 45)
+              const faded = selectedRouteId && selectedRouteId !== String(row.route_id)
+              if (row.casing) return withAlpha(casingRGB, faded ? 40 : 240)
+              return withAlpha(routeTypeLineColor(row), faded ? 45 : 255)
             },
             getWidth: (row: any) => {
-              const routeId = String(row.route_id)
               const base = isCleaned ? laneWidthPxForRouteType(row.route_type_name) : RAW_WIDTH_PX
-              if (selectedRouteId === routeId) return base + 3
-              return base
+              const selected = selectedRouteId === String(row.route_id) ? 3 : 0
+              return base + selected + (row.casing ? CASING_PX : 0)
             },
             updateTriggers: {
               getWidth: [selectedRouteId, isCleaned],
-              getColor: [selectedRouteId],
+              getColor: [selectedRouteId, theme],
             },
             widthUnits: "pixels",
             pickable: true,
@@ -415,9 +394,8 @@ function MapSection({
     return layers
   }, [
     paths,
-    drawChunks,
+    drawRows,
     linePaths,
-    stopPaths,
     fallbackStops,
     selectedRouteId,
     hoverRouteId,

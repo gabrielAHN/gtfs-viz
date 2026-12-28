@@ -937,6 +937,7 @@ export type ShapePathRecord = {
   slots: Float32Array | null
   turnRadii: Float32Array | null
   bandCounts: Float32Array | null
+  bundles: Float32Array | null
 }
 
 const toFloat64 = (v: any): Float64Array => {
@@ -965,7 +966,13 @@ export const fetchRouteShapePaths = async (
   if (routeIds.length === 0) return []
   const idList = routeIdListSql(routeIds)
   const maxPointsPerShape = routeIds.length > 50 ? 400 : routeIds.length > 10 ? 600 : 900
+  // Bands made by an older extension have no `bundle` column.
   const bandedSql = `
+    WITH bands AS (
+      SELECT * FROM RouteShapeBandsTable
+      UNION ALL BY NAME
+      SELECT NULL::FLOAT AS bundle WHERE false
+    )
     SELECT b.route_id, b.shape_id, r.route_name, r.route_color_hex, r.route_text_color_hex,
            r.route_type_name, MAX(b.band_count) AS band_count,
            list(b.shape_pt_lon ORDER BY b.shape_pt_sequence) AS lons,
@@ -973,8 +980,10 @@ export const fetchRouteShapePaths = async (
            list(COALESCE(b.slot, b.band_index - (b.band_count - 1) / 2.0)
                 ORDER BY b.shape_pt_sequence) AS slots,
            list(COALESCE(b.turn_radius, 5000.0) ORDER BY b.shape_pt_sequence) AS turn_radii,
-           list(COALESCE(b.band_count, 1) ORDER BY b.shape_pt_sequence) AS band_counts
-    FROM RouteShapeBandsTable b
+           list(COALESCE(b.band_count, 1) ORDER BY b.shape_pt_sequence) AS band_counts,
+           CASE WHEN COUNT(b.bundle) = COUNT(*)
+                THEN list(b.bundle ORDER BY b.shape_pt_sequence) END AS bundles
+    FROM bands b
     JOIN RoutesView r ON r.route_id = b.route_id
     WHERE b.route_id IN (SELECT unnest(${idList}))
       AND b.shape_pt_lat IS NOT NULL AND b.shape_pt_lon IS NOT NULL
@@ -1031,6 +1040,7 @@ export const fetchRouteShapePaths = async (
     const cSlots = cleaned ? col("slots") : null
     const cTurn = cleaned ? col("turn_radii") : null
     const cCounts = cleaned ? col("band_counts") : null
+    const cBundles = cleaned ? col("bundles") : null
     const out: ShapePathRecord[] = []
     for (let i = 0; i < n; i++) {
       const lons = toFloat64(cLons?.get(i))
@@ -1050,6 +1060,7 @@ export const fetchRouteShapePaths = async (
         slots: cleaned ? toFloat32(cSlots?.get(i)) : null,
         turnRadii: cleaned ? toFloat32(cTurn?.get(i)) : null,
         bandCounts: cleaned ? toFloat32(cCounts?.get(i)) : null,
+        bundles: cBundles?.get(i) != null ? toFloat32(cBundles.get(i)) : null,
       })
     }
     return out
@@ -1072,6 +1083,7 @@ export const shapeRowsToPaths = (rows: any[]): ShapePathRecord[] => {
     slot: number | null
     r: number | null
     bc: number
+    bundle: number | null
   }
   const groups = new Map<string, { rec: any; pts: Pt[] }>()
   for (const row of Array.isArray(rows) ? rows : []) {
@@ -1097,6 +1109,7 @@ export const shapeRowsToPaths = (rows: any[]): ShapePathRecord[] => {
             : null,
       r: row.turn_radius != null ? Number(row.turn_radius) : null,
       bc: bandCount,
+      bundle: row.bundle != null ? Number(row.bundle) : null,
     })
   }
   const out: ShapePathRecord[] = []
@@ -1110,6 +1123,10 @@ export const shapeRowsToPaths = (rows: any[]): ShapePathRecord[] => {
     const slots = cleaned ? new Float32Array(n) : null
     const turnRadii = cleaned ? new Float32Array(n) : null
     const bandCounts = cleaned ? new Float32Array(n) : null
+    const bundles =
+      cleaned && pts.every((pt) => pt.bundle != null)
+        ? Float32Array.from(pts, (pt) => pt.bundle as number)
+        : null
     for (let i = 0; i < n; i++) {
       lons[i] = pts[i].lon
       lats[i] = pts[i].lat
@@ -1130,6 +1147,7 @@ export const shapeRowsToPaths = (rows: any[]): ShapePathRecord[] => {
       slots,
       turnRadii,
       bandCounts,
+      bundles,
     })
   }
   return out
@@ -1148,16 +1166,14 @@ export const fetchTripShapeBands = async (
     await queryWithSpatial(
       conn,
       `INSERT INTO RouteShapeLanesTable
-       SELECT 'trip:' || l.route_id, l.shape_id, l.shape_pt_sequence, l.lat, l.lon, l.coslat,
-              l.ux, l.uy, l.band_index, l.band_count, l.shift_s, l.slot_s, l.plat, l.plon, l.nlat, l.nlon
+       SELECT l.* REPLACE ('trip:' || l.route_id AS route_id)
        FROM prepare_route_shape_lanes(${routeIdListSql(tripIds)}, p_kind := 'trip',
               spacing_meters := 7.0, simplify_meters := 0.5, reach_meters := 20.0) l`,
     )
     const rows = (
       await queryWithSpatial(
         conn,
-        `SELECT route_id, shape_id, shape_pt_sequence, shape_pt_lat, shape_pt_lon,
-              band_index, band_count, slot, turn_radius
+        `SELECT *
        FROM finish_route_shape_bands(${routeIdListSql(prefixed)})
        ORDER BY route_id, shape_id, shape_pt_sequence`,
       )

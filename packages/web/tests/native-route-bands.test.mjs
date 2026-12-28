@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import test from "node:test"
@@ -164,9 +165,109 @@ test("native query results expose cleaned route paths through Arrow-style column
     assert.deepEqual([...paths[0].lats], [42.3, 42.4])
     assert.deepEqual([...paths[0].slots], [-0.5, -0.5])
     assert.deepEqual([...paths[0].bandCounts], [2, 2])
+    assert.equal(paths[0].bundles, null, "bands of an older extension have no bundles")
   } finally {
     globalThis.fetch = originalFetch
   }
+})
+
+test("bundles of a current extension reach the route paths", async () => {
+  const row = {
+    route_id: "A",
+    shape_id: "shape-1",
+    route_type_name: "Bus",
+    band_count: 3,
+    lons: [-71.1, -71.05, -71.0],
+    lats: [42.3, 42.35, 42.4],
+    slots: [0, 0.5, 1],
+    turn_radii: [5000, 5000, 5000],
+    band_counts: [1, 3, 3],
+    bundles: [1, 2.25, 3],
+  }
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ rows: [row] }) })
+  try {
+    const conn = nativeDuckDb.createCliNativeConnection({ sessionId: "s" })
+    const [path] = await routeData.fetchRouteShapePaths(conn, ["A"], { offset: true })
+    assert.deepEqual([...path.bundles], [1, 2.25, 3])
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+const duckdb = process.env.DUCKDB_BIN || "duckdb"
+const noDuckDb = spawnSync(duckdb, ["-version"]).status === 0 ? false : "needs DUCKDB_BIN"
+test("lanes are read from the tables of any extension version", { skip: noDuckDb }, async () => {
+  // What the query itself returns, for tables with and without `bundle`.
+  const read = async (columns, rows) => {
+    const conn = processPerQueryConnection((sql) => {
+      const { status, stdout, stderr } = spawnSync(duckdb, ["-bail", "-json", ":memory:"], {
+        encoding: "utf8",
+        input: `
+          CREATE TABLE RoutesView AS SELECT 'A' route_id, 'A' route_name, '000000' route_color_hex,
+            'ffffff' route_text_color_hex, 'Bus' route_type_name;
+          CREATE TABLE RouteShapeBandsTable(route_id VARCHAR, shape_id VARCHAR, shape_pt_sequence DOUBLE,
+            shape_pt_lat DOUBLE, shape_pt_lon DOUBLE, band_index BIGINT, band_count BIGINT, slot DOUBLE,
+            turn_radius DOUBLE${columns});
+          INSERT INTO RouteShapeBandsTable VALUES ${rows.join(", ")};
+          ${sql};`,
+      })
+      if (status !== 0) throw new Error(stderr)
+      const found = JSON.parse(stdout.trim() || "[]")
+      // DuckDB 1.4 writes a list as text.
+      const value = (v) => (typeof v === "string" && v.startsWith("[") ? JSON.parse(v) : v)
+      return {
+        numRows: found.length,
+        getChild: (name) =>
+          found.length && name in found[0] ? { get: (i) => value(found[i][name]) } : null,
+      }
+    })
+    const [path] = await routeData.fetchRouteShapePaths(conn, ["A"], { offset: true })
+    return path
+  }
+  const point = (n, bundle = "") =>
+    `('A', 's', ${n}, ${40 + n / 100}, -74, 1, 2, ${n - 1.5}, 80${bundle})`
+  const older = await read("", [point(2), point(1)])
+  assert.deepEqual([...older.lats], [40.01, 40.02])
+  assert.deepEqual(
+    [[...older.slots], [...older.turnRadii]],
+    [
+      [-0.5, 0.5],
+      [80, 80],
+    ],
+  )
+  assert.equal(older.bundles, null)
+  const current = await read(", bundle DOUBLE", [point(1, ", 1.5"), point(2, ", 2")])
+  assert.deepEqual([...current.bundles], [1.5, 2])
+  // A table of an older version that has got the column, but not all of its values.
+  const mixed = await read(", bundle DOUBLE", [point(1, ", 1.5"), point(2, ", NULL")])
+  assert.deepEqual([[...mixed.slots], mixed.bundles], [[-0.5, 0.5], null])
+})
+
+test("bundles of a current extension reach the compared trips, if every point has one", async () => {
+  const bandsWith = async (bundles) => {
+    const conn = processPerQueryConnection((sql) =>
+      /SELECT \*\s+FROM finish_route_shape_bands/.test(sql)
+        ? result(
+            bundles.map((bundle, i) => ({
+              route_id: "trip:T1",
+              shape_id: "shape-1",
+              shape_pt_sequence: i + 1,
+              shape_pt_lat: 40 + i / 10,
+              shape_pt_lon: -74 + i / 10,
+              band_index: 0,
+              band_count: 2,
+              slot: 0.5,
+              turn_radius: 5000,
+              bundle,
+            })),
+          )
+        : result(),
+    )
+    return (await routeData.fetchTripShapeBands(conn, ["T1"])).T1.bundles
+  }
+  assert.deepEqual([...(await bandsWith([1.5, 2]))], [1.5, 2])
+  assert.equal(await bandsWith([1.5, null]), null)
 })
 
 test("native route lane preparation keeps spatial SQL process-local and reports progress", async () => {
@@ -189,7 +290,7 @@ test("native route lane preparation keeps spatial SQL process-local and reports 
 
 test("native compared-trip preparation keeps both spatial operations process-local", async () => {
   const conn = processPerQueryConnection((sql) => {
-    if (/SELECT route_id, shape_id, shape_pt_sequence/.test(sql)) {
+    if (/SELECT \*\s+FROM finish_route_shape_bands/.test(sql)) {
       return result([
         {
           route_id: "trip:T1",
@@ -220,6 +321,10 @@ test("native compared-trip preparation keeps both spatial operations process-loc
 
   const bands = await routeData.fetchTripShapeBands(conn, ["T1"])
   assert.deepEqual(Object.keys(bands), ["T1"])
+  assert.equal(bands.T1.bundles, null)
+  // By name of its own column only, so that it fits the table of any extension version.
+  const insert = conn.calls.find((sql) => /INSERT INTO RouteShapeLanesTable/.test(sql))
+  assert.match(insert, /SELECT l\.\* REPLACE \('trip:' \|\| l\.route_id AS route_id\)/)
   const spatialCalls = conn.calls.filter((sql) => spatialSql.test(sql))
   assert.equal(spatialCalls.length, 2)
   spatialCalls.forEach((sql) => assert.match(sql, /LOAD spatial/i))
