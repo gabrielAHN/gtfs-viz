@@ -194,9 +194,8 @@ function RoutesTablePage() {
       return
     }
 
-    if (String(ClickInfo?.route_id) !== String(selected.route_id)) {
-      setClickInfo(selected)
-    }
+    // Also the same route read again after a save: the form shows this row.
+    if (ClickInfo !== selected) setClickInfo(selected)
   }, [search.selectedRouteId, filteredData, ClickInfo])
 
   const queryClient = useQueryClient()

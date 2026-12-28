@@ -4,6 +4,14 @@ Notable changes to GTFS Viz: the web app, the docs site, `@gtfs-viz/duckdb-clien
 
 [GTFS Tools](https://github.com/gabrielAHN/gtfs-tools) has its own changelog.
 
+## 2026-12-28
+
+### Fixed
+
+- Editing a route saves only what you change in the form. Before, any edit, even of the color alone, also cleared the route's long name (or moved it to the short name), gave a route without colors the app's default ones, and drew one line on the map in place of the shapes of its trips.
+- A second edit of a route no longer undoes the first. On the Routes table and map, the form could open with the values from before the last save and save them again.
+- On **Edits & Export**, by table, a route whose line was not edited shows its shape as unchanged.
+
 ## 2026-12-22
 
 ### Changed

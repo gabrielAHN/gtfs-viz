@@ -230,8 +230,8 @@ const RoutesTable = ({ FileTypes, setFileTypes }: any) => {
       }
       if (status === "deleted") return "deleted"
 
-      if (editedShape.length === 0 && originalShape.length === 0) return "none"
-      if (editedShape.length === 0 && originalShape.length > 0) return "removed"
+      // Without a drawn line the route keeps the shapes of its trips.
+      if (editedShape.length === 0) return originalShape.length > 0 ? "unchanged" : "none"
       if (editedShape.length > 0 && originalShape.length === 0) return "added"
 
       if (editedShape.length !== originalShape.length) return "modified"
@@ -251,8 +251,7 @@ const RoutesTable = ({ FileTypes, setFileTypes }: any) => {
     const isDeletedRoute = selectedRoute.status === "deleted"
     const routeId = selectedRoute.route_id
     const shapeStatus = getShapeStatus(selectedRoute)
-    const hasShapeComparison =
-      shapeStatus === "modified" || shapeStatus === "added" || shapeStatus === "removed"
+    const hasShapeComparison = shapeStatus === "modified" || shapeStatus === "added"
     const hasOriginal = !!originalDataMap[routeId]
 
     return (
@@ -398,8 +397,6 @@ const RoutesTable = ({ FileTypes, setFileTypes }: any) => {
                 return <span className="text-yellow-600 dark:text-yellow-400">Modified</span>
               case "added":
                 return <span className="text-green-600 dark:text-green-400">Added</span>
-              case "removed":
-                return <span className="text-red-600 dark:text-red-400">Removed</span>
               case "new":
                 return <span className="text-green-600 dark:text-green-400">New</span>
               case "unchanged":

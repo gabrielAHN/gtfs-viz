@@ -16,7 +16,8 @@ interface FormField {
 
 interface FormComponentProps {
   inputData: FormField[]
-  mutationFn: (data: any) => Promise<any>
+  /** `dirtyFields` names the fields that were edited. */
+  mutationFn: (data: any, dirtyFields: Record<string, unknown>) => Promise<any>
   header: string
   buttonLabel: "Create" | "Edit"
   onSuccess?: (data?: any) => void
@@ -58,14 +59,14 @@ function FormComponent({
   const {
     handleSubmit,
     reset,
-    formState: { isDirty, isValid },
+    formState: { isDirty, isValid, dirtyFields },
   } = form
 
   const [submissionError, setSubmissionError] = useState<string | null>(null)
   const [submittedData, setSubmittedData] = useState<any>(null)
 
   const mutation = useMutation({
-    mutationFn,
+    mutationFn: (data: any) => mutationFn(data, dirtyFields),
     onSuccess: (data) => {
       reset(defaultValues)
       setSubmissionError(null)

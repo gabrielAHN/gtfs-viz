@@ -448,14 +448,8 @@ function RoutesMapPage() {
       return
     }
 
-    if (
-      String(ClickInfo?.route_id) !== String(selected.route_id) ||
-      ClickInfo?.status !== selected.status ||
-      ClickInfo?.route_name !== selected.route_name ||
-      ClickInfo?.route_color_hex !== selected.route_color_hex
-    ) {
-      setClickInfo(selected)
-    }
+    // Also the same route read again after a save: the form shows this row.
+    if (ClickInfo !== selected) setClickInfo(selected)
   }, [search.selectedRouteId, filteredData, ClickInfo])
 
   const deleteMutation = useMutation({
