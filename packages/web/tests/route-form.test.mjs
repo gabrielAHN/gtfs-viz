@@ -131,20 +131,29 @@ test("a color that was not edited stays as the feed has it", () => {
     assert.equal(edit(route({ route_color: own }), { routeName: "4X" }).route_color, own)
 })
 
-// A connection whose RoutesView has these rows; `inserted` is the Edit row that a save writes.
+// A connection whose RoutesView has these rows. `inserted` is the Edit row that a save writes, and
+// `cleared` the route whose Edit rows it takes away first.
 const connWith = (...rows) => {
   const conn = {
     inserted: null,
+    cleared: null,
     query: async (sql) => {
       const insert = /INSERT INTO EditRouteTable \(([^)]*)\) VALUES \((.*)\)$/s.exec(sql)
       if (insert) {
-        const values = insert[2]
-          .split(", ")
-          .map((v) => (v === "NULL" ? null : v.replace(/^'|'$/g, "")))
-        conn.inserted = Object.fromEntries(insert[1].split(", ").map((c, i) => [c, values[i]]))
+        const values = insert[2].match(/'(?:[^']|'')*'|[^,\s]+/g)
+        conn.inserted = Object.fromEntries(
+          insert[1]
+            .split(", ")
+            .map((c, k) => [c, values[k] === "NULL" ? null : values[k].replace(/^'|'$/g, "")]),
+        )
       }
-      const id = /FROM RoutesView\s+WHERE route_id = '([^']*)'/.exec(sql)?.[1]
-      const found = rows.filter((row) => row.route_id === id)
+      conn.cleared =
+        /DELETE FROM EditRouteTable WHERE route_id = '([^']*)'/.exec(sql)?.[1] ?? conn.cleared
+      const read = /FROM RoutesView WHERE route_id = '([^']*)' ORDER BY row_id = '([^']*)' DESC/
+      const [, id, rowId] = read.exec(sql) ?? []
+      const found = rows
+        .filter((row) => row.route_id === id)
+        .sort((a, b) => (b.row_id === rowId) - (a.row_id === rowId))
       return { toArray: () => found.map((row) => ({ toJSON: () => row })) }
     },
   }
@@ -159,6 +168,21 @@ test("a save starts from the route as it is stored, not from the row that the pa
   assert.equal(conn.inserted.route_color, "ff0000")
   assert.equal(conn.inserted.shape_points_json, "[1]")
   assert.equal(conn.inserted.status, "edit")
+})
+
+test("of two routes with one id, the one that the form shows is edited", async () => {
+  const beta = route({ row_id: "5", route_short_name: "Beta", route_long_name: "North, South" })
+  const conn = connWith(route(), beta)
+  await mutationEditRouteFn({ conn, formData: { routeColor: "#ff0000" }, SelectRoute: beta })
+  assert.deepEqual(names(conn.inserted), ["Beta", "North, South"])
+  assert.equal(conn.inserted.row_id, "5")
+})
+
+test("an id with spaces around it is the same id for each step of a save", async () => {
+  const spaced = route({ route_id: " R2" })
+  const conn = connWith(spaced)
+  await mutationEditRouteFn({ conn, formData: { routeName: "2" }, SelectRoute: spaced })
+  assert.deepEqual([conn.cleared, conn.inserted.route_id], [" R2", " R2"])
 })
 
 test("a new route that is edited stays new, also when the page has no status for it", async () => {

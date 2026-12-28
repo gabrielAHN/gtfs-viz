@@ -78,14 +78,16 @@ const deleteEditRowsForRoute = async (conn: any, routeId: string) => {
 }
 
 // The route as it is stored now. A page holds the row that it read last, which can be from before the
-// last save: starting from that row would undo the save. A route that is not there any more (deleted)
-// is taken as the page has it.
+// last save: starting from that row would undo the save. Of two routes with one id (a feed with an
+// error) it is the one that the form shows. A route that is not there any more (deleted) is taken as the
+// page has it. The id is the feed's own, with any spaces around it.
 const storedRoute = async (conn: any, SelectRoute: any) => {
-  const routeId = String(SelectRoute?.route_id || "").trim()
-  if (!routeId) throw new Error("Route ID is required")
+  const routeId = String(SelectRoute?.route_id ?? "")
+  if (!routeId.trim()) throw new Error("Route ID is required")
+  const rowId = formatSqlValue(String(SelectRoute.row_id ?? ""))
   const [stored] = await executeQuery(
     conn,
-    `SELECT * FROM RoutesView WHERE route_id = ${formatSqlValue(SelectRoute.route_id)}`,
+    `SELECT * FROM RoutesView WHERE route_id = ${formatSqlValue(routeId)} ORDER BY row_id = ${rowId} DESC`,
   )
   return { routeId, route: stored ?? SelectRoute }
 }
@@ -130,7 +132,7 @@ export const mutationAddRouteFn = (props: any) =>
   )
 
 export const mutationEditRouteFn = (props: any) =>
-  withRecheck(props.conn, { routes: [String(props.SelectRoute?.route_id ?? "").trim()] }, () =>
+  withRecheck(props.conn, { routes: [String(props.SelectRoute?.route_id ?? "")] }, () =>
     mutationEditRouteFnWrites(props),
   )
 
@@ -138,6 +140,6 @@ export const mutationEditRouteFn = (props: any) =>
 export const mutationDeleteRouteFn = async (props: any) =>
   withRecheck(
     props.conn,
-    await routeDeleteSeeds(props.conn, String(props.SelectRoute?.route_id ?? "").trim()),
+    await routeDeleteSeeds(props.conn, String(props.SelectRoute?.route_id ?? "")),
     () => mutationDeleteRouteFnWrites(props),
   )
