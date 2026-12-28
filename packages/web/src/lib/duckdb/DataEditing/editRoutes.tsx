@@ -5,14 +5,13 @@ import { withRecheck } from "@/lib/gtfs-validation/recheck"
 import { toGtfsColor } from "./gtfsColor"
 import { deleteRouteTripsCascade, routeDeleteSeeds } from "./deleteCascade"
 
-// A GTFS colour (six hex digits without "#"): the form's value, else the route's own as it is, which
-// can be none. RoutesTable's "#rrggbb" display form has a default for that, so it is not the route's.
-// A new route gets the default.
+// A GTFS colour: the form's value (six hex digits without "#"), else the route's own just as it is,
+// which can be none. RoutesTable's "#rrggbb" display form has a default for that, so it is not the
+// route's. A new route gets the default.
 const routeColorValue = (value: unknown, route: any, column: string, fallback: string) => {
   const chosen = toGtfsColor(value)
   if (chosen || !route) return chosen ?? fallback
-  const own = column in route ? route[column] : route[`${column}_hex`]
-  return toGtfsColor(own) ?? (own || null)
+  return column in route ? route[column] || null : toGtfsColor(route[`${column}_hex`])
 }
 
 const routeTypeValue = (value: unknown, fallback: unknown) => {
@@ -20,7 +19,8 @@ const routeTypeValue = (value: unknown, fallback: unknown) => {
   return Number.isFinite(parsed) ? parsed : 3
 }
 
-const ownName = (value: unknown) => (typeof value === "string" && value.trim() ? value : null)
+// Only an empty name is none, as in RoutesTable: the form shows a name of spaces.
+const ownName = (value: unknown) => (typeof value === "string" && value !== "" ? value : null)
 
 // The form has one field for the name and shows the short name, else the long one, else the id
 // (RoutesTable's route_name). A new name replaces the one it shows; the other one stays.
@@ -77,6 +77,19 @@ const deleteEditRowsForRoute = async (conn: any, routeId: string) => {
   notifyEditsChanged()
 }
 
+// The route as it is stored now. A page holds the row that it read last, which can be from before the
+// last save: starting from that row would undo the save. A route that is not there any more (deleted)
+// is taken as the page has it.
+const storedRoute = async (conn: any, SelectRoute: any) => {
+  const routeId = String(SelectRoute?.route_id || "").trim()
+  if (!routeId) throw new Error("Route ID is required")
+  const [stored] = await executeQuery(
+    conn,
+    `SELECT * FROM RoutesView WHERE route_id = ${formatSqlValue(SelectRoute.route_id)}`,
+  )
+  return { routeId, route: stored ?? SelectRoute }
+}
+
 const mutationAddRouteFnWrites = async ({ conn, formData }: any) => {
   await createEditRouteTable(conn)
   const routeId = String(formData.routeId || "").trim()
@@ -88,27 +101,24 @@ const mutationAddRouteFnWrites = async ({ conn, formData }: any) => {
 
 const mutationEditRouteFnWrites = async ({ conn, formData, SelectRoute }: any) => {
   await createEditRouteTable(conn)
-  const routeId = String(SelectRoute?.route_id || "").trim()
-  if (!routeId) throw new Error("Route ID is required")
-  const status =
-    SelectRoute?.status === "new" || SelectRoute?.status === "new edit" ? "new edit" : "edit"
+  const { routeId, route } = await storedRoute(conn, SelectRoute)
+  const status = route.status === "new" || route.status === "new edit" ? "new edit" : "edit"
   await deleteEditRowsForRoute(conn, routeId)
-  await insertEditRow(conn, routeEditRow({ formData, SelectRoute, status }))
+  await insertEditRow(conn, routeEditRow({ formData, SelectRoute: route, status }))
   return { routeId }
 }
 
 const mutationDeleteRouteFnWrites = async ({ conn, SelectRoute }: any) => {
   await createEditRouteTable(conn)
-  const routeId = String(SelectRoute?.route_id || "").trim()
-  if (!routeId) throw new Error("Route ID is required")
+  const { routeId, route } = await storedRoute(conn, SelectRoute)
   // The route's trips (and their stop_times) go with it: they would name a route that is not in
   // routes.txt. Read before the route's marker hides them.
   await deleteRouteTripsCascade(conn, routeId)
   await deleteEditRowsForRoute(conn, routeId)
-  if (SelectRoute?.status === "new" || SelectRoute?.status === "new edit") {
+  if (route.status === "new" || route.status === "new edit") {
     return { routeId }
   }
-  await insertEditRow(conn, routeEditRow({ formData: {}, SelectRoute, status: "deleted" }))
+  await insertEditRow(conn, routeEditRow({ formData: {}, SelectRoute: route, status: "deleted" }))
   return { routeId }
 }
 

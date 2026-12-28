@@ -6,6 +6,18 @@ import { build } from "esbuild"
 
 const webRoot = new URL("../", import.meta.url).pathname
 
+// The app's extension needs a real DuckDB: here its tables are there already.
+const noExtension = {
+  name: "no-extension",
+  setup: (b) => {
+    b.onResolve({ filter: /^@\/lib\/extensions$/ }, () => ({ path: "ext", namespace: "stub" }))
+    b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({
+      contents:
+        "export const createEditRouteTable = async () => {}\nexport const refreshRoutesTables = createEditRouteTable\nexport const downloaded = createEditRouteTable",
+    }))
+  },
+}
+
 const load = async (entry) => {
   const result = await build({
     entryPoints: [`${webRoot}${entry}`],
@@ -14,6 +26,7 @@ const load = async (entry) => {
     platform: "neutral",
     write: false,
     alias: { "@": `${webRoot}src` },
+    plugins: [noExtension],
     define: { "import.meta.env.DEV": "false" },
     logLevel: "error",
   })
@@ -21,7 +34,9 @@ const load = async (entry) => {
   return import(`data:text/javascript;base64,${code}#${Math.random()}`)
 }
 
-const { routeEditRow } = await load("src/lib/duckdb/DataEditing/editRoutes.tsx")
+const { routeEditRow, mutationEditRouteFn, mutationDeleteRouteFn } = await load(
+  "src/lib/duckdb/DataEditing/editRoutes.tsx",
+)
 const { changedFields } = await load("src/components/forms/shared/changedFields.ts")
 
 // A row of RoutesTable, as the form gets it.
@@ -103,6 +118,63 @@ test("the line is saved only when it was edited", () => {
     edit(route({ shape_points_json: drawn }), { shapePointsJson: "" }).shape_points_json,
     null,
   )
+})
+
+test("a name of spaces is a name, as in RoutesTable: it is shown, and kept or replaced", () => {
+  const spaces = route({ route_short_name: "  ", route_long_name: "Red Line" })
+  assert.deepEqual(names(edit(spaces, { routeColor: "#ff0000" })), ["  ", "Red Line"])
+  assert.deepEqual(names(edit(spaces, { routeName: "Blue" })), ["Blue", "Red Line"])
+})
+
+test("a color that was not edited stays as the feed has it", () => {
+  for (const own of ["ABC", "zz", " 00a1de"])
+    assert.equal(edit(route({ route_color: own }), { routeName: "4X" }).route_color, own)
+})
+
+// A connection whose RoutesView has these rows; `inserted` is the Edit row that a save writes.
+const connWith = (...rows) => {
+  const conn = {
+    inserted: null,
+    query: async (sql) => {
+      const insert = /INSERT INTO EditRouteTable \(([^)]*)\) VALUES \((.*)\)$/s.exec(sql)
+      if (insert) {
+        const values = insert[2]
+          .split(", ")
+          .map((v) => (v === "NULL" ? null : v.replace(/^'|'$/g, "")))
+        conn.inserted = Object.fromEntries(insert[1].split(", ").map((c, i) => [c, values[i]]))
+      }
+      const id = /FROM RoutesView\s+WHERE route_id = '([^']*)'/.exec(sql)?.[1]
+      const found = rows.filter((row) => row.route_id === id)
+      return { toArray: () => found.map((row) => ({ toJSON: () => row })) }
+    },
+  }
+  return conn
+}
+
+test("a save starts from the route as it is stored, not from the row that the page holds", async () => {
+  const stored = route({ route_color: "ff0000", shape_points_json: "[1]", status: "edit" })
+  const conn = connWith(stored)
+  await mutationEditRouteFn({ conn, formData: { routeName: "4X" }, SelectRoute: route() })
+  assert.deepEqual(names(conn.inserted), ["4X", "Cottage Grove"])
+  assert.equal(conn.inserted.route_color, "ff0000")
+  assert.equal(conn.inserted.shape_points_json, "[1]")
+  assert.equal(conn.inserted.status, "edit")
+})
+
+test("a new route that is edited stays new, also when the page has no status for it", async () => {
+  const conn = connWith(route({ status: "new" }))
+  await mutationEditRouteFn({ conn, formData: { routeName: "4X" }, SelectRoute: route() })
+  assert.equal(conn.inserted.status, "new edit")
+})
+
+test("deleting a route keeps the values that are stored", async () => {
+  const conn = connWith(route({ route_color: "ff0000", status: "edit" }))
+  await mutationDeleteRouteFn({ conn, SelectRoute: route() })
+  assert.deepEqual([conn.inserted.route_color, conn.inserted.status], ["ff0000", "deleted"])
+  // a route that was added in the app goes away without a trace
+  const added = connWith(route({ status: "new" }))
+  await mutationDeleteRouteFn({ conn: added, SelectRoute: route() })
+  assert.equal(added.inserted, null)
 })
 
 test("changedFields: the values of the fields that were edited", () => {
