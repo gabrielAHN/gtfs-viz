@@ -24,7 +24,7 @@ Records carrying `slots` or `bandCounts` are drawn as lanes beside each other, b
 
 The built `fanCodes` have `FAN_CODE_SIZE` floats per vertex; write your own with `writeFanCode`. Lanes are joined with round turns when the layer has `jointRounded` and a `fanZoom` above 0. Lanes need a flat map: with `billboard` the layer draws ordinary paths, and it does not support `GlobeView`.
 
-`placeRouteLabels` chooses where names go on these lines: on the route's own lane, along a straight piece of it, clear of each other and repeated along the line. Give it the same `fanZoom`, `fanBundleRef` and `fanMaxPx` as the layer, and the labels it returned last time as `previous`, so that they stay in place while the map moves. For a deck.gl `TextLayer`, use a label's `position` and `angle`, and `routeLabelOffset` for `getPixelOffset`.
+`placeRouteLabels` chooses where names go on these lines: on the route's own lane, along a straight piece of it, clear of each other and repeated along the line. Give it the layer's `fanZoom` and any other `fan…` props that you set there, and the labels it returned last time as `previous`, so that they stay in place while the map moves. For a deck.gl `TextLayer`, use a label's `position` and `angle`, and `routeLabelOffset` for `getPixelOffset`.
 
 Database algorithms live in the separate [GTFS DuckDB](https://github.com/gabrielAHN/gtfs-duckdb) extension; `@gtfs-viz/duckdb-client` only downloads and loads it. Rendering imports formerly taken from that package's root or `/deckgl` entry point must move here; there is no compatibility re-export.
 

@@ -56,13 +56,16 @@ void main(void) {
   }
 }
 
-// deck.gl draws one character after another, from left to right. Scripts that are written from right
-// to left or combine characters would come out wrong, so names in them have no label.
-const NEEDS_SHAPING = /[\p{M}\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}]/u
+// deck.gl draws one character after another, from left to right. Names would come out wrong in scripts
+// that are written from right to left or join their letters, with characters that combine, and with
+// emoji that are made of several ones. They have no label.
+const NEEDS_SHAPING =
+  /[\p{M}\p{Join_Control}\p{Regional_Indicator}\p{Emoji_Modifier}\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Adlam}\p{Script=Mongolian}]/u
 
 const labelText = (row: any): string => {
-  const text = String(row.route_name || (row.route_id ?? "")).trim()
-  const name = Array.from(text.normalize("NFC"))
+  const text = String(row.route_name ?? "").trim() || String(row.route_id ?? "").trim()
+  // A variation selector only asks for another form of the character before it, such as a color emoji.
+  const name = Array.from(text.replace(/\p{Variation_Selector}/gu, "").normalize("NFC"))
   if (NEEDS_SHAPING.test(name.join(""))) return ""
   return name.length > LONGEST_NAME ? `${name.slice(0, LONGEST_NAME - 1).join("")}…` : name.join("")
 }
@@ -94,9 +97,9 @@ export const routeLabelView = (viewState: any) => {
     zoom,
     longitude: Math.round(Number(viewState.longitude) / step) * step,
     latitude: Math.round(latitude / latitudeStep) * latitudeStep,
-    // The map is never larger than the window.
-    width: window.innerWidth,
-    height: window.innerHeight,
+    // The map is never larger than the window. In steps, for while the window is being resized.
+    width: Math.ceil(window.innerWidth / MOVE_PX) * MOVE_PX,
+    height: Math.ceil(window.innerHeight / MOVE_PX) * MOVE_PX,
   }
 }
 

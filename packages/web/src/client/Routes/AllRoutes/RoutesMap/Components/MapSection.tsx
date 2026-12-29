@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react"
 import DeckglMap from "@/components/maps/DeckglMap.lazy"
 import { ScatterplotLayer } from "@deck.gl/layers"
 import FannedPathLayer, { buildRouteShapePaths, fanMaxPxForZoom } from "./FannedPathLayer"
@@ -227,6 +227,13 @@ function MapSection({
   // Names on the lines when zoomed in, only while routes are separated: on raw shapes, names of
   // routes that share a street would all be on one line. While a route is selected the others are
   // faded, so only that one has its name.
+  const [, redraw] = useReducer((count: number) => count + 1, 0)
+  useEffect(() => {
+    // A larger window shows more of the map, but does not change `viewState`.
+    const onResize = () => redraw()
+    window.addEventListener("resize", onResize)
+    return () => window.removeEventListener("resize", onResize)
+  }, [])
   const labelView = isCleaned ? routeLabelView(viewState) : null
   const labelRows = selectedRouteId ? selectedPaths : linePaths
   const labelsRef = useRef<PlacedRouteLabel[]>([])

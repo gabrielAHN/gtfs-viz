@@ -75,7 +75,8 @@ const runWith = (lanePart) =>
   ${lanePart}
   ${part("turn")}
   return {
-    lane: { x: lateralX / unit, y: lateralY / unit }, gap: laneGap, taken: taken / unit, widthScale,
+    lane: { x: lateralX / unit, y: lateralY / unit }, gap: laneGap, taken: taken / unit,
+    radius: radius / unit, widthScale,
     point: { x: (currPosition.x + lateralX + turnX) / unit, y: (currPosition.y + lateralY + turnY) / unit },
   };
 `,
@@ -217,15 +218,102 @@ test("the names on the lines use the same lanes as the shader, also in turns", (
               // Where there is no segment before or after, the vertex is an end of the path.
               isEnd: outLength > 0 ? 0 : 1,
               instanceTypes: inLength > 0 ? (outLength > 0 ? 0 : 2) : 1,
-            }).lane
-            const [x, y] = laneAtVertex(code, [inLength, 0], [next.x, next.y], pixelsPerMeter, view)
+            })
+            const joint = laneAtVertex(code, [inLength, 0], [next.x, next.y], pixelsPerMeter, view)
+            const [x, y] = joint.beside
+            const where = `turn ${degrees}, legs ${inLength}/${outLength}, lanes ${before}/${after} of ${routes}, room ${room}, zoom ${view.fanZoom}`
             assert.ok(
-              Math.hypot(drawn.x - x, drawn.y - y) < 0.001,
-              `turn ${degrees}, legs ${inLength}/${outLength}, lanes ${before}/${after} of ${routes}, room ${room}, zoom ${view.fanZoom}: ${x},${y} is not ${drawn.x},${drawn.y}`,
+              Math.hypot(drawn.lane.x - x, drawn.lane.y - y) < 0.001,
+              `${where}: ${x},${y} is not ${drawn.lane.x},${drawn.lane.y}`,
             )
+            for (const size of ["taken", "radius"])
+              assert.ok(
+                Math.abs(drawn[size] - joint[size]) < 0.001,
+                `${where}: ${size} ${joint[size]} is not ${drawn[size]}`,
+              )
             compared++
           }
   assert.equal(compared, 12 * 5 * 5 * 3 * 4)
+})
+test("a name near a turn is on the round line that the shader draws", () => {
+  const { placeRouteLabels, routeLabelOffset } = load("../../lib/lib/deckgl/route-labels.ts")
+  const zoom = 16
+  const degreesPerPixel = 360 / (512 * 2 ** zoom)
+  const lanes = { fanZoom: zoom, fanMaxPx: fanMaxPxForZoom(zoom), fanBundleRef: 1 }
+  const toLine = (x, y, line) => {
+    let nearest = Infinity
+    for (let i = 0; i + 1 < line.length; i++) {
+      const [a, dx, dy] = [line[i], line[i + 1].x - line[i].x, line[i + 1].y - line[i].y]
+      const long = dx * dx + dy * dy
+      const t = long > 0 ? Math.min(1, Math.max(0, ((x - a.x) * dx + (y - a.y) * dy) / long)) : 0
+      nearest = Math.min(nearest, Math.hypot(a.x + t * dx - x, a.y + t * dy - y))
+    }
+    return nearest
+  }
+  let nearTurns = 0
+  for (const routes of [1, 3, 5, 7, 12])
+    for (const lane of [-(routes - 1) / 2, 0, (routes - 1) / 2])
+      for (const degrees of [4, 15, 30, 60, 90, 110, 130, 150, 175, -45, -130])
+        for (const width of [22, 45, 150]) {
+          const turned = turnBy(degrees, 400)
+          const points = [
+            { x: 0, y: 0 },
+            { x: 400, y: 0 },
+            { x: 400 + turned.x, y: turned.y },
+          ]
+          const fanCodes = new Float32Array(3 * FAN_CODE_SIZE)
+          points.forEach((_, i) => writeFanCode(fanCodes, i, lane, lane, routes, 5000, 7))
+          const vertex = (i, isEnd, turnedBy) =>
+            at({
+              ...lanes,
+              code: fanCodes.subarray(i * FAN_CODE_SIZE, (i + 1) * FAN_CODE_SIZE),
+              isEnd,
+              instanceTypes: isEnd ? (i === 2 ? 2 : 1) : i === 0 ? 1 : 2,
+              turned: turnedBy,
+              prevPosition: points[Math.max(i - 1, 0)],
+              currPosition: points[i],
+              nextPosition: points[Math.min(i + 1, 2)],
+            }).point
+          const steps = Array.from({ length: 33 }, (_, i) => i / 32)
+          const line = [
+            vertex(0, 0, 0),
+            ...steps.map((step) => vertex(1, 1, step)),
+            ...steps.map((step) => vertex(1, 0, 1 - step)),
+            vertex(2, 1, 0),
+          ]
+          const path = Float64Array.from(
+            points.flatMap(({ x, y }) => [x, y]),
+            (px) => px * degreesPerPixel,
+          )
+          // Many views, so that many places are tried.
+          for (let west = 200; west < 420; west += 12) {
+            const labels = placeRouteLabels({
+              rows: [{ path, fanCodes }],
+              getKey: () => "7",
+              getText: () => "7",
+              getWidth: () => width,
+              height: 15,
+              zoom,
+              bounds: [west, -2000, west + 200, 2000].map((px) => px * degreesPerPixel),
+              lanes,
+            })
+            for (const label of labels) {
+              const [right, down] = routeLabelOffset(label, zoom, lanes)
+              const x = label.position[0] / degreesPerPixel + right
+              const y = label.position[1] / degreesPerPixel - down
+              const angle = (label.angle * Math.PI) / 180
+              const where = `lane ${lane} of ${routes}, turn ${degrees}, width ${width}, at ${x} ${y}`
+              const off = toLine(x, y, line)
+              assert.ok(off < 1.5, `${where}: ${off} px beside the line`)
+              for (const end of [-width / 2, width / 2]) {
+                const endOff = toLine(x + end * Math.cos(angle), y + end * Math.sin(angle), line)
+                assert.ok(endOff < 3, `${where}: an end is ${endOff} px beside the line`)
+              }
+              if (Math.hypot(x - 400, y) < width / 2 + 60) nearTurns++
+            }
+          }
+        }
+  assert.ok(nearTurns > 500, `${nearTurns} names near turns`)
 })
 test("raw shapes and merged bundles stay on the street's line", () => {
   assert.equal(offset(fanCode.FAN_CODE_RAW, 1, 24), 0)

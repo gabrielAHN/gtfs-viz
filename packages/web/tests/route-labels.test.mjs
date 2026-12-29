@@ -47,7 +47,7 @@ const load = (rel) => {
   })
   return exports
 }
-const { placeRouteLabels, routeLabelOffset } = load(`${LIB}route-labels.ts`)
+const { laneAtVertex, placeRouteLabels, routeLabelOffset } = load(`${LIB}route-labels.ts`)
 const { FAN_CODE_SIZE, writeFanCode } = load(`${LIB}fan-code.ts`)
 const {
   chooseRouteLabels,
@@ -223,6 +223,16 @@ test("a lane that ends in a tight turn does so in meters, at every latitude", ()
   }
 })
 
+test("names follow every prop that changes the layer's lanes", () => {
+  const { fanCodes } = route("7", [[0, 0]], { lane: 3, routes: 9 })
+  const lane = (view) => laneAtVertex(fanCodes, [300, 0], [300, 0], 1, view).beside[1]
+  const usual = lane({ fanZoom: 14.6 })
+  assert.ok(usual > 1)
+  near(lane({ fanZoom: 15.6, fanZoomBase: 13.5 }), usual, 1e-9, "fanZoomBase")
+  near(lane({ fanZoom: 14.6, fanZoomSpread: 7, fanBundleRef: 0.5 }), usual, 1e-9, "fanZoomSpread")
+  assert.ok(lane({ fanZoom: 15.6, fanGapSpread: 0 }) > lane({ fanZoom: 15.6 }) + 1, "fanGapSpread")
+})
+
 test("a route without a lane for every point has its name on the line of the street", () => {
   const row = route("7", [
     [0, 0],
@@ -354,6 +364,8 @@ test("the map has names only when it is zoomed in, and keeps its choice for smal
   for (let zoom = 14; zoom < 18; zoom += 0.03) {
     assert.ok(at(zoom).zoom <= zoom && at(zoom).zoom > zoom - 0.25, `${at(zoom).zoom} at ${zoom}`)
   }
+  const { width, height } = at(16)
+  assert.ok(width >= 1200 && width < 1328 && height >= 800 && height < 928, `${width} ${height}`)
   const { longitude } = at(16)
   assert.equal(at(16.05, longitude + 5 * DEGREES).longitude, longitude)
   assert.notEqual(at(16, longitude + 200 * DEGREES).longitude, longitude)
@@ -388,13 +400,20 @@ test("the names on the map are short, and only those that can be drawn", () => {
   assert.equal(textOf({ route_name: " M79-SBS " }), "M79-SBS")
   assert.equal(textOf({ route_name: null }), "id-1")
   assert.equal(textOf({ route_name: "" }), "id-1")
+  assert.equal(textOf({ route_name: "  " }), "id-1")
   assert.equal(textOf({ route_name: "Twenty characters ok" }), "Twenty characters ok")
   assert.equal(textOf({ route_name: "Harbor Loop via Main Street" }), "Harbor Loop via Mai…")
   assert.equal(textOf({ route_name: "東20 Zu\u0308rich" }), "東20 Zürich")
   // deck.gl would draw these letters one by one from left to right.
   assert.equal(textOf({ route_name: "خط 5" }), undefined)
   assert.equal(textOf({ route_name: "קו 5" }), undefined)
+  assert.equal(textOf({ route_name: "ߞߊ߲ 5" }), undefined)
+  // It would draw these characters side by side instead of as one.
   assert.equal(textOf({ route_name: "สาย 5 ที่" }), undefined)
+  assert.equal(textOf({ route_name: "🇯🇵 Line" }), undefined)
+  assert.equal(textOf({ route_name: "👨\u200d👩\u200d👧 Line" }), undefined)
+  assert.equal(textOf({ route_name: "❤\ufe0f Line" }), "❤ Line")
+  assert.equal(textOf({ route_name: "Tuyến 5 한국" }), "Tuyến 5 한국")
 })
 
 test("a tag is drawn on its lane at the zoom of the map, in the color of its line", () => {

@@ -8,7 +8,7 @@ Notable changes to GTFS Viz: the web app, the docs site, `@gtfs-viz/duckdb-clien
 
 ### Added
 
-- On the Routes map, with **Separate Route(s)** on, routes have their name on their line once you zoom in: a tag in the color of the line, turned along it and repeated every few hundred pixels. Where routes share a street, each name is on its own line and the names follow each other along the street. A click on a name selects the route; while a route is selected, only that one has its name. Names in scripts that the map cannot draw correctly, such as Arabic, Hebrew or Thai, are left out.
+- On the Routes map, with **Separate Route(s)** on, routes have their name on their line once you zoom in: a tag in the color of the line, turned along it and repeated every few hundred pixels. Where routes share a street, each name is on its own line and the names follow each other along the street. A click on a name selects the route; while a route is selected, only that one has its name. Names that the map cannot draw correctly, such as those in Arabic or Hebrew, are left out.
 - `@gtfs-viz/lib`: `placeRouteLabels` chooses the places for such names, and `routeLabelOffset` moves one from the middle of the street to its route's lane.
 
 ### Fixed
