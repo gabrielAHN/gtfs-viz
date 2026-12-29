@@ -246,13 +246,18 @@ test("the names on the lines use the same lanes as the shader, also in turns", (
           }
   assert.equal(compared, 12 * 5 * 5 * 3 * 4)
 })
-/** Checks the names on one route against the line that the shader draws. Returns where they are. */
-const checkNames = ({ points, lanesAt, routes, width, from, to, where }) => {
+const lanesAtZoom = (zoom) => ({ fanZoom: zoom, fanMaxPx: fanMaxPxForZoom(zoom), fanBundleRef: 1 })
+/**
+ * How far the names on one route are from the line that the shader draws, and where they are. Everything
+ * is in pixels at `zoom`, where the names are chosen; the map can be `closer` by then.
+ */
+const measureNames = ({ points, lanesAt, routes, width, from, to, zoom, closer = 0, closest }) => {
   const { placeRouteLabels, routeLabelOffset } = load("../../lib/lib/deckgl/route-labels.ts")
-  const zoom = 16
   const degreesPerPixel = 360 / (512 * 2 ** zoom)
-  const lanes = { fanZoom: zoom, fanMaxPx: fanMaxPxForZoom(zoom), fanBundleRef: 1 }
+  const lanes = lanesAtZoom(zoom + closer)
+  const grown = 2 ** closer
   const last = points.length - 1
+  const onMap = points.map(({ x, y }) => ({ x: x * grown, y: y * grown }))
   const fanCodes = new Float32Array(points.length * FAN_CODE_SIZE)
   lanesAt.forEach((lane, i) => writeFanCode(fanCodes, i, lane, lane, routes, 5000, 7))
   const line = []
@@ -267,12 +272,12 @@ const checkNames = ({ points, lanesAt, routes, width, from, to, where }) => {
             isEnd,
             instanceTypes: (segment === 0 ? 1 : 0) + (segment === last - 1 ? 2 : 0),
             turned: isEnd ? step / 32 : 1 - step / 32,
-            prevPosition: points[Math.max(i - 1, 0)],
-            currPosition: points[i],
-            nextPosition: points[Math.min(i + 1, last)],
+            prevPosition: onMap[Math.max(i - 1, 0)],
+            currPosition: onMap[i],
+            nextPosition: onMap[Math.min(i + 1, last)],
             beyondPosition: isEnd
-              ? points[Math.max(segment - 1, 0)]
-              : points[Math.min(segment + 2, last)],
+              ? onMap[Math.max(segment - 1, 0)]
+              : onMap[Math.min(segment + 2, last)],
           }).point,
         )
     }
@@ -290,7 +295,7 @@ const checkNames = ({ points, lanesAt, routes, width, from, to, where }) => {
     points.flatMap(({ x, y }) => [x, y]),
     (px) => px * degreesPerPixel,
   )
-  const places = []
+  const names = []
   // Many views, so that many places are tried.
   for (let west = from; west < to; west += 12) {
     const labels = placeRouteLabels({
@@ -301,23 +306,30 @@ const checkNames = ({ points, lanesAt, routes, width, from, to, where }) => {
       height: 15,
       zoom,
       bounds: [west, -2000, west + 200, 2000].map((px) => px * degreesPerPixel),
-      lanes,
+      lanes: lanesAtZoom(zoom),
+      closest,
     })
     for (const label of labels) {
-      const [right, down] = routeLabelOffset(label, zoom, lanes)
-      const x = label.position[0] / degreesPerPixel + right
-      const y = label.position[1] / degreesPerPixel - down
+      const [right, down] = routeLabelOffset(label, zoom + closer, lanes)
+      const x = (label.position[0] / degreesPerPixel) * grown + right
+      const y = (label.position[1] / degreesPerPixel) * grown - down
       const angle = (label.angle * Math.PI) / 180
-      const off = toLine(x, y)
-      assert.ok(off < 0.5, `${where}, at ${x} ${y}: ${off} px beside the line`)
-      for (const end of [-width / 2, width / 2]) {
-        const endOff = toLine(x + end * Math.cos(angle), y + end * Math.sin(angle))
-        assert.ok(endOff < 2.1, `${where}, at ${x} ${y}: an end is ${endOff} px beside the line`)
-      }
-      places.push({ x, y })
+      const ends = [-width / 2, width / 2].map((end) =>
+        toLine(x + end * Math.cos(angle), y + end * Math.sin(angle)),
+      )
+      names.push({ x, y, middleOff: toLine(x, y), endOff: Math.max(...ends) })
     }
   }
-  return places
+  return names
+}
+/** Checks that the names on one route are on its line. Returns where they are. */
+const checkNames = ({ where, ...options }) => {
+  const names = measureNames({ zoom: 16, ...options })
+  for (const { x, y, middleOff, endOff } of names) {
+    assert.ok(middleOff < 0.5, `${where}, at ${x} ${y}: ${middleOff} px beside the line`)
+    assert.ok(endOff < 2.1, `${where}, at ${x} ${y}: an end is ${endOff} px beside the line`)
+  }
+  return names
 }
 test("a name near a turn is on the round line that the shader draws", () => {
   let nearTurns = 0
@@ -376,6 +388,34 @@ test("a name is on the line where a route changes lanes just before or after a t
             }
           }
   assert.ok(nearTurns > 500, `${nearTurns} names near turns`)
+})
+test("a name stays on its line while the map zooms in and the lanes move apart", () => {
+  const worst = { chosenForBoth: 0, chosenForOne: 0 }
+  let names = 0
+  for (const zoom of [14, 14.5, 15])
+    for (const routes of [5, 9, 14])
+      for (const change of [30, 60, 120, 200])
+        for (const width of [20, 40]) {
+          const out = (routes - 1) / 2
+          const options = {
+            points: [0, 400, 400 + change, 900].map((x) => ({ x, y: 0 })),
+            lanesAt: [out, out, -out, -out],
+            routes,
+            width,
+            from: 200,
+            to: 500 + change,
+            zoom,
+            closer: 0.24,
+          }
+          const closest = { zoom: zoom + 0.25, lanes: lanesAtZoom(zoom + 0.25) }
+          const [both, one] = [measureNames({ ...options, closest }), measureNames(options)]
+          names += both.length
+          worst.chosenForBoth = Math.max(worst.chosenForBoth, ...both.map((name) => name.endOff))
+          worst.chosenForOne = Math.max(worst.chosenForOne, ...one.map((name) => name.endOff))
+        }
+  assert.ok(names > 500, `${names} names`)
+  assert.ok(worst.chosenForBoth < 2.6, `an end is ${worst.chosenForBoth} px beside the line`)
+  assert.ok(worst.chosenForOne > 3.5, `without the closer view it is only ${worst.chosenForOne} px`)
 })
 test("raw shapes and merged bundles stay on the street's line", () => {
   assert.equal(offset(fanCode.FAN_CODE_RAW, 1, 24), 0)

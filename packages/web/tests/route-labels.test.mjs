@@ -130,6 +130,25 @@ test("every route of a street has its name on its own lane, clear of the others"
   assertClear(labels)
 })
 
+test("a street with many points has as many names as one with two", () => {
+  const streetWith = (count) =>
+    Array.from({ length: 5 }, (_, i) =>
+      route(
+        `${i + 1}`,
+        Array.from({ length: count }, (_, k) => [(k * 1000) / (count - 1), 0]),
+        { lane: i - 2, routes: 5 },
+      ),
+    )
+  const placesOf = (rows) =>
+    place(rows)
+      .map((label) => [label.text, ...middle(label).map(Math.round)].join())
+      .toSorted()
+  const expected = placesOf(streetWith(2))
+  assert.ok(expected.length >= 10, `${expected.length} labels`)
+  // Segments of 100, 20 and 4 px: shorter than a label.
+  for (const count of [11, 51, 251]) assert.deepEqual(placesOf(streetWith(count)), expected)
+})
+
 test("in a short street each route has one name at most, and none is on another", () => {
   const labels = place(street(12, 150))
   assert.ok(labels.length >= 3 && labels.length < 12, `${labels.length} labels`)
@@ -392,7 +411,10 @@ test("the names on the map are short, and only those that can be drawn", () => {
   ]
   const textOf = (names) => {
     const row = { ...route("1", line), route_id: "id-1", ...names }
-    const view = { ...routeLabelView({ zoom: ZOOM, longitude: 0, latitude: 0 }), lanes }
+    const view = {
+      ...routeLabelView({ zoom: ZOOM, longitude: 0, latitude: 0 }),
+      lanesAt: () => lanes,
+    }
     const labels = chooseRouteLabels({ ...view, rows: [row], previous: [] })
     for (const label of labels) assert.equal(label.route_id, "id-1")
     return labels[0]?.text

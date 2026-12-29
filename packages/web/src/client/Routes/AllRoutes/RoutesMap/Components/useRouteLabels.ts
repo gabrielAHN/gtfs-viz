@@ -37,12 +37,17 @@ export function useRouteLabels({
   }, [])
   const view = shown ? routeLabelView(viewState) : null
   const labelsRef = useRef<PlacedRouteLabel[]>([])
+  const lanesAt = (zoom: number) => ({
+    fanZoom: zoom,
+    fanBundleRef,
+    fanMaxPx: fanMaxPxForZoom(zoom),
+  })
   const labels = useMemo(() => {
     const placed = view
       ? chooseRouteLabels({
           ...view,
           rows,
-          lanes: { fanZoom: view.zoom, fanBundleRef, fanMaxPx: fanMaxPxForZoom(view.zoom) },
+          lanesAt,
           previous: labelsRef.current,
         })
       : []
@@ -56,7 +61,7 @@ export function useRouteLabels({
             id,
             labels,
             zoom,
-            lanes: { fanZoom: zoom, fanBundleRef, fanMaxPx: fanMaxPxForZoom(zoom) },
+            lanes: lanesAt(zoom),
             getLineColor,
             pickable,
           })

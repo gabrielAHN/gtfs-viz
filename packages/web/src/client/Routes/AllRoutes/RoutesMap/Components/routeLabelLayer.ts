@@ -113,7 +113,7 @@ export const chooseRouteLabels = ({
   latitude,
   width,
   height,
-  lanes,
+  lanesAt,
   previous,
 }: {
   rows: any[]
@@ -122,7 +122,7 @@ export const chooseRouteLabels = ({
   latitude: number
   width: number
   height: number
-  lanes: LaneView
+  lanesAt: (zoom: number) => LaneView
   previous: PlacedRouteLabel[]
 }): PlacedRouteLabel[] => {
   // The margin covers moves up to the next choice.
@@ -141,7 +141,8 @@ export const chooseRouteLabels = ({
     height: TEXT_PX + 2 * PADDING_Y,
     zoom,
     bounds: viewport.getBounds() as [number, number, number, number],
-    lanes,
+    lanes: lanesAt(zoom),
+    closest: { zoom: zoom + ZOOM_STEP, lanes: lanesAt(zoom + ZOOM_STEP) },
     previous,
   }).map((label) => ({ ...label, route_id: label.row.route_id }))
 }

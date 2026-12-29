@@ -11,8 +11,9 @@ const STEP_PX = 36
 // Free pixels around a label: along its line, where the next label of the street follows, and across.
 const CLEAR_ALONG_PX = 12
 const CLEAR_ACROSS_PX = 3
-// How far the lane may bend away under a label.
+// How far the lane may bend away under a label, and in the closest view of the label.
 const BEND_PX = 2
+const BEND_CLOSEST_PX = 2.5
 // A label that is already on the map may stay a little closer to another one of its route.
 const KEEP_REPEAT = 0.6
 const CELL_PX = 128
@@ -56,6 +57,11 @@ export type PlaceRouteLabelsOptions<R extends LabelRow> = {
   /** West, south, east, north. */
   bounds: [number, number, number, number]
   lanes?: LaneView
+  /**
+   * The closest view that the labels stay in before they are chosen again. While the map zooms in to it,
+   * lanes move apart, and the labels must not come off them.
+   */
+  closest?: { zoom: number; lanes?: LaneView }
   /** Labels that are on the map now. They stay where they are if they still fit. */
   previous?: ReadonlyArray<RouteLabel<R>>
 }
@@ -85,7 +91,10 @@ const lanePx = (lane: number, laneGap: number, openLanes: number, reach: number)
   )
 
 type Joint = {
-  /** Where the lane before the vertex meets the lane after it: pixels from the vertex, east and north. */
+  /**
+   * Where the lane before the vertex meets the lane after it, or the middle between their ends if the
+   * route turns back: pixels from the vertex, east and north.
+   */
   beside: Vector
   /** The line as it is drawn, up to the middle of the turn and from there on. */
   before: Vector[]
@@ -99,7 +108,8 @@ const NO_JOINT: Joint = { beside: [0, 0], before: [[0, 0]], after: [[0, 0]] }
  * are the pixels from the vertex before and to the next one, zero at the ends of a path. The same as the
  * shader's parts `lane` and `turn` in fanned-path-layer.ts, which explain it; a test compares them. The
  * shader draws a straight line from the end of one turn to the start of the next one. Turns are for lines
- * up to 16 pixels wide.
+ * up to 16 pixels wide. Left out: the shader ends a turn sooner if the next one needs more than half of a
+ * short segment. That is next to a sharp turn, where the line bends too much for a label.
  */
 export const laneAtVertex = (
   code: ArrayLike<number>,
@@ -320,35 +330,9 @@ const partInView = (line: Line, i: number, view: Line["box"]): [number, number] 
   return from <= to ? [from, to] : null
 }
 
-/**
- * Chooses where routes get a label with their name: on their own lane, along a straight piece of it,
- * clear of other labels, and again every few hundred pixels. Where routes share a street, their labels
- * follow each other along it.
- */
-export function placeRouteLabels<R extends LabelRow>({
-  rows,
-  getKey,
-  getText,
-  getWidth,
-  height,
-  zoom,
-  bounds,
-  lanes,
-  previous = [],
-}: PlaceRouteLabelsOptions<R>): RouteLabel<R>[] {
-  const scale = 2 ** zoom
-  const view: Line["box"] = [
-    worldX(bounds[0]),
-    worldY(bounds[1]),
-    worldX(bounds[2]),
-    worldY(bounds[3]),
-  ]
-  const placed: RouteLabel<R>[] = []
-  const across = (height + CLEAR_ACROSS_PX) / 2
-  const cells = new Map<number, Box[]>()
-  const ofRoute = new Map<string, { x: number; y: number }[]>()
-
-  // The joints and the drawn lines, in pixels. Many places are tried on the same few segments.
+/** The lines as they are drawn in one view, in pixels. */
+const drawnLines = <R extends LabelRow>(scale: number, lanes?: LaneView) => {
+  // Many places are tried on the same few segments.
   const known = new Map<R, { joints: Joint[]; lanes: Vector[][] }>()
   const vertexAt = (row: R, vertex: number): Vector => {
     const { x, y } = lineOf(row.path)
@@ -402,6 +386,46 @@ export function placeRouteLabels<R extends LabelRow>({
     }
     return null
   }
+  return { placeOn, follow }
+}
+
+/**
+ * Chooses where routes get a label with their name: on their own lane, along a straight piece of it,
+ * clear of other labels, and again every few hundred pixels. Where routes share a street, their labels
+ * follow each other along it.
+ */
+export function placeRouteLabels<R extends LabelRow>({
+  rows,
+  getKey,
+  getText,
+  getWidth,
+  height,
+  zoom,
+  bounds,
+  lanes,
+  closest,
+  previous = [],
+}: PlaceRouteLabelsOptions<R>): RouteLabel<R>[] {
+  const view: Line["box"] = [
+    worldX(bounds[0]),
+    worldY(bounds[1]),
+    worldX(bounds[2]),
+    worldY(bounds[3]),
+  ]
+  const placed: RouteLabel<R>[] = []
+  const across = (height + CLEAR_ACROSS_PX) / 2
+  const cells = new Map<number, Box[]>()
+  const ofRoute = new Map<string, { x: number; y: number }[]>()
+
+  const { placeOn, follow } = drawnLines<R>(2 ** zoom, lanes)
+  const inClosest = closest && drawnLines<R>(2 ** closest.zoom, closest.lanes)
+
+  /** Pixels between a point and the middle line of a label. */
+  const beside = (
+    [x, y]: Vector,
+    label: { x: number; y: number },
+    { cos, sin }: { cos: number; sin: number },
+  ): number => Math.abs((y - label.y) * cos - (x - label.x) * sin)
 
   /** The direction of the lane around a place, or null if a label of this length does not fit there. */
   const straight = (row: R, segment: number, place: ReturnType<typeof placeOn>, half: number) => {
@@ -415,12 +439,28 @@ export function placeRouteLabels<R extends LabelRow>({
     const cos = (toX - fromX) / chord
     const sin = (toY - fromY) / chord
     // Between these points the line is straight, so no part of it is farther off the label than they are.
-    const bends = ([x, y]: Vector) =>
-      Math.abs((y - place.y) * cos - (x - place.x) * sin) > BEND_PX
+    const bends = (point: Vector) => beside(point, place, { cos, sin }) > BEND_PX
     if (start.some(bends) || end.some(bends)) return null
     // Lines that are almost upright all read upwards, or labels side by side would face both ways.
     const upsideDown = cos < -UPRIGHT || (cos < UPRIGHT && sin < 0)
     return upsideDown ? { cos: -cos, sin: -sin } : { cos, sin }
+  }
+
+  /** Whether a label is still along its line in the closest view. It keeps its direction until then. */
+  const staysOnLine = (
+    row: R,
+    segment: number,
+    part: number,
+    half: number,
+    direction: { cos: number; sin: number },
+  ): boolean => {
+    if (!inClosest) return true
+    const place = inClosest.placeOn(row, segment, part)
+    return ([-1, 1] as const).every((step) =>
+      inClosest
+        .follow(row, segment, place, step, half)
+        ?.every((point) => beside(point, place, direction) <= BEND_CLOSEST_PX),
+    )
   }
 
   const cellAt = (x: number, y: number): number =>
@@ -469,7 +509,7 @@ export function placeRouteLabels<R extends LabelRow>({
       along: half + CLEAR_ALONG_PX / 2,
       across,
     }
-    if (!isFree(box)) return false
+    if (!isFree(box) || !staysOnLine(row, segment, part, half, direction)) return false
 
     // With the pixels around it, so that `isTaken` needs to look into one cell only.
     for (const cell of cellsOf(box, across)) cells.set(cell, [...(cells.get(cell) ?? []), box])
