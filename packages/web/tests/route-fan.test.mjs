@@ -176,32 +176,56 @@ test("a route keeps its lane up to both of its ends", () => {
     }
   }
 })
-test("the names on the lines use the same lanes as the shader", () => {
-  const { laneOffsetPx } = load("../../lib/lib/deckgl/route-labels.ts")
+test("the names on the lines use the same lanes as the shader, also in turns", () => {
+  const { laneAtVertex } = load("../../lib/lib/deckgl/route-labels.ts")
+  const views = [
+    { fanZoom: 12.7, fanMaxPx: 24, fanBundleRef: 0.4 },
+    { fanZoom: 14, fanMaxPx: 24, fanBundleRef: 1 },
+    { fanZoom: 15.25, fanMaxPx: 40, fanBundleRef: 0.4 },
+    { fanZoom: 20, fanMaxPx: 60, fanBundleRef: 1 },
+  ]
   let compared = 0
-  for (const routes of [1, 2, 3, 5, 9, 20, 40])
-    for (const gap of [5, 7, 9])
-      for (const lane of [-(routes - 1) / 2, -0.5, 0, 1, (routes - 1) / 2])
-        for (const room of [4, 12, 5000])
-          for (const fanZoom of [11, 12.6, 13, 13.75, 14.5, 15.25, 16.5, 18, 20])
-            for (const [fanMaxPx, fanBundleRef] of [
-              [24, 1],
-              [40, 0.4],
-            ]) {
-              const code = encodeFanCode(lane * gap, room, routes, gap)
-              const drawn = offsetAt(code, fanZoom, fanMaxPx, fanBundleRef)
-              const named = laneOffsetPx(code[1], code[2], code[3], {
-                fanZoom,
-                fanMaxPx,
-                fanBundleRef,
-              })
-              assert.ok(
-                Math.abs(drawn - named) < 0.001,
-                `lane ${lane} of ${routes}, gap ${gap}, room ${room}, zoom ${fanZoom}: ${named} is not ${drawn}`,
-              )
-              compared++
-            }
-  assert.equal(compared, 7 * 3 * 5 * 3 * 9 * 2)
+  for (const degrees of [0, 5, 20, 90, 135, 138, 142, 180, -5, -60, -90, -170])
+    for (const [inLength, outLength] of [
+      [300, 300],
+      [8, 300],
+      [300, 8],
+      [0, 300],
+      [300, 0],
+    ])
+      for (const [before, after, routes] of [
+        [0, 0, 1],
+        [1, 1, 3],
+        [1, -1, 3],
+        [-4, 2.5, 9],
+        [9.5, 9.5, 20],
+      ])
+        for (const [room, pixelsPerMeter] of [
+          [5000, 1],
+          [6, 1],
+          [6, 2.5],
+        ])
+          for (const view of views) {
+            const code = corner(before, after, routes, 7, room)
+            const next = turnBy(degrees, outLength)
+            const drawn = at({
+              ...view,
+              code,
+              pixelsPerMeter,
+              prevPosition: { x: -inLength, y: 0 },
+              nextPosition: next,
+              // Where there is no segment before or after, the vertex is an end of the path.
+              isEnd: outLength > 0 ? 0 : 1,
+              instanceTypes: inLength > 0 ? (outLength > 0 ? 0 : 2) : 1,
+            }).lane
+            const [x, y] = laneAtVertex(code, [inLength, 0], [next.x, next.y], pixelsPerMeter, view)
+            assert.ok(
+              Math.hypot(drawn.x - x, drawn.y - y) < 0.001,
+              `turn ${degrees}, legs ${inLength}/${outLength}, lanes ${before}/${after} of ${routes}, room ${room}, zoom ${view.fanZoom}: ${x},${y} is not ${drawn.x},${drawn.y}`,
+            )
+            compared++
+          }
+  assert.equal(compared, 12 * 5 * 5 * 3 * 4)
 })
 test("raw shapes and merged bundles stay on the street's line", () => {
   assert.equal(offset(fanCode.FAN_CODE_RAW, 1, 24), 0)

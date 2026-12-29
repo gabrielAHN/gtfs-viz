@@ -66,21 +66,33 @@ const lonOf = (x: number): number => (x / WORLD) * 360 - 180
 const latOf = (y: number): number =>
   (Math.atan(Math.exp((y * 2 * Math.PI) / WORLD - Math.PI)) * 360) / Math.PI - 90
 
+type Vector = readonly [number, number]
+
+/** Pixels from the street's line to a lane where the street goes straight on, to the left. */
+const lanePx = (lane: number, laneGap: number, openLanes: number, reach: number): number =>
+  clamp(
+    (lane * laneGap * openLanes) / Math.max((openLanes ** 4 + lane ** 4) ** 0.25, 1e-4),
+    -reach,
+    reach,
+  )
+
 /**
- * Pixels from the street's line to a lane, above zero to the left of the route. The same as the
- * shader's part `lane` in fanned-path-layer.ts; a test compares the two.
+ * Where a lane passes a vertex: pixels from the vertex to the east and to the north. `code` is the
+ * vertex's fan code, `into` and `out` are the pixels from the vertex before and to the next one, zero at
+ * the ends of a path. The same as the shader's part `lane` in fanned-path-layer.ts, which explains it;
+ * a test compares the two. Between two vertices the shader draws a straight line.
  */
-export const laneOffsetPx = (
-  lane: number,
-  gapAndRoutes: number,
-  roomPx: number,
+export const laneAtVertex = (
+  code: ArrayLike<number>,
+  into: Vector,
+  out: Vector,
+  pixelsPerMeter: number,
   { fanZoom, fanBundleRef = 1, fanMaxPx = 24 }: LaneView,
-): number => {
+): Vector => {
   const { fanZoomBase, fanZoomSpread, fanGapSpread } = FAN_LAYER_DEFAULT_PROPS
-  const gap = Math.floor(gapAndRoutes / FAN_CODE_GAP_STEP)
-  const routes = gapAndRoutes - gap * FAN_CODE_GAP_STEP
-  const halfLanes = (routes - 1) * 0.5
-  const crowd = clamp((Math.log2(Math.max(routes, 2)) - 1) / 4, 0, 1)
+  const gap = Math.floor(code[2] / FAN_CODE_GAP_STEP)
+  const halfLanes = (code[2] - gap * FAN_CODE_GAP_STEP - 1) * 0.5
+  const crowd = clamp((Math.log2(Math.max(2 * halfLanes + 1, 2)) - 1) / 4, 0, 1)
   const start = fanZoomBase.value + fanZoomSpread.value * fanBundleRef * crowd
   const open = start + 0.75
   const opened = smoothstep(start, open, fanZoom)
@@ -89,9 +101,43 @@ export const laneOffsetPx = (
   const fit = Math.min(1, fanMaxPx / Math.max(halfLanes * gap, 0.001))
   const laneGap = Math.max(3, mix(3, gap, widened) * fit)
   const openLanes = (Math.max(halfLanes, 0.5) * opened) / Math.sqrt(Math.max(1 - opened ** 2, 1e-6))
-  const offset = (lane * laneGap * openLanes) / Math.max((openLanes ** 4 + lane ** 4) ** 0.25, 1e-4)
-  const reach = Math.min(openLanes * laneGap, roomPx)
-  return clamp(offset, -reach, reach)
+  const reach = Math.min(openLanes * laneGap, code[3] * pixelsPerMeter)
+  let before = lanePx(code[0], laneGap, openLanes, reach)
+  let after = lanePx(code[1], laneGap, openLanes, reach)
+
+  const inLength = Math.hypot(into[0], into[1])
+  const outLength = Math.hypot(out[0], out[1])
+  if (!(inLength > 0 || outLength > 0)) return [0, 0]
+  let [inX, inY] = [into[0] / inLength, into[1] / inLength]
+  let [outX, outY] = [out[0] / outLength, out[1] / outLength]
+  if (!(inLength > 0)) [inX, inY, before] = [outX, outY, after]
+  if (!(outLength > 0)) [outX, outY, after] = [inX, inY, before]
+  const noTurn = !(inLength > 0 && outLength > 0)
+  const turnCos = noTurn ? 1 : inX * outX + inY * outY
+  const turnSin = noTurn ? 0 : inX * outY - inY * outX
+  const back = turnCos <= -0.75
+  let sum = back ? 0.25 * (before + after) : (0.5 * (before + after)) / (1 + turnCos)
+  let difference = 0.25 * (after - before)
+  if (!back) {
+    difference = Math.abs(turnSin) > 0.3 ? (0.5 * (after - before)) / (1 - turnCos) : 0
+  }
+  let sumAlong = sum * turnSin
+  const sumMost = Math.min(inLength, outLength)
+  if (sumAlong > sumMost) {
+    sum *= sumMost / sumAlong
+    sumAlong = sumMost
+  }
+  const differenceAlong = difference * turnSin
+  const differenceKept = clamp(
+    differenceAlong,
+    -Math.max(0.5 * outLength - sumAlong, 0),
+    Math.max(0.5 * inLength - sumAlong, 0),
+  )
+  if (differenceKept !== differenceAlong) difference *= differenceKept / differenceAlong
+  return [
+    -sum * (inY + outY) - difference * (outY - inY),
+    sum * (inX + outX) + difference * (outX - inX),
+  ]
 }
 
 type Line = {
@@ -127,45 +173,25 @@ const lineOf = (path: Float64Array): Line => {
   return line
 }
 
-/** Pixels from the street's line to the row's lane, a part of the way along one of its segments. */
-const laneAt = (
-  row: LabelRow,
-  line: Line,
-  segment: number,
-  part: number,
-  scale: number,
-  lanes?: LaneView,
-): number => {
-  const codes = row.fanCodes
-  if (!codes || !lanes || !(lanes.fanZoom > 0)) return 0
-  // A code has the lane before its vertex and the lane after it.
-  const at = (vertex: number, side: 0 | 1): number => {
-    const code = vertex * FAN_CODE_SIZE
-    const mercator = (line.y[vertex] / WORLD) * 2 * Math.PI - Math.PI
-    const pixelsPerMeter = (WORLD * scale * Math.cosh(mercator)) / EARTH_METERS
-    return laneOffsetPx(
-      codes[code + side],
-      codes[code + 2],
-      codes[code + 3] * pixelsPerMeter,
-      lanes,
-    )
-  }
-  return mix(at(segment, 1), at(segment + 1, 0), part)
-}
+const ON_LINE: Vector = [0, 0]
 
-/** Pixels from the street's line to the lane, to the east and to the north. */
-const besideLine = (
-  row: LabelRow,
-  segment: number,
-  part: number,
-  scale: number,
-  lanes?: LaneView,
-): [number, number] => {
-  const line = lineOf(row.path)
-  const dx = line.x[segment + 1] - line.x[segment]
-  const dy = line.y[segment + 1] - line.y[segment]
-  const lane = laneAt(row, line, segment, part, scale, lanes) / (Math.hypot(dx, dy) || 1)
-  return [-dy * lane, dx * lane]
+/** Pixels from a vertex of the row's path to its lane, to the east and to the north. */
+const besideVertex = (row: LabelRow, vertex: number, scale: number, lanes?: LaneView): Vector => {
+  const codes = row.fanCodes
+  const { x, y } = lineOf(row.path)
+  // Without a code for every vertex, the layer draws the line of the street.
+  if (!codes || codes.length < x.length * FAN_CODE_SIZE) return ON_LINE
+  if (!lanes || !(lanes.fanZoom > 0)) return ON_LINE
+  const from = (a: number, b: number): Vector =>
+    a < 0 || b >= x.length ? ON_LINE : [(x[b] - x[a]) * scale, (y[b] - y[a]) * scale]
+  const mercator = (y[vertex] / WORLD) * 2 * Math.PI - Math.PI
+  return laneAtVertex(
+    codes.subarray(vertex * FAN_CODE_SIZE, (vertex + 1) * FAN_CODE_SIZE),
+    from(vertex - 1, vertex),
+    from(vertex, vertex + 1),
+    (WORLD * scale * Math.cosh(mercator)) / EARTH_METERS,
+    lanes,
+  )
 }
 
 /** From a label's `position` to its place on the route's own lane: pixels to the right and down. */
@@ -174,8 +200,9 @@ export const routeLabelOffset = (
   zoom: number,
   lanes?: LaneView,
 ): [number, number] => {
-  const [right, up] = besideLine(row, segment, part, 2 ** zoom, lanes)
-  return [right, -up]
+  const from = besideVertex(row, segment, 2 ** zoom, lanes)
+  const to = besideVertex(row, segment + 1, 2 ** zoom, lanes)
+  return [mix(from[0], to[0], part), -mix(from[1], to[1], part)]
 }
 
 /** A label on the screen: its middle, the direction it runs in, half its length and half its height. */
@@ -238,17 +265,27 @@ export function placeRouteLabels<R extends LabelRow>({
     worldY(bounds[3]),
   ]
   const placed: RouteLabel<R>[] = []
-  const cells = new Map<string, Box[]>()
+  const across = (height + CLEAR_ACROSS_PX) / 2
+  const cells = new Map<number, Box[]>()
   const ofRoute = new Map<string, { x: number; y: number }[]>()
-  let longest = 0
 
-  const lanePoint = (row: R, segment: number, part: number): { x: number; y: number } => {
-    const { x, y } = lineOf(row.path)
-    const [right, up] = besideLine(row, segment, part, scale, lanes)
-    return {
-      x: mix(x[segment], x[segment + 1], part) * scale + right,
-      y: mix(y[segment], y[segment + 1], part) * scale + up,
+  // Where the lanes pass their vertices, in pixels. Many places are tried on the same few vertices.
+  const passes = new Map<R, Vector[]>()
+  const vertexPoint = (row: R, vertex: number): Vector => {
+    let points = passes.get(row)
+    if (!points) passes.set(row, (points = []))
+    let point = points[vertex]
+    if (!point) {
+      const { x, y } = lineOf(row.path)
+      const [right, up] = besideVertex(row, vertex, scale, lanes)
+      point = points[vertex] = [x[vertex] * scale + right, y[vertex] * scale + up]
     }
+    return point
+  }
+  const lanePoint = (row: R, segment: number, part: number): Vector => {
+    const from = vertexPoint(row, segment)
+    const to = vertexPoint(row, segment + 1)
+    return [mix(from[0], to[0], part), mix(from[1], to[1], part)]
   }
 
   /** The direction of the lane around a place, or null if a label of this length does not fit there. */
@@ -265,41 +302,55 @@ export function placeRouteLabels<R extends LabelRow>({
       at[i + 1] > at[i] ? (length - at[i]) / (at[i + 1] - at[i]) : 0
     const start = lanePoint(row, first, partOf(first, middle - reach))
     const end = lanePoint(row, last, partOf(last, middle + reach))
-    const chord = Math.hypot(end.x - start.x, end.y - start.y)
+    const chord = Math.hypot(end[0] - start[0], end[1] - start[1])
     if (chord < 2 * half) return null
-    const cos = (end.x - start.x) / chord
-    const sin = (end.y - start.y) / chord
-    const bends = ({ x, y }: { x: number; y: number }) =>
-      Math.abs((y - start.y) * cos - (x - start.x) * sin) > BEND_PX
-    if (bends(lanePoint(row, segment, part))) return null
+    const cos = (end[0] - start[0]) / chord
+    const sin = (end[1] - start[1]) / chord
+    // Between its vertices the lane is straight, so it is off the chord the most at one of them.
     for (let i = first + 1; i <= last; i++) {
-      if (bends(lanePoint(row, i - 1, 1)) || bends(lanePoint(row, i, 0))) return null
+      const [x, y] = vertexPoint(row, i)
+      if (Math.abs((y - start[1]) * cos - (x - start[0]) * sin) > BEND_PX) return null
     }
     // Lines that are almost upright all read upwards, or labels side by side would face both ways.
     const upsideDown = cos < -UPRIGHT || (cos < UPRIGHT && sin < 0)
     return upsideDown ? { cos: -cos, sin: -sin } : { cos, sin }
   }
 
-  const isFree = (box: Box): boolean => {
-    const reach = Math.hypot(box.along, box.across)
-    const near = Math.ceil((reach + Math.max(reach, longest)) / CELL_PX)
-    const column = Math.floor(box.x / CELL_PX)
-    const line = Math.floor(box.y / CELL_PX)
-    for (let i = column - near; i <= column + near; i++) {
-      for (let j = line - near; j <= line + near; j++) {
-        if (cells.get(`${i},${j}`)?.some((other) => !apart(other, box))) return false
+  const cellAt = (x: number, y: number): number =>
+    Math.floor(x / CELL_PX) * 2 ** 26 + Math.floor(y / CELL_PX)
+
+  /** The cells that a box is in, with some pixels around it. */
+  const cellsOf = ({ x, y, cos, sin, along }: Box, around: number): number[] => {
+    const right = Math.abs(cos) * along + Math.abs(sin) * across + around
+    const up = Math.abs(sin) * along + Math.abs(cos) * across + around
+    const found: number[] = []
+    for (let i = Math.floor((x - right) / CELL_PX); i * CELL_PX <= x + right; i++) {
+      for (let j = Math.floor((y - up) / CELL_PX); j * CELL_PX <= y + up; j++) {
+        found.push(cellAt(i * CELL_PX, j * CELL_PX))
       }
     }
-    return true
+    return found
   }
+
+  /** Whether a label in this place is on another one, whatever its length and direction are. */
+  const isTaken = (x: number, y: number): boolean =>
+    (cells.get(cellAt(x, y)) ?? []).some((other) => {
+      const along = Math.abs((x - other.x) * other.cos + (y - other.y) * other.sin)
+      const beside = Math.abs((y - other.y) * other.cos - (x - other.x) * other.sin)
+      return along < other.along && beside < other.across + across
+    })
+
+  const isFree = (box: Box): boolean =>
+    cellsOf(box, 0).every((cell) => (cells.get(cell) ?? []).every((other) => apart(other, box)))
 
   const tryPlace = (row: R, segment: number, part: number, repeat: number): boolean => {
     const text = getText(row)
     if (!text) return false
-    const { x, y } = lanePoint(row, segment, part)
+    const [x, y] = lanePoint(row, segment, part)
     const key = getKey(row)
     const same = ofRoute.get(key) ?? []
     if (same.some((other) => Math.hypot(other.x - x, other.y - y) < repeat)) return false
+    if (isTaken(x, y)) return false
     const half = getWidth(text) / 2
     const direction = straight(row, segment, part, half)
     if (!direction) return false
@@ -308,13 +359,12 @@ export function placeRouteLabels<R extends LabelRow>({
       y,
       ...direction,
       along: half + CLEAR_ALONG_PX / 2,
-      across: (height + CLEAR_ACROSS_PX) / 2,
+      across,
     }
     if (!isFree(box)) return false
 
-    longest = Math.max(longest, Math.hypot(box.along, box.across))
-    const cell = `${Math.floor(x / CELL_PX)},${Math.floor(y / CELL_PX)}`
-    cells.set(cell, [...(cells.get(cell) ?? []), box])
+    // With the pixels around it, so that `isTaken` needs to look into one cell only.
+    for (const cell of cellsOf(box, across)) cells.set(cell, [...(cells.get(cell) ?? []), box])
     ofRoute.set(key, [...same, { x, y }])
     const line = lineOf(row.path)
     placed.push({

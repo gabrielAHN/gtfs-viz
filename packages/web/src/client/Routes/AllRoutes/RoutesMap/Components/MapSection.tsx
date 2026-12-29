@@ -245,7 +245,15 @@ function MapSection({
       : []
     labelsRef.current = placed
     return placed
-  }, [labelRows, fanBundleRef, labelView?.zoom, labelView?.longitude, labelView?.latitude])
+  }, [
+    labelRows,
+    fanBundleRef,
+    labelView?.zoom,
+    labelView?.longitude,
+    labelView?.latitude,
+    labelView?.width,
+    labelView?.height,
+  ])
   const labelLayer = useMemo(
     () =>
       labels.length > 0

@@ -56,8 +56,14 @@ void main(void) {
   }
 }
 
+// deck.gl draws one character after another, from left to right. Scripts that are written from right
+// to left or combine characters would come out wrong, so names in them have no label.
+const NEEDS_SHAPING = /[\p{M}\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}]/u
+
 const labelText = (row: any): string => {
-  const name = Array.from(String(row.route_name ?? row.route_id ?? "").trim())
+  const text = String(row.route_name || (row.route_id ?? "")).trim()
+  const name = Array.from(text.normalize("NFC"))
+  if (NEEDS_SHAPING.test(name.join(""))) return ""
   return name.length > LONGEST_NAME ? `${name.slice(0, LONGEST_NAME - 1).join("")}…` : name.join("")
 }
 
@@ -77,13 +83,20 @@ const labelWidth = (text: string): number => {
 
 /** The view that labels are chosen for. It stays the same until the map has moved some way. */
 export const routeLabelView = (viewState: any) => {
-  const zoom = Math.round(Number(viewState?.zoom) / ZOOM_STEP) * ZOOM_STEP
+  // Never closer than the map is: zooming in moves labels apart, zooming out would push them together.
+  const zoom = Math.floor(Number(viewState?.zoom) / ZOOM_STEP) * ZOOM_STEP
   if (!(zoom >= ROUTE_LABEL_MIN_ZOOM)) return null
   const step = (MOVE_PX * 360) / (512 * 2 ** zoom)
+  // The same pixels are fewer degrees of latitude, the farther from the equator.
+  const latitude = Number(viewState.latitude)
+  const latitudeStep = step * Math.cos((Math.round(latitude) * Math.PI) / 180)
   return {
     zoom,
     longitude: Math.round(Number(viewState.longitude) / step) * step,
-    latitude: Math.round(Number(viewState.latitude) / step) * step,
+    latitude: Math.round(latitude / latitudeStep) * latitudeStep,
+    // The map is never larger than the window.
+    width: window.innerWidth,
+    height: window.innerHeight,
   }
 }
 
@@ -95,6 +108,8 @@ export const chooseRouteLabels = ({
   zoom,
   longitude,
   latitude,
+  width,
+  height,
   lanes,
   previous,
 }: {
@@ -102,13 +117,15 @@ export const chooseRouteLabels = ({
   zoom: number
   longitude: number
   latitude: number
+  width: number
+  height: number
   lanes: LaneView
   previous: PlacedRouteLabel[]
 }): PlacedRouteLabel[] => {
-  // The map is never larger than the window. The margin covers moves up to the next choice.
+  // The margin covers moves up to the next choice.
   const viewport = new WebMercatorViewport({
-    width: window.innerWidth + 2 * MOVE_PX,
-    height: window.innerHeight + 2 * MOVE_PX,
+    width: width + 2 * MOVE_PX,
+    height: height + 2 * MOVE_PX,
     zoom,
     longitude,
     latitude,

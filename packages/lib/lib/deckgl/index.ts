@@ -44,7 +44,6 @@ export {
 } from "./route-shape-layer.js"
 
 export {
-  laneOffsetPx,
   placeRouteLabels,
   routeLabelOffset,
   type LabelRow,
