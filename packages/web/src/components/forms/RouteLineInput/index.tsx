@@ -343,7 +343,8 @@ function RouteLineInput({
     theme,
   ])
   const otherRoutes = useOtherRoutes({
-    routeIds: parts.route?.route_id ? [String(parts.route.route_id)] : [],
+    // For a new route, this is still the route that was selected before.
+    routeIds: isEditMode && parts.route?.route_id ? [String(parts.route.route_id)] : [],
     viewState: isMapVisible ? viewState : undefined,
   })
   const mapLayers = useMemo(() => [...otherRoutes.layers, ...layers], [otherRoutes.layers, layers])
