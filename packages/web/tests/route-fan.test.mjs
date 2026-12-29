@@ -176,6 +176,33 @@ test("a route keeps its lane up to both of its ends", () => {
     }
   }
 })
+test("the names on the lines use the same lanes as the shader", () => {
+  const { laneOffsetPx } = load("../../lib/lib/deckgl/route-labels.ts")
+  let compared = 0
+  for (const routes of [1, 2, 3, 5, 9, 20, 40])
+    for (const gap of [5, 7, 9])
+      for (const lane of [-(routes - 1) / 2, -0.5, 0, 1, (routes - 1) / 2])
+        for (const room of [4, 12, 5000])
+          for (const fanZoom of [11, 12.6, 13, 13.75, 14.5, 15.25, 16.5, 18, 20])
+            for (const [fanMaxPx, fanBundleRef] of [
+              [24, 1],
+              [40, 0.4],
+            ]) {
+              const code = encodeFanCode(lane * gap, room, routes, gap)
+              const drawn = offsetAt(code, fanZoom, fanMaxPx, fanBundleRef)
+              const named = laneOffsetPx(code[1], code[2], code[3], {
+                fanZoom,
+                fanMaxPx,
+                fanBundleRef,
+              })
+              assert.ok(
+                Math.abs(drawn - named) < 0.001,
+                `lane ${lane} of ${routes}, gap ${gap}, room ${room}, zoom ${fanZoom}: ${named} is not ${drawn}`,
+              )
+              compared++
+            }
+  assert.equal(compared, 7 * 3 * 5 * 3 * 9 * 2)
+})
 test("raw shapes and merged bundles stay on the street's line", () => {
   assert.equal(offset(fanCode.FAN_CODE_RAW, 1, 24), 0)
   assert.equal(Math.abs(offset(encodeFanCode(21, 5000, 7, 7), 0, 24)), 0)

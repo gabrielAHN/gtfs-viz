@@ -4,6 +4,17 @@ Notable changes to GTFS Viz: the web app, the docs site, `@gtfs-viz/duckdb-clien
 
 [GTFS Tools](https://github.com/gabrielAHN/gtfs-tools) has its own changelog.
 
+## 2026-12-28
+
+### Added
+
+- On the Routes map, routes have their name on their line once you zoom in: a tag in the color of the line, turned along it and repeated every few hundred pixels. Where routes share a street, each name is on its own line and the names follow each other along the street. A click on a name selects the route; while a route is selected, only that one has its name.
+- `@gtfs-viz/lib`: `placeRouteLabels` chooses the places for such names, and `routeLabelOffset` moves one from the middle of the street to its route's lane.
+
+### Fixed
+
+- On the Routes and Trips maps, a line in a shared street keeps its lane up to its first and last stop. It slid back to the middle of the street along its last segment.
+
 ## 2026-12-27
 
 ### Changed

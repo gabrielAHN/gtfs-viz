@@ -42,3 +42,13 @@ export {
   type RouteShapeLayerProps,
   type RouteShapeLayerState,
 } from "./route-shape-layer.js"
+
+export {
+  laneOffsetPx,
+  placeRouteLabels,
+  routeLabelOffset,
+  type LabelRow,
+  type LaneView,
+  type PlaceRouteLabelsOptions,
+  type RouteLabel,
+} from "./route-labels.js"

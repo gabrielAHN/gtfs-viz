@@ -1,0 +1,178 @@
+import { WebMercatorViewport } from "@deck.gl/core"
+import { TextLayer, _TextBackgroundLayer as TextBackgroundLayer } from "@deck.gl/layers"
+import {
+  placeRouteLabels,
+  routeLabelOffset,
+  type LaneView,
+  type RouteLabel,
+} from "@gtfs-viz/lib/deckgl"
+
+/** Zoomed out further, names would cover most of the lines in a busy city center. */
+export const ROUTE_LABEL_MIN_ZOOM = 14
+
+const FONT_FAMILY = "system-ui, sans-serif"
+const FONT_WEIGHT = 700
+const TEXT_PX = 11
+const PADDING_X = 5
+const PADDING_Y = 2
+const RADIUS_PX = 4
+const LONGEST_NAME = 20
+const DARK = [15, 23, 42]
+const LIGHT = [255, 255, 255]
+
+// Labels are chosen again when the zoom or the middle of the map has changed by this much. In between
+// they move with the map.
+const ZOOM_STEP = 0.25
+const MOVE_PX = 128
+
+/** deck.gl's background of a text, with round corners. */
+class RoundedTextBackground extends (TextBackgroundLayer as any) {
+  static layerName = "RoundedTextBackground"
+
+  getShaders() {
+    return {
+      ...super.getShaders(),
+      fs: `\
+#define SHADER_NAME rounded-text-background-fragment-shader
+
+precision highp float;
+
+varying vec4 vFillColor;
+varying vec4 vLineColor;
+varying float vLineWidth;
+varying vec2 uv;
+varying vec2 dimensions;
+
+void main(void) {
+  geometry.uv = uv;
+  vec2 corner = abs(uv - 0.5) * dimensions - 0.5 * dimensions + ${RADIUS_PX.toFixed(1)};
+  float inside = ${RADIUS_PX.toFixed(1)} - length(max(corner, 0.0)) - min(max(corner.x, corner.y), 0.0);
+  gl_FragColor = mix(vFillColor, vLineColor, smoothedge(inside, vLineWidth));
+  gl_FragColor.a *= smoothedge(0.5, inside);
+  DECKGL_FILTER_COLOR(gl_FragColor, geometry);
+}
+`,
+    }
+  }
+}
+
+const labelText = (row: any): string => {
+  const name = Array.from(String(row.route_name ?? row.route_id ?? "").trim())
+  return name.length > LONGEST_NAME ? `${name.slice(0, LONGEST_NAME - 1).join("")}…` : name.join("")
+}
+
+const widths = new Map<string, number>()
+let measure: CanvasRenderingContext2D | null | undefined
+
+const labelWidth = (text: string): number => {
+  let width = widths.get(text)
+  if (width === undefined) {
+    measure ??= document.createElement("canvas").getContext("2d")
+    if (measure) measure.font = `${FONT_WEIGHT} ${TEXT_PX}px ${FONT_FAMILY}`
+    width = (measure?.measureText(text).width ?? text.length * TEXT_PX * 0.65) + 2 * PADDING_X
+    widths.set(text, width)
+  }
+  return width
+}
+
+/** The view that labels are chosen for. It stays the same until the map has moved some way. */
+export const routeLabelView = (viewState: any) => {
+  const zoom = Math.round(Number(viewState?.zoom) / ZOOM_STEP) * ZOOM_STEP
+  if (!(zoom >= ROUTE_LABEL_MIN_ZOOM)) return null
+  const step = (MOVE_PX * 360) / (512 * 2 ** zoom)
+  return {
+    zoom,
+    longitude: Math.round(Number(viewState.longitude) / step) * step,
+    latitude: Math.round(Number(viewState.latitude) / step) * step,
+  }
+}
+
+export type PlacedRouteLabel = RouteLabel<any> & { route_id: unknown }
+
+/** Chooses the labels of the routes in view. `previous` are the ones on the map now. */
+export const chooseRouteLabels = ({
+  rows,
+  zoom,
+  longitude,
+  latitude,
+  lanes,
+  previous,
+}: {
+  rows: any[]
+  zoom: number
+  longitude: number
+  latitude: number
+  lanes: LaneView
+  previous: PlacedRouteLabel[]
+}): PlacedRouteLabel[] => {
+  // The map is never larger than the window. The margin covers moves up to the next choice.
+  const viewport = new WebMercatorViewport({
+    width: window.innerWidth + 2 * MOVE_PX,
+    height: window.innerHeight + 2 * MOVE_PX,
+    zoom,
+    longitude,
+    latitude,
+  })
+  return placeRouteLabels<any>({
+    rows,
+    getKey: (row) => String(row.route_id),
+    getText: labelText,
+    getWidth: labelWidth,
+    height: TEXT_PX + 2 * PADDING_Y,
+    zoom,
+    bounds: viewport.getBounds() as [number, number, number, number],
+    lanes,
+    previous,
+  }).map((label) => ({ ...label, route_id: label.row.route_id }))
+}
+
+// WCAG's relative luminance.
+const luminance = (rgb: number[]): number => {
+  const [r, g, b] = rgb.map((value) => {
+    const c = value / 255
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/** Dark or white, whichever is easier to read on the color. */
+export const readableOn = (rgb: number[]): number[] => {
+  const on = luminance(rgb) + 0.05
+  return on / (luminance(DARK) + 0.05) >= 1.05 / on ? DARK : LIGHT
+}
+
+/** Tags with the names of routes, in the color of the line and turned along it. */
+export const createRouteLabelLayer = ({
+  labels,
+  zoom,
+  lanes,
+  getLineColor,
+}: {
+  labels: PlacedRouteLabel[]
+  zoom: number
+  lanes: LaneView
+  getLineColor: (row: any) => number[]
+}) =>
+  new TextLayer<PlacedRouteLabel>({
+    id: "routes-labels",
+    data: labels,
+    characterSet: "auto",
+    fontFamily: FONT_FAMILY,
+    fontWeight: FONT_WEIGHT,
+    getText: (label) => label.text,
+    getPosition: (label) => label.position,
+    getPixelOffset: (label) => routeLabelOffset(label, zoom, lanes),
+    getAngle: (label) => label.angle,
+    getSize: TEXT_PX,
+    getColor: (label) => readableOn(getLineColor(label.row)) as [number, number, number],
+    background: true,
+    backgroundPadding: [PADDING_X, PADDING_Y],
+    getBackgroundColor: (label) => getLineColor(label.row) as [number, number, number],
+    getBorderColor: DARK as [number, number, number],
+    getBorderWidth: 1,
+    _subLayerProps: { background: { type: RoundedTextBackground } },
+    updateTriggers: {
+      getPixelOffset: [zoom, lanes.fanZoom, lanes.fanBundleRef, lanes.fanMaxPx],
+    },
+    pickable: true,
+  })

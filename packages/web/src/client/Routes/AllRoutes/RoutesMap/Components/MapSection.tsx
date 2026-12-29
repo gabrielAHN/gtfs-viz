@@ -3,6 +3,12 @@ import DeckglMap from "@/components/maps/DeckglMap.lazy"
 import { ScatterplotLayer } from "@deck.gl/layers"
 import FannedPathLayer, { buildRouteShapePaths, fanMaxPxForZoom } from "./FannedPathLayer"
 import {
+  chooseRouteLabels,
+  createRouteLabelLayer,
+  routeLabelView,
+  type PlacedRouteLabel,
+} from "./routeLabelLayer"
+import {
   fanBundleRefFor,
   largestBundleIn,
   laneWidthPxForRouteType,
@@ -218,6 +224,47 @@ function MapSection({
       ? pathsByRoute.get(hoverRouteId) || EMPTY
       : EMPTY
 
+  // Names on the lines when zoomed in. While a route is selected the others are faded, so only that
+  // one has its name.
+  const labelView = routeLabelView(viewState)
+  const labelRows = selectedRouteId ? selectedPaths : linePaths
+  const labelsRef = useRef<PlacedRouteLabel[]>([])
+  const labels = useMemo(() => {
+    const placed = labelView
+      ? chooseRouteLabels({
+          ...labelView,
+          rows: labelRows,
+          lanes: {
+            fanZoom: isCleaned ? labelView.zoom : 0,
+            fanBundleRef,
+            fanMaxPx: fanMaxPxForZoom(labelView.zoom),
+          },
+          previous: labelsRef.current,
+        })
+      : []
+    labelsRef.current = placed
+    return placed
+  }, [
+    labelRows,
+    isCleaned,
+    fanBundleRef,
+    labelView?.zoom,
+    labelView?.longitude,
+    labelView?.latitude,
+  ])
+  const labelLayer = useMemo(
+    () =>
+      labels.length > 0
+        ? createRouteLabelLayer({
+            labels,
+            zoom,
+            lanes: { fanZoom, fanBundleRef, fanMaxPx },
+            getLineColor: routeTypeLineColor,
+          })
+        : null,
+    [labels, zoom, fanZoom, fanBundleRef, fanMaxPx],
+  )
+
   const drawRows: any[][] = useMemo(() => {
     if (paths.length === 0) return [stopPaths]
     if (!isCleaned) return drawChunks
@@ -413,7 +460,7 @@ function MapSection({
       MinZoom={4}
       dragRotate={false}
       maxPitch={0}
-      MapLayers={MapLayers}
+      MapLayers={[...MapLayers, labelLayer]}
       BoundBox={BoundBox || DEFAULT_BOUND_BOX}
       viewState={viewState || DEFAULT_VIEW_STATE}
       setClickInfo={handleClick}
