@@ -87,13 +87,13 @@ const open = ({ lanes = new Set(), finish = () => {} } = {}) => {
     "@/lib/duckdb/DataFetching/fetchRouteData": data,
     "./FannedPathLayer": layers,
   })
-  const { fetchRouteLines } = load("../src/components/maps/fetchOtherRoutes.ts", {
+  const { fetchRouteLines, withoutOwn } = load("../src/components/maps/fetchOtherRoutes.ts", {
     "@/lib/duckdb/DataFetching/fetchRouteData": data,
     "@/lib/logger": { logger: { warn: () => {} } },
     "@/client/Routes/AllRoutes/RoutesMap/Components/routeLines": routeLines,
     "@/client/Routes/AllRoutes/RoutesMap/Components/FannedPathLayer": layers,
   })
-  return { calls, fetchRouteLines }
+  return { calls, fetchRouteLines, withoutOwn }
 }
 const idsOf = (lines) => lines.rows.map((row) => row.shape_id).toSorted()
 
@@ -134,6 +134,22 @@ test("other maps keep their lines when some cannot be finished", async () => {
   const lines = await fetchRouteLines({}, true)
   assert.equal(calls.read.length, 1)
   assert.deepEqual(idsOf(lines), ["drawn_3", "shape-1", "shape-2"])
+})
+
+test("other maps leave out all lines of their own route or shape", () => {
+  const { withoutOwn } = open()
+  const rows = ["1 a", "1 b", "1 b#2", "2 b", "2 b#3", "2 c"].map((ids) => {
+    const [route_id, shape_id] = ids.split(" ")
+    return { ids, route_id, shape_id }
+  })
+  const left = (routes, shapes) =>
+    withoutOwn(rows, new Set(routes), new Set(shapes)).map((row) => row.ids)
+  assert.deepEqual(left(["1"], []), ["2 b", "2 b#3", "2 c"])
+  assert.deepEqual(left([], ["b"]), ["1 a", "2 c"])
+  assert.deepEqual(
+    left([], []),
+    rows.map((row) => row.ids),
+  )
 })
 
 test("a map that is closed stops reading lines", async () => {

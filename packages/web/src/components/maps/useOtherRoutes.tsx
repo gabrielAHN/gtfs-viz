@@ -12,7 +12,7 @@ import FannedPathLayer, {
 } from "@/client/Routes/AllRoutes/RoutesMap/Components/FannedPathLayer"
 import { routeTypeLineColor } from "@/client/Routes/AllRoutes/RoutesMap/Components/routeLines"
 import { useRouteLabels } from "@/client/Routes/AllRoutes/RoutesMap/Components/useRouteLabels"
-import { fetchRouteLines } from "./fetchOtherRoutes"
+import { fetchRouteLines, withoutOwn } from "./fetchOtherRoutes"
 import { useRouteLineOptions } from "./routeLineOptions"
 
 const RAW_WIDTH_PX = 3
@@ -64,9 +64,7 @@ export function useOtherRoutes({
   const rows = useMemo(() => {
     if (!data || !ownKey) return NONE
     const [routes, shapes] = (JSON.parse(ownKey) as [string[], string[]]).map((ids) => new Set(ids))
-    return data.rows.filter(
-      (row) => !routes.has(String(row.route_id)) && !shapes.has(String(row.shape_id)),
-    )
+    return withoutOwn(data.rows, routes, shapes)
   }, [data, ownKey])
 
   const getLineColor = useMemo(() => {

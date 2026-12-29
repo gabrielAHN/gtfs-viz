@@ -28,6 +28,7 @@ Notable changes to GTFS Viz: the web app, the docs site, `@gtfs-viz/duckdb-clien
 ### Changed
 
 - On the Routes and Trips maps, routes that share a street are evenly spaced parallel lines, in one order along the whole street, and turn corners together in round turns. Before, each route followed its own version of the street, so lines drifted apart, ran into each other and swapped sides in the middle of a block. Both directions of a wide avenue are one bundle. This needs GTFS DuckDB 1.3.0; with an older one the lines keep their old places.
+- With GTFS DuckDB 1.3.0, the branches of a route have lines of their own while **Separate Route(s)** is on, as does the street of the other direction. Before, a route had one line then, along its longest variant: in Boston's feed, for example, the Red Line did not go to Ashmont, and Newburyport, Foxboro, Stoughton and New Bedford had no line.
 - Where two routes have to cross, one line goes visibly over the other on the Routes map: each line is drawn with its own outline, instead of all outlines under all lines. In very large feeds, bus and ferry lines have no outline.
 - `@gtfs-viz/lib`: a fan code is four floats per vertex (`FAN_CODE_SIZE`) instead of one, `encodeFanCode` returns them as an array, and `writeFanCode` writes them into one of yours. `FAN_CODE_RAW` is such an array too. The second argument of `encodeFanCode` is now how many meters a lane may be from the middle of the street, not a turn radius that merges lanes below 20. Records can carry `bundles`.
 

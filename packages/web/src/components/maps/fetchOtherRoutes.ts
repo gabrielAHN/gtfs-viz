@@ -23,6 +23,20 @@ export type RouteLines = {
   fanBundleRef: number
 }
 
+/**
+ * The lines without those that a map draws itself. A separate line that is not the first one of its
+ * shape has `#2`, `#3` and so on after the shape's id.
+ */
+export const withoutOwn = (rows: any[], routeIds: Set<string>, shapeIds: Set<string>) =>
+  rows.filter((row) => {
+    const shape = String(row.shape_id)
+    return (
+      !routeIds.has(String(row.route_id)) &&
+      !shapeIds.has(shape) &&
+      !shapeIds.has(shape.replace(/#\d+$/, ""))
+    )
+  })
+
 /** The lines of all routes, as the Routes map draws them. */
 export const fetchRouteLines = async (
   conn: any,
