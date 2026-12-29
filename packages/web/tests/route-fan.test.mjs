@@ -236,7 +236,8 @@ test("the names on the lines use the same lanes as the shader, also in turns", (
                 )
                 // A turn that takes less than 0.1 px is left out.
                 assert.ok(
-                  Math.hypot(drawn.point.x - x, drawn.point.y - y) < (half.length > 1 ? 0.001 : 0.1),
+                  Math.hypot(drawn.point.x - x, drawn.point.y - y) <
+                    (half.length > 1 ? 0.001 : 0.1),
                   `${where}, step ${step}: ${x},${y} is not ${drawn.point.x},${drawn.point.y}`,
                 )
               })

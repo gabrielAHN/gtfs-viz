@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react"
+import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { BiCrosshair, BiMapPin, BiX } from "react-icons/bi"
 import MapContainer from "@/components/maps/MapContainer"
+import { OtherRoutesLegend, useOtherRoutes } from "@/components/maps/useOtherRoutes"
 import { fitBoundsToPoints } from "@/functions/mapComponent/fitBounds"
 import { useDuckDB } from "@/context/duckdb.client"
-import { fetchTripMapBounds } from "@/lib/duckdb/DataFetching/fetchRouteData"
+import { fetchRoutesOfTrips, fetchTripMapBounds } from "@/lib/duckdb/DataFetching/fetchRouteData"
 import { getEditableStopStatus, TRIP_LINE_COLORS } from "@/lib/tripUtils"
 import { MapSection } from "./Components/MapSection"
 import type { TripMapProps, StopPoint, Segment } from "./types"
@@ -36,7 +38,7 @@ export function TripMap({
   onToggleTripVisibility,
   offsetPaths,
 }: TripMapProps) {
-  const { conn } = useDuckDB() ?? {}
+  const { conn, hasShapes } = useDuckDB() ?? {}
   const [viewState, setViewState] = useState<any>(null)
   const [boundBox, setBoundBox] = useState<[number[], number[]] | undefined>()
   const [fitZoom, setFitZoom] = useState<number>(2)
@@ -307,6 +309,15 @@ export function TripMap({
     }
     return map
   }, [originalStops, editable, trips])
+
+  // A rerouted trip has another id on the map; its stop times have the one in the feed.
+  const tripIds = trips.map(({ trip, stopTimes }) => String(stopTimes[0]?.trip_id ?? trip.trip_id))
+  const { data: routeIds } = useQuery({
+    queryKey: ["fetchRoutesOfTrips", ...tripIds],
+    queryFn: () => fetchRoutesOfTrips(conn, tripIds),
+    enabled: !!conn && !!hasShapes,
+  })
+  const otherRoutes = useOtherRoutes({ routeIds, viewState })
 
   if (stopPoints.length === 0 && !externalPreview) {
     return (
@@ -673,8 +684,13 @@ export function TripMap({
           }
           clickPopup={popup}
           popupPosition="bottom-right"
-          showLegend={Boolean(legend)}
-          legendContent={legend}
+          showLegend={Boolean(legend) || otherRoutes.types.length > 0}
+          legendContent={
+            <div className="flex flex-col items-end gap-2">
+              {otherRoutes.types.length > 0 && <OtherRoutesLegend types={otherRoutes.types} />}
+              {legend}
+            </div>
+          }
         >
           <MapSection
             stopPoints={stopPoints}
@@ -712,6 +728,7 @@ export function TripMap({
             hiddenTripIndices={hiddenTripIndices}
             highlightedSegmentRange={highlightedSegmentRange}
             highlightedSegmentColor={highlightedSegmentColor}
+            backgroundLayers={otherRoutes.layers}
           />
         </MapContainer>
       </div>

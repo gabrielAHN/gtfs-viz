@@ -1,13 +1,9 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import DeckglMap from "@/components/maps/DeckglMap.lazy"
 import { ScatterplotLayer } from "@deck.gl/layers"
-import FannedPathLayer, { buildRouteShapePaths, fanMaxPxForZoom } from "./FannedPathLayer"
-import {
-  chooseRouteLabels,
-  createRouteLabelLayer,
-  routeLabelView,
-  type PlacedRouteLabel,
-} from "./routeLabelLayer"
+import FannedPathLayer, { fanMaxPxForZoom } from "./FannedPathLayer"
+import { buildRouteLines, routeTypeLineColor } from "./routeLines"
+import { useRouteLabels } from "./useRouteLabels"
 import {
   fanBundleRefFor,
   largestBundleIn,
@@ -16,8 +12,7 @@ import {
 } from "@gtfs-viz/lib/deckgl"
 import { createPointOutline } from "@/components/maps/MapOutlineHelpers"
 import { useThemeContext } from "@/context/theme.client"
-import { getRouteTypeColor } from "@/client/Routes/routeTypeColors"
-import { safeHexToRgb, withAlpha } from "@/components/colorUtil"
+import { withAlpha } from "@/components/colorUtil"
 
 const DEFAULT_VIEW_STATE = {
   longitude: -98.5795,
@@ -35,7 +30,6 @@ const DEFAULT_BOUND_BOX = [
 const SELECTED_ROUTE_GLOW = [250, 204, 21]
 const selectionSeparatorColor = (theme: string) =>
   theme === "dark" ? [255, 255, 255] : [15, 23, 42]
-const routeTypeLineColor = (route: any) => safeHexToRgb(getRouteTypeColor(route.route_type_name))
 
 const RAW_WIDTH_PX = 4
 const CASING_PX = 2
@@ -48,22 +42,6 @@ const withCasings = (rows: any[], heavy: boolean): any[] =>
     heavy && routeModeRank(row.route_type_name) !== 2 ? [row] : [{ ...row, casing: true }, row],
   )
 
-function buildChunkPaths(records: any[], routeLookup: Map<string, any>, cleaned: boolean): any[] {
-  const enriched = (Array.isArray(records) ? records : []).map((rec: any) => {
-    const route = routeLookup.get(String(rec?.route_id)) || rec || {}
-    return {
-      ...rec,
-      route_name: route.route_name || rec?.route_name,
-      route_color_hex: route.route_color_hex || rec?.route_color_hex,
-      route_text_color_hex: route.route_text_color_hex || rec?.route_text_color_hex,
-      route_type_name: route.route_type_name || rec?.route_type_name,
-    }
-  })
-  const out = buildRouteShapePaths(enriched, { cleaned })
-  out.sort((a: any, b: any) => routeModeRank(a.route_type_name) - routeModeRank(b.route_type_name))
-  return out
-}
-
 function MapSection({
   routes,
   shapeChunks,
@@ -75,6 +53,7 @@ function MapSection({
   ClickInfo,
   setClickInfo,
   onInteraction,
+  showLabels,
 }: any) {
   const { theme } = useThemeContext()
   const [HoverInfo, setHoverInfo] = useState<any>()
@@ -114,7 +93,7 @@ function MapSection({
       const cached = cache.get(chunk)
       if (cached && cached.cleaned === isCleaned && cached.lookup === routeLookup)
         return cached.paths
-      const built = buildChunkPaths(chunk, routeLookup, isCleaned)
+      const built = buildRouteLines(chunk, routeLookup, isCleaned)
       cache.set(chunk, { cleaned: isCleaned, lookup: routeLookup, paths: built })
       return built
     })
@@ -227,52 +206,16 @@ function MapSection({
   // Names on the lines when zoomed in, only while routes are separated: on raw shapes, names of
   // routes that share a street would all be on one line. While a route is selected the others are
   // faded, so only that one has its name.
-  const [, redraw] = useReducer((count: number) => count + 1, 0)
-  useEffect(() => {
-    // A larger window shows more of the map, but does not change `viewState`.
-    const onResize = () => redraw()
-    window.addEventListener("resize", onResize)
-    return () => window.removeEventListener("resize", onResize)
-  }, [])
-  const labelView = isCleaned ? routeLabelView(viewState) : null
-  const labelRows = selectedRouteId ? selectedPaths : linePaths
-  const labelsRef = useRef<PlacedRouteLabel[]>([])
-  const labels = useMemo(() => {
-    const placed = labelView
-      ? chooseRouteLabels({
-          ...labelView,
-          rows: labelRows,
-          lanes: {
-            fanZoom: labelView.zoom,
-            fanBundleRef,
-            fanMaxPx: fanMaxPxForZoom(labelView.zoom),
-          },
-          previous: labelsRef.current,
-        })
-      : []
-    labelsRef.current = placed
-    return placed
-  }, [
-    labelRows,
+  const labelLayer = useRouteLabels({
+    id: "routes-labels",
+    rows: selectedRouteId ? selectedPaths : linePaths,
+    shown: isCleaned && showLabels,
+    viewState,
+    zoom,
     fanBundleRef,
-    labelView?.zoom,
-    labelView?.longitude,
-    labelView?.latitude,
-    labelView?.width,
-    labelView?.height,
-  ])
-  const labelLayer = useMemo(
-    () =>
-      labels.length > 0
-        ? createRouteLabelLayer({
-            labels,
-            zoom,
-            lanes: { fanZoom, fanBundleRef, fanMaxPx },
-            getLineColor: routeTypeLineColor,
-          })
-        : null,
-    [labels, zoom, fanZoom, fanBundleRef, fanMaxPx],
-  )
+    getLineColor: routeTypeLineColor,
+    pickable: true,
+  })
 
   const drawRows: any[][] = useMemo(() => {
     if (paths.length === 0) return [stopPaths]

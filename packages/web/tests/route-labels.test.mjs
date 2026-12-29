@@ -421,10 +421,12 @@ test("a tag is drawn on its lane at the zoom of the map, in the color of its lin
   const [label] = place([row])
   const lanes = { fanZoom: 13, fanMaxPx: 24, fanBundleRef: 1 }
   const { props } = createRouteLabelLayer({
+    id: "labels",
     labels: [{ ...label, route_id: "1" }],
     zoom: 13,
     lanes,
     getLineColor: () => [59, 130, 246],
+    pickable: true,
   })
   const offset = [...routeLabelOffset(label, 13, lanes)]
   assert.notDeepEqual(offset, [...routeLabelOffset(label, ZOOM, LANES)])

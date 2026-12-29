@@ -104,6 +104,8 @@ interface MapSectionProps {
   hiddenTripIndices?: Set<number>
   highlightedSegmentRange?: { fromStopIdx: number; toStopIdx: number }
   highlightedSegmentColor?: [number, number, number, number]
+  /** Drawn under the trips. */
+  backgroundLayers: any[]
 }
 
 export function MapSection({
@@ -129,6 +131,7 @@ export function MapSection({
   hiddenTripIndices,
   highlightedSegmentRange,
   highlightedSegmentColor = DEFAULT_HIGHLIGHTED_SEGMENT_COLOR,
+  backgroundLayers,
 }: MapSectionProps) {
   const { theme } = useThemeContext()
   const isDraggingRef = useRef(false)
@@ -1155,13 +1158,14 @@ export function MapSection({
     zoomBucket,
     viewState?.zoom,
   ])
+  const mapLayers = useMemo(() => [...backgroundLayers, ...layers], [backgroundLayers, layers])
 
   return (
     <div className="h-full w-full">
       <DeckglMap
         viewState={viewState}
         setViewState={setViewState}
-        MapLayers={layers}
+        MapLayers={mapLayers}
         BoundBox={boundBox}
         MinZoom={Math.max(1, fitZoom - 2)}
         dragRotate={false}

@@ -147,7 +147,12 @@ export function NoticeMapPanel({ id, geometry, cacheKey, fill = false }: PanelPr
       state = "ready"
       ends = highlightEnds(data.highlightIds)
       notes.push(...data.notes)
-      body = <PreviewPointsMap preview={data} />
+      body = (
+        <PreviewPointsMap
+          preview={data}
+          shapeId={"shapeId" in geometry ? geometry.shapeId : undefined}
+        />
+      )
     }
   }
 

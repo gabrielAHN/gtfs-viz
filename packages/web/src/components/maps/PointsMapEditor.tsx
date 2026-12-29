@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { PathLayer, ScatterplotLayer } from "@deck.gl/layers"
 import DeckglMap from "@/components/maps/DeckglMap.lazy"
 import MapContainer from "@/components/maps/MapContainer"
+import { OtherRoutesLegend, useOtherRoutes } from "@/components/maps/useOtherRoutes"
 import { fitBoundsToPoints, DEFAULT_BOUNDS } from "@/functions/mapComponent/fitBounds"
 import { useDuckDB } from "@/context/duckdb.client"
 import { useThemeContext } from "@/context/theme.client"
@@ -13,6 +14,8 @@ export type MapPoint = { lat: number; lon: number }
 interface PointsMapEditorProps {
   points: MapPoint[]
   onUpdatePoints: (pts: MapPoint[]) => void
+  /** The route that the points are for. The map has the other routes behind it. */
+  routeId: string
   contextStops?: Array<{
     stop_id: string
     stop_name?: string
@@ -29,6 +32,7 @@ interface PointsMapEditorProps {
 export function PointsMapEditor({
   points,
   onUpdatePoints,
+  routeId,
   contextStops = [],
   originalPoints,
   height = "h-56",
@@ -194,6 +198,8 @@ export function PointsMapEditor({
     }
     return ls
   }, [points, selectedIdx, onUpdatePoints, theme, contextStops])
+  const otherRoutes = useOtherRoutes({ routeIds: [routeId], viewState })
+  const mapLayers = useMemo(() => [...otherRoutes.layers, ...layers], [otherRoutes.layers, layers])
 
   const handleClick = useCallback(
     (event: any) => {
@@ -291,12 +297,16 @@ export function PointsMapEditor({
         </div>
       )}
       <div className={`${height} rounded-md overflow-hidden border`}>
-        <MapContainer instructionText={instructionText || defaultInstruction}>
+        <MapContainer
+          instructionText={instructionText || defaultInstruction}
+          showLegend={otherRoutes.types.length > 0}
+          legendContent={<OtherRoutesLegend types={otherRoutes.types} />}
+        >
           <DeckglMap
             MinZoom={Math.max(1, fitZoom - 2)}
             dragRotate={false}
             maxPitch={0}
-            MapLayers={layers}
+            MapLayers={mapLayers}
             BoundBox={boundBox || DEFAULT_BOUNDS}
             BoundPadding={0.01}
             viewState={viewState}

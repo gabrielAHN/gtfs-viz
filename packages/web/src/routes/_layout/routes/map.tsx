@@ -15,15 +15,14 @@ import { getRouteTypeColor } from "@/client/Routes/routeTypeColors"
 import {
   fetchServiceRouteShapesData,
   fetchRouteShapePaths,
-  shapeRowsToPaths,
   fetchServiceRouteStopsData,
   fetchServiceRoutesData,
-  bandedRouteIds,
-  routeShapeLanesReady,
-  prepareRouteShapeLanes,
+  finishedRouteLanes,
+  layOutRouteLanes,
   finishRouteShapeBands,
 } from "@/lib/duckdb/DataFetching/fetchRouteData"
-import { parseRouteLineValue } from "@/components/forms/RouteLineInput/routeLine"
+import { drawnRouteShapes } from "@/client/Routes/AllRoutes/RoutesMap/Components/routeLines"
+import { useRouteLineOptions } from "@/components/maps/routeLineOptions"
 import { fetchStationsData } from "@/lib/duckdb/DataFetching/fetchGTFSData"
 import { mutationDeleteRouteFn } from "@/lib/duckdb/DataEditing/editRoutes"
 import { refreshRoutesTables } from "@/lib/extensions"
@@ -93,7 +92,7 @@ function RoutesMapPage() {
     state: false,
   })
   const [viewState, setViewState] = useState<any>()
-  const [cleanup, setCleanup] = useState(false)
+  const { separate } = useRouteLineOptions()
   const clearingSelectionRef = useRef(false)
 
   const routeId = search.routeId
@@ -153,6 +152,8 @@ function RoutesMapPage() {
   } | null>(null)
   const shapeChunkCacheRef = useRef<Map<string, any[]>>(new Map())
   const bandsAttemptedRef = useRef<Set<string>>(new Set())
+  // The routes whose lines are all on the map.
+  const drawnRoutesRef = useRef<string | null>(null)
   const interactionRef = useRef(0)
   const noteInteraction = useCallback(() => {
     interactionRef.current = performance.now()
@@ -161,6 +162,7 @@ function RoutesMapPage() {
   const routeTypeKey = (routeType || []).join("")
   useEffect(() => {
     if (!conn || !shouldFetchShapes) {
+      drawnRoutesRef.current = null
       setShapeChunks([])
       setShapeProgress(null)
       return
@@ -185,57 +187,8 @@ function RoutesMapPage() {
       chunks.push(ordered.slice(i, i + CHUNK_SIZE))
 
     ;(async () => {
-      setShapeProgress({
-        done: 0,
-        total: chunks.length,
-        phase: cleanup ? "Optimizing corridors…" : "Loading routes…",
-      })
-      let offset = false
-      let banded = new Set<string>()
-      if (cleanup) {
-        banded = await bandedRouteIds(conn)
-        if (cancelled) return
-        const attempted = bandsAttemptedRef.current
-        const needed = ordered.filter((id) => !banded.has(id) && !attempted.has(id))
-        if (needed.length > 0 && !(await routeShapeLanesReady(conn))) {
-          const ok = await prepareRouteShapeLanes(conn, (done, total) => {
-            if (!cancelled) setShapeProgress({ done, total, phase: "Optimizing corridors…" })
-          })
-          if (cancelled) return
-          offset = ok
-          if (ok) banded = new Set()
-        } else {
-          offset = true
-        }
-      }
       const cache = shapeChunkCacheRef.current
-      const phase = cleanup && offset ? "Optimizing route shapes…" : "Loading routes…"
-      if (cleanup && offset) setShapeProgress({ done: 0, total: chunks.length, phase })
-      const produce = async (i: number): Promise<any[]> => {
-        if (cleanup && offset) {
-          const attempted = bandsAttemptedRef.current
-          const missing = chunks[i].filter((id) => !banded.has(id) && !attempted.has(id))
-          if (missing.length > 0) {
-            try {
-              await finishRouteShapeBands(conn, missing)
-            } catch {}
-            if (cancelled) return []
-            missing.forEach((id) => attempted.add(id))
-          }
-        }
-        const key = `${offset ? "band" : "raw"}|${routeTypeKey}|${chunks[i].join(",")}`
-        let recs = cache.get(key)
-        if (!recs) {
-          try {
-            recs = await fetchRouteShapePaths(conn, chunks[i], { offset })
-          } catch {
-            recs = []
-          }
-          if (cancelled) return []
-          if (recs.length > 0) cache.set(key, recs)
-        }
-        return recs
-      }
+      const attempted = bandsAttemptedRef.current
       const QUIET_MS = 200
       const MAX_WAIT_MS = 2500
       const waitForQuiet = async () => {
@@ -248,16 +201,75 @@ function RoutesMapPage() {
           await new Promise((r) => setTimeout(r, Math.min(Math.max(QUIET_MS - since, 20) + 5, 120)))
         }
       }
-      let next: Promise<any[]> = produce(0)
-      for (let i = 0; i < chunks.length; i++) {
-        const recs = await next
+      // `finished` are the routes with finished separate lines, or null for the plain ones.
+      const drawLines = async (finished: Set<string> | null, keep = true) => {
+        const phase = finished ? "Optimizing route shapes…" : "Loading routes…"
+        // Lines of the same routes stay on the map until all of the new ones are there.
+        const swap = drawnRoutesRef.current === routeIdsKey
+        setShapeProgress({ done: 0, total: chunks.length, phase })
+        const produce = async (i: number): Promise<any[]> => {
+          if (finished) {
+            const missing = chunks[i].filter((id) => !finished.has(id) && !attempted.has(id))
+            if (missing.length > 0) {
+              try {
+                await finishRouteShapeBands(conn, missing)
+              } catch {}
+              if (cancelled) return []
+              missing.forEach((id) => attempted.add(id))
+            }
+          }
+          const key = `${finished ? "band" : "raw"}|${routeTypeKey}|${chunks[i].join(",")}`
+          let recs = cache.get(key)
+          if (!recs) {
+            try {
+              recs = await fetchRouteShapePaths(conn, chunks[i], { offset: finished !== null })
+            } catch {
+              recs = []
+            }
+            if (cancelled) return []
+            if (keep && recs.length > 0) cache.set(key, recs)
+          }
+          return recs
+        }
+        const all: any[][] = []
+        let next: Promise<any[]> = produce(0)
+        for (let i = 0; i < chunks.length; i++) {
+          const recs = await next
+          if (cancelled) return
+          next = i + 1 < chunks.length ? produce(i + 1) : Promise.resolve([])
+          all.push(recs)
+          const last = i === chunks.length - 1
+          if (!swap || last) {
+            await waitForQuiet()
+            if (cancelled) return
+            if (swap) setShapeChunks(all)
+            else setShapeChunks((prev) => (i === 0 ? [recs] : [...prev, recs]))
+          }
+          setShapeProgress({ done: i + 1, total: chunks.length, phase })
+        }
+        drawnRoutesRef.current = routeIdsKey
+      }
+
+      if (drawnRoutesRef.current !== routeIdsKey) drawnRoutesRef.current = null
+      if (!separate) {
+        await drawLines(null)
+      } else {
+        const phase = "Optimizing corridors…"
+        setShapeProgress({ done: 0, total: chunks.length, phase })
+        const needed = ordered.filter((id) => !attempted.has(id))
+        let finished = await finishedRouteLanes(conn, needed)
         if (cancelled) return
-        next = i + 1 < chunks.length ? produce(i + 1) : Promise.resolve([])
-        await waitForQuiet()
-        if (cancelled) return
-        const first = i === 0
-        setShapeChunks((prev) => (first ? [recs] : [...prev, recs]))
-        setShapeProgress({ done: i + 1, total: chunks.length, phase })
+        if (!finished) {
+          // This takes some seconds in a large feed. The map has the plain lines until then.
+          if (!drawnRoutesRef.current) await drawLines(null, false)
+          if (cancelled) return
+          setShapeProgress({ done: 0, total: chunks.length, phase })
+          finished = await layOutRouteLanes(conn, needed, (done, total) => {
+            if (!cancelled) setShapeProgress({ done, total, phase })
+          })
+          if (cancelled) return
+        }
+        if (finished) await drawLines(finished)
       }
       if (!cancelled) setShapeProgress(null)
     })().catch(() => {
@@ -266,7 +278,7 @@ function RoutesMapPage() {
     return () => {
       cancelled = true
     }
-  }, [conn, shouldFetchShapes, routeIdsKey, routeTypeKey, cleanup])
+  }, [conn, shouldFetchShapes, routeIdsKey, routeTypeKey, separate])
   const shapeRowsLoading = shapeProgress !== null && shapeChunks.length === 0
 
   const { data: stopRows = [] } = useQuery({
@@ -303,25 +315,7 @@ function RoutesMapPage() {
     staleTime: Infinity,
   })
 
-  const drawnShapeRows = useMemo(() => {
-    return filteredData.flatMap((route: any) => {
-      const points = parseRouteLineValue(route.shape_points_json)
-      return points.map((point, index) => ({
-        route_id: route.route_id,
-        route_name: route.route_name,
-        route_color_hex: route.route_color_hex,
-        route_text_color_hex: route.route_text_color_hex,
-        route_type_name: route.route_type_name,
-        shape_id: `drawn_${route.route_id}`,
-        shape_pt_lat: point.lat,
-        shape_pt_lon: point.lon,
-        shape_pt_sequence: index,
-        shape_dist_traveled: null,
-      }))
-    })
-  }, [filteredData])
-
-  const drawnShapePaths = useMemo(() => shapeRowsToPaths(drawnShapeRows), [drawnShapeRows])
+  const drawnShapePaths = useMemo(() => drawnRouteShapes(filteredData), [filteredData])
 
   const mapShapeChunks = useMemo(() => {
     if (drawnShapePaths.length === 0) return shapeChunks
@@ -573,8 +567,6 @@ function RoutesMapPage() {
                 routeIds={routeIds}
                 shapeChunks={mapShapeChunks}
                 stopRows={stopRows}
-                cleanup={cleanup}
-                setCleanup={setCleanup}
                 ClickInfo={ClickInfo}
                 setClickInfo={(route: any) => {
                   clearingSelectionRef.current = !route

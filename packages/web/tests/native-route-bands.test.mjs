@@ -357,3 +357,89 @@ test("valid CLI-precomputed bands survive absent web version metadata", async ()
     false,
   )
 })
+
+/** A database with the route line tables, where every query takes a moment. */
+const lineTables = (feedRoutes) => {
+  const tables = { lanes: [], bands: [], version: null }
+  const calls = []
+  const answer = (sql) => {
+    if (sql === "PRAGMA gtfs_route_cache_version") return [{ version: "v2-test-version" }]
+    if (/information_schema\.tables/.test(sql)) return [{ n: tables.version === null ? 0 : 1 }]
+    if (/SELECT version FROM RouteShapeMacroVersion/.test(sql)) return [{ version: tables.version }]
+    if (/INSERT INTO RouteShapeMacroVersion/.test(sql)) tables.version = "v2-test-version"
+    if (/DELETE FROM RouteShapeLanesTable(?! WHERE)|gtfs_reset_route_cache/.test(sql))
+      tables.lanes = []
+    if (/DELETE FROM RouteShapeBandsTable|gtfs_reset_route_cache/.test(sql)) tables.bands = []
+    if (/prepare_route_shape_lanes_rail/.test(sql)) tables.lanes.push(...feedRoutes)
+    if (/COUNT\(\*\) AS n FROM RouteShapeLanesTable/.test(sql)) return [{ n: tables.lanes.length }]
+    if (/INSERT INTO RouteShapeBandsTable/.test(sql))
+      tables.bands.push(
+        ...sql
+          .match(/\[(.*)\]/)[1]
+          .matchAll(/'([^']+)'/g)
+          .map((match) => match[1]),
+      )
+    if (/^\s*SELECT .*route_id.* FROM RouteShapeBandsTable/.test(sql))
+      return [...new Set(tables.bands)].map((route_id) => ({ route_id }))
+    return []
+  }
+  return {
+    tables,
+    calls,
+    async query(sql) {
+      calls.push(sql)
+      const rows = answer(sql)
+      await new Promise((resolve) => setTimeout(resolve, 1))
+      return result(rows)
+    },
+  }
+}
+
+test("maps that open together lay out the lanes and finish the lines once", async () => {
+  const conn = lineTables(["1", "2", "3"])
+  const steps = []
+  const open = async (routeIds) => {
+    const finished = await routeData.layOutRouteLanes(conn, ["1", "2", "3"], (done) =>
+      steps.push(done),
+    )
+    assert.ok(finished)
+    await routeData.finishRouteShapeBands(
+      conn,
+      routeIds.filter((id) => !finished.has(id)),
+    )
+  }
+  await Promise.all([open(["1", "2"]), open(["2", "3"]), open(["1", "2", "3"])])
+  assert.deepEqual(conn.tables.lanes, ["1", "2", "3"])
+  assert.deepEqual(conn.tables.bands.toSorted(), ["1", "2", "3"])
+  assert.deepEqual(steps, [1, 2, 3])
+
+  // The next map has nothing left to do.
+  const before = conn.calls.length
+  await open(["1", "2", "3"])
+  assert.ok(!conn.calls.slice(before).some((sql) => /INSERT|DELETE/.test(sql)))
+})
+
+test("a map knows whether separate lines need the lanes to be laid out first", async () => {
+  const conn = lineTables(["1", "2"])
+  assert.equal(await routeData.finishedRouteLanes(conn, ["1", "2"]), null)
+  await routeData.layOutRouteLanes(conn, ["1", "2"])
+  assert.deepEqual([...(await routeData.finishedRouteLanes(conn, ["1", "2"]))], [])
+  await routeData.finishRouteShapeBands(conn, ["1"])
+  assert.deepEqual([...(await routeData.finishedRouteLanes(conn, ["1", "2"]))], ["1"])
+})
+
+test("a map that fails does not stop the maps after it", async () => {
+  const conn = lineTables(["1"])
+  const broken = {
+    async query() {
+      throw new Error("Connection Error")
+    },
+  }
+  const [first, second] = await Promise.allSettled([
+    routeData.finishRouteShapeBands(broken, ["1"]),
+    routeData.layOutRouteLanes(conn, ["1"]),
+  ])
+  assert.equal(first.status, "rejected")
+  assert.deepEqual([...second.value], [])
+  assert.equal(await routeData.layOutRouteLanes(broken, ["1"]), null)
+})

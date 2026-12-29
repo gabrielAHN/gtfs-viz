@@ -82,6 +82,15 @@ const loadSpatial = async (conn: any): Promise<void> => {
   }
 }
 
+// Several maps fill the tables of the separated route lines. They take turns: two at once would insert
+// the same lines twice, or empty a table that the other one is reading.
+let lastTurn: Promise<unknown> = Promise.resolve()
+const inTurn = <T,>(work: () => Promise<T>): Promise<T> => {
+  const turn = lastTurn.then(work)
+  lastTurn = turn.catch(() => {})
+  return turn
+}
+
 const resetCleanupTables = async (conn: any): Promise<void> => {
   try {
     const [{ version: ROUTE_SHAPE_MACRO_VERSION }] = await executeQuery(
@@ -175,13 +184,43 @@ export const prepareRouteShapeLanes = async (
   }
 }
 
-export const finishRouteShapeBands = async (conn: any, routeIds: string[]): Promise<void> => {
-  if (routeIds.length === 0) return
-  await queryWithSpatial(
-    conn,
-    `INSERT INTO RouteShapeBandsTable SELECT * FROM finish_route_shape_bands(${routeIdListSql(routeIds)})`,
-  )
-}
+/** The routes whose separated lines are finished, or null if the lanes of the feed are not laid out. */
+export const finishedRouteLanes = (conn: any, routeIds: string[]): Promise<Set<string> | null> =>
+  inTurn(async () => {
+    const finished = await bandedRouteIds(conn)
+    if (routeIds.every((id) => finished.has(id))) return finished
+    return (await routeShapeLanesReady(conn)) ? finished : null
+  })
+
+/** Lays out the lanes of all routes if that is not done yet. Returns null if it is not possible. */
+export const layOutRouteLanes = (
+  conn: any,
+  routeIds: string[],
+  onStep?: (done: number, total: number) => void,
+): Promise<Set<string> | null> =>
+  inTurn(async () => {
+    const finished = await bandedRouteIds(conn)
+    if (routeIds.every((id) => finished.has(id))) return finished
+    if (await routeShapeLanesReady(conn)) return finished
+    return (await prepareRouteShapeLanes(conn, onStep)) ? new Set<string>() : null
+  })
+
+export const finishRouteShapeBands = (conn: any, routeIds: string[]): Promise<void> =>
+  inTurn(async () => {
+    if (routeIds.length === 0) return
+    const rows = await executeQuery(
+      conn,
+      `SELECT DISTINCT route_id FROM RouteShapeBandsTable
+       WHERE route_id IN (SELECT unnest(${routeIdListSql(routeIds)}))`,
+    )
+    const finished = new Set(rows.map((row: any) => String(row.route_id)))
+    const missing = routeIds.filter((id) => !finished.has(id))
+    if (missing.length === 0) return
+    await queryWithSpatial(
+      conn,
+      `INSERT INTO RouteShapeBandsTable SELECT * FROM finish_route_shape_bands(${routeIdListSql(missing)})`,
+    )
+  })
 
 export const fetchServiceRoutesData = async (conn: any) => {
   return executeQuery(conn, "SELECT * FROM RoutesTable")
@@ -1158,6 +1197,13 @@ export const fetchTripShapeBands = async (
   tripIds: string[],
 ): Promise<Record<string, ShapePathRecord>> => {
   if (!tripIds || tripIds.length === 0) return {}
+  return inTurn(() => layOutTripLanes(conn, tripIds))
+}
+
+const layOutTripLanes = async (
+  conn: any,
+  tripIds: string[],
+): Promise<Record<string, ShapePathRecord>> => {
   const prefixed = tripIds.map((id) => `trip:${id}`)
   try {
     await loadSpatial(conn)
@@ -1222,6 +1268,16 @@ export const fetchTripStationLineBands = async (
     ;(map[id] ??= []).push([lon, lat])
   }
   return map
+}
+
+export const fetchRoutesOfTrips = async (conn: any, tripIds: string[]): Promise<string[]> => {
+  if (tripIds.length === 0) return []
+  const rows = await executeQuery(
+    conn,
+    `SELECT DISTINCT route_id FROM TripsView
+     WHERE route_id IS NOT NULL AND trip_id IN (SELECT unnest(${routeIdListSql(tripIds)}))`,
+  )
+  return rows.map((row: any) => String(row.route_id))
 }
 
 // ─── Edit status queries ──────────────────────────────────────────

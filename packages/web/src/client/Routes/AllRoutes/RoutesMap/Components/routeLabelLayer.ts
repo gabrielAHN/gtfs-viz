@@ -163,18 +163,22 @@ export const readableOn = (rgb: number[]): number[] => {
 
 /** Tags with the names of routes, in the color of the line and turned along it. */
 export const createRouteLabelLayer = ({
+  id,
   labels,
   zoom,
   lanes,
   getLineColor,
+  pickable,
 }: {
+  id: string
   labels: PlacedRouteLabel[]
   zoom: number
   lanes: LaneView
   getLineColor: (row: any) => number[]
+  pickable: boolean
 }) =>
   new TextLayer<PlacedRouteLabel>({
-    id: "routes-labels",
+    id,
     data: labels,
     characterSet: "auto",
     fontFamily: FONT_FAMILY,
@@ -193,6 +197,8 @@ export const createRouteLabelLayer = ({
     _subLayerProps: { background: { type: RoundedTextBackground } },
     updateTriggers: {
       getPixelOffset: [zoom, lanes.fanZoom, lanes.fanBundleRef, lanes.fanMaxPx],
+      getColor: [getLineColor],
+      getBackgroundColor: [getLineColor],
     },
-    pickable: true,
+    pickable,
   })

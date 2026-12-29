@@ -5,6 +5,7 @@ import { PathLayer, ScatterplotLayer } from "@deck.gl/layers"
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form"
 import { Button } from "@/components/ui/button"
 import MapContainer from "@/components/maps/MapContainer"
+import { OtherRoutesLegend, useOtherRoutes } from "@/components/maps/useOtherRoutes"
 import DeckglMap from "@/components/maps/DeckglMap.lazy"
 import { fitBoundsToPoints, DEFAULT_BOUNDS } from "@/functions/mapComponent/fitBounds"
 import { parseRouteLineValue, serializeRouteLineValue } from "./routeLine"
@@ -350,6 +351,11 @@ function RouteLineInput({
     selectedPointIndex,
     theme,
   ])
+  const otherRoutes = useOtherRoutes({
+    routeIds: parts.route?.route_id ? [String(parts.route.route_id)] : [],
+    viewState: isMapVisible ? viewState : undefined,
+  })
+  const mapLayers = useMemo(() => [...otherRoutes.layers, ...layers], [otherRoutes.layers, layers])
 
   return (
     <FormField
@@ -449,12 +455,16 @@ function RouteLineInput({
               {isMapVisible && (
                 <div className="mt-3 h-72 w-full overflow-hidden rounded-md">
                   {viewState ? (
-                    <MapContainer instructionText="">
+                    <MapContainer
+                      instructionText=""
+                      showLegend={otherRoutes.types.length > 0}
+                      legendContent={<OtherRoutesLegend types={otherRoutes.types} />}
+                    >
                       <DeckglMap
                         MinZoom={3}
                         dragRotate={false}
                         maxPitch={0}
-                        MapLayers={layers}
+                        MapLayers={mapLayers}
                         BoundBox={boundBox}
                         viewState={viewState}
                         setViewState={setViewState}
