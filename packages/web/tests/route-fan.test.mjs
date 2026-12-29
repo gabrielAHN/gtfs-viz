@@ -51,9 +51,10 @@ const part = (name) => {
 // deck.gl's lengths are in units of the whole map at zoom 0, so a pixel is very little at street level.
 const UNIT = 2 ** -20
 /** One vertex of the shader's segment. Takes and returns pixels, but works in the units of the map. */
-const run = new Function(
-  "v",
-  `
+const runWith = (lanePart) =>
+  new Function(
+    "v",
+    `
   const { fanZoom, fanMaxPx, fanBundleRef, isEnd, instanceTypes, edge, turned } = v;
   const unit = ${UNIT}, halfWidth = v.halfWidth * unit;
   const [prevPosition, currPosition, nextPosition] = [v.prevPosition, v.currPosition, v.nextPosition].map(
@@ -71,14 +72,15 @@ const run = new Function(
   const clamp = (x, lo, hi) => min(hi, max(lo, x));
   const smoothstep = (e0, e1, x) => { const t = clamp((x - e0) / (e1 - e0), 0, 1); return t * t * (3 - 2 * t); };
   const project_pixel_size = (px) => px * unit, project_size = (meters) => meters * v.pixelsPerMeter * unit;
-  ${part("lane")}
+  ${lanePart}
   ${part("turn")}
   return {
     lane: { x: lateralX / unit, y: lateralY / unit }, gap: laneGap, taken: taken / unit, widthScale,
     point: { x: (currPosition.x + lateralX + turnX) / unit, y: (currPosition.y + lateralY + turnY) / unit },
   };
 `,
-)
+  )
+const run = runWith(part("lane"))
 const FULL = 20
 const at = (options) =>
   run({
@@ -133,6 +135,47 @@ for (const [routes, gap, cap] of [
     assert.ok(Math.abs(xs[0] + xs.at(-1)) < 0.001)
   })
 }
+test("a route keeps its lane up to both of its ends", () => {
+  // On a GPU the products here are not rounded alike, so the sine of no turn at all is not quite 0.
+  const sine = "inX * outY - inY * outX"
+  const lane = part("lane")
+  assert.ok(lane.includes(sine))
+  const street = {
+    prevPosition: { x: -300, y: 0 },
+    currPosition: { x: 0, y: 0 },
+    nextPosition: { x: 300, y: 0 },
+  }
+  for (const error of [0, 1e-8, -1e-8]) {
+    const rounded = runWith(lane.replace(sine, `${sine} + ${error}`))
+    for (const [isEnd, instanceTypes] of [
+      [1, 2],
+      [0, 1],
+      [1, 3],
+      [0, 3],
+      [1, 0],
+    ]) {
+      for (const slot of [-14, 14]) {
+        const { lane: at } = rounded({
+          ...street,
+          isEnd,
+          instanceTypes,
+          code: encodeFanCode(slot, 5000, 5, 7),
+          fanZoom: FULL,
+          fanMaxPx: 60,
+          fanBundleRef: 1,
+          edge: 1,
+          turned: 0,
+          halfWidth: 0,
+          pixelsPerMeter: 1,
+        })
+        assert.ok(
+          Math.abs(at.y - slot) < 0.001,
+          `isEnd ${isEnd}, type ${instanceTypes}, error ${error}: ${at.y} is not ${slot}`,
+        )
+      }
+    }
+  }
+})
 test("raw shapes and merged bundles stay on the street's line", () => {
   assert.equal(offset(fanCode.FAN_CODE_RAW, 1, 24), 0)
   assert.equal(Math.abs(offset(encodeFanCode(21, 5000, 7, 7), 0, 24)), 0)

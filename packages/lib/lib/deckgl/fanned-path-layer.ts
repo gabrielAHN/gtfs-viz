@@ -101,8 +101,10 @@ if (!billboard) {
 
   // Where the lane before the vertex meets the lane after it. If the route turns back they do not
   // meet nearby, and the vertex is halfway between their ends.
-  float turnCos = inX * outX + inY * outY;
-  float turnSin = inX * outY - inY * outX;
+  // At the ends there is no turn. Its sine would be a rounding error there, and take the lane away.
+  bool noTurn = inLength <= 0.0 || outLength <= 0.0;
+  float turnCos = noTurn ? 1.0 : inX * outX + inY * outY;
+  float turnSin = noTurn ? 0.0 : inX * outY - inY * outX;
   float sumPart = turnCos > -0.75 ? 0.5 * (before + after) / (1.0 + turnCos) : 0.25 * (before + after);
   float differencePart = 0.25 * (after - before);
   if (turnCos > -0.75) {
