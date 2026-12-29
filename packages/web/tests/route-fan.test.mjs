@@ -209,38 +209,73 @@ test("the names on the lines use the same lanes as the shader, also in turns", (
           for (const view of views) {
             const code = corner(before, after, routes, 7, room)
             const next = turnBy(degrees, outLength)
-            const drawn = at({
-              ...view,
-              code,
-              pixelsPerMeter,
-              prevPosition: { x: -inLength, y: 0 },
-              nextPosition: next,
-              // Where there is no segment before or after, the vertex is an end of the path.
-              isEnd: outLength > 0 ? 0 : 1,
-              instanceTypes: inLength > 0 ? (outLength > 0 ? 0 : 2) : 1,
-            })
             const joint = laneAtVertex(code, [inLength, 0], [next.x, next.y], pixelsPerMeter, view)
-            const [x, y] = joint.beside
             const where = `turn ${degrees}, legs ${inLength}/${outLength}, lanes ${before}/${after} of ${routes}, room ${room}, zoom ${view.fanZoom}`
-            assert.ok(
-              Math.hypot(drawn.lane.x - x, drawn.lane.y - y) < 0.001,
-              `${where}: ${x},${y} is not ${drawn.lane.x},${drawn.lane.y}`,
-            )
-            for (const size of ["taken", "radius"])
-              assert.ok(
-                Math.abs(drawn[size] - joint[size]) < 0.001,
-                `${where}: ${size} ${joint[size]} is not ${drawn[size]}`,
-              )
+            // Each of the two segments draws its half of the turn.
+            for (const [isEnd, half, length] of [
+              [1, joint.before, inLength],
+              [0, [...joint.after].reverse(), outLength],
+            ]) {
+              if (!length) continue
+              half.forEach(([x, y], step) => {
+                const drawn = at({
+                  ...view,
+                  code,
+                  pixelsPerMeter,
+                  prevPosition: { x: -inLength, y: 0 },
+                  nextPosition: next,
+                  isEnd,
+                  // Where there is no segment before or after, the vertex is an end of the path.
+                  instanceTypes: inLength > 0 ? (outLength > 0 ? 0 : 2) : 1,
+                  turned: half.length > 1 ? step / (half.length - 1) : 1,
+                })
+                const [besideX, besideY] = joint.beside
+                assert.ok(
+                  Math.hypot(drawn.lane.x - besideX, drawn.lane.y - besideY) < 0.001,
+                  `${where}: ${besideX},${besideY} is not ${drawn.lane.x},${drawn.lane.y}`,
+                )
+                // A turn that takes less than 0.1 px is left out.
+                assert.ok(
+                  Math.hypot(drawn.point.x - x, drawn.point.y - y) < (half.length > 1 ? 0.001 : 0.1),
+                  `${where}, step ${step}: ${x},${y} is not ${drawn.point.x},${drawn.point.y}`,
+                )
+              })
+            }
             compared++
           }
   assert.equal(compared, 12 * 5 * 5 * 3 * 4)
 })
-test("a name near a turn is on the round line that the shader draws", () => {
+/** Checks the names on one route against the line that the shader draws. Returns where they are. */
+const checkNames = ({ points, lanesAt, routes, width, from, to, where }) => {
   const { placeRouteLabels, routeLabelOffset } = load("../../lib/lib/deckgl/route-labels.ts")
   const zoom = 16
   const degreesPerPixel = 360 / (512 * 2 ** zoom)
   const lanes = { fanZoom: zoom, fanMaxPx: fanMaxPxForZoom(zoom), fanBundleRef: 1 }
-  const toLine = (x, y, line) => {
+  const last = points.length - 1
+  const fanCodes = new Float32Array(points.length * FAN_CODE_SIZE)
+  lanesAt.forEach((lane, i) => writeFanCode(fanCodes, i, lane, lane, routes, 5000, 7))
+  const line = []
+  for (let segment = 0; segment < last; segment++)
+    for (const isEnd of [0, 1]) {
+      const i = segment + isEnd
+      for (let step = 0; step <= 32; step++)
+        line.push(
+          at({
+            ...lanes,
+            code: fanCodes.subarray(i * FAN_CODE_SIZE, (i + 1) * FAN_CODE_SIZE),
+            isEnd,
+            instanceTypes: (segment === 0 ? 1 : 0) + (segment === last - 1 ? 2 : 0),
+            turned: isEnd ? step / 32 : 1 - step / 32,
+            prevPosition: points[Math.max(i - 1, 0)],
+            currPosition: points[i],
+            nextPosition: points[Math.min(i + 1, last)],
+            beyondPosition: isEnd
+              ? points[Math.max(segment - 1, 0)]
+              : points[Math.min(segment + 2, last)],
+          }).point,
+        )
+    }
+  const toLine = (x, y) => {
     let nearest = Infinity
     for (let i = 0; i + 1 < line.length; i++) {
       const [a, dx, dy] = [line[i], line[i + 1].x - line[i].x, line[i + 1].y - line[i].y]
@@ -250,69 +285,95 @@ test("a name near a turn is on the round line that the shader draws", () => {
     }
     return nearest
   }
+  const path = Float64Array.from(
+    points.flatMap(({ x, y }) => [x, y]),
+    (px) => px * degreesPerPixel,
+  )
+  const places = []
+  // Many views, so that many places are tried.
+  for (let west = from; west < to; west += 12) {
+    const labels = placeRouteLabels({
+      rows: [{ path, fanCodes }],
+      getKey: () => "7",
+      getText: () => "7",
+      getWidth: () => width,
+      height: 15,
+      zoom,
+      bounds: [west, -2000, west + 200, 2000].map((px) => px * degreesPerPixel),
+      lanes,
+    })
+    for (const label of labels) {
+      const [right, down] = routeLabelOffset(label, zoom, lanes)
+      const x = label.position[0] / degreesPerPixel + right
+      const y = label.position[1] / degreesPerPixel - down
+      const angle = (label.angle * Math.PI) / 180
+      const off = toLine(x, y)
+      assert.ok(off < 0.5, `${where}, at ${x} ${y}: ${off} px beside the line`)
+      for (const end of [-width / 2, width / 2]) {
+        const endOff = toLine(x + end * Math.cos(angle), y + end * Math.sin(angle))
+        assert.ok(endOff < 2.1, `${where}, at ${x} ${y}: an end is ${endOff} px beside the line`)
+      }
+      places.push({ x, y })
+    }
+  }
+  return places
+}
+test("a name near a turn is on the round line that the shader draws", () => {
   let nearTurns = 0
   for (const routes of [1, 3, 5, 7, 12])
     for (const lane of [-(routes - 1) / 2, 0, (routes - 1) / 2])
       for (const degrees of [4, 15, 30, 60, 90, 110, 130, 150, 175, -45, -130])
         for (const width of [22, 45, 150]) {
           const turned = turnBy(degrees, 400)
-          const points = [
-            { x: 0, y: 0 },
-            { x: 400, y: 0 },
-            { x: 400 + turned.x, y: turned.y },
-          ]
-          const fanCodes = new Float32Array(3 * FAN_CODE_SIZE)
-          points.forEach((_, i) => writeFanCode(fanCodes, i, lane, lane, routes, 5000, 7))
-          const vertex = (i, isEnd, turnedBy) =>
-            at({
-              ...lanes,
-              code: fanCodes.subarray(i * FAN_CODE_SIZE, (i + 1) * FAN_CODE_SIZE),
-              isEnd,
-              instanceTypes: isEnd ? (i === 2 ? 2 : 1) : i === 0 ? 1 : 2,
-              turned: turnedBy,
-              prevPosition: points[Math.max(i - 1, 0)],
-              currPosition: points[i],
-              nextPosition: points[Math.min(i + 1, 2)],
-            }).point
-          const steps = Array.from({ length: 33 }, (_, i) => i / 32)
-          const line = [
-            vertex(0, 0, 0),
-            ...steps.map((step) => vertex(1, 1, step)),
-            ...steps.map((step) => vertex(1, 0, 1 - step)),
-            vertex(2, 1, 0),
-          ]
-          const path = Float64Array.from(
-            points.flatMap(({ x, y }) => [x, y]),
-            (px) => px * degreesPerPixel,
-          )
-          // Many views, so that many places are tried.
-          for (let west = 200; west < 420; west += 12) {
-            const labels = placeRouteLabels({
-              rows: [{ path, fanCodes }],
-              getKey: () => "7",
-              getText: () => "7",
-              getWidth: () => width,
-              height: 15,
-              zoom,
-              bounds: [west, -2000, west + 200, 2000].map((px) => px * degreesPerPixel),
-              lanes,
-            })
-            for (const label of labels) {
-              const [right, down] = routeLabelOffset(label, zoom, lanes)
-              const x = label.position[0] / degreesPerPixel + right
-              const y = label.position[1] / degreesPerPixel - down
-              const angle = (label.angle * Math.PI) / 180
-              const where = `lane ${lane} of ${routes}, turn ${degrees}, width ${width}, at ${x} ${y}`
-              const off = toLine(x, y, line)
-              assert.ok(off < 1.5, `${where}: ${off} px beside the line`)
-              for (const end of [-width / 2, width / 2]) {
-                const endOff = toLine(x + end * Math.cos(angle), y + end * Math.sin(angle), line)
-                assert.ok(endOff < 3, `${where}: an end is ${endOff} px beside the line`)
-              }
-              if (Math.hypot(x - 400, y) < width / 2 + 60) nearTurns++
+          const places = checkNames({
+            points: [
+              { x: 0, y: 0 },
+              { x: 400, y: 0 },
+              { x: 400 + turned.x, y: turned.y },
+            ],
+            lanesAt: [lane, lane, lane],
+            routes,
+            width,
+            from: 200,
+            to: 420,
+            where: `lane ${lane} of ${routes}, turn ${degrees}, width ${width}`,
+          })
+          nearTurns += places.filter(({ x, y }) => Math.hypot(x - 400, y) < width / 2 + 60).length
+        }
+  assert.ok(nearTurns > 500, `${nearTurns} names near turns`)
+})
+test("a name is on the line where a route changes lanes just before or after a turn", () => {
+  let nearTurns = 0
+  for (const routes of [5, 7, 12])
+    for (const side of [-1, 1])
+      for (const change of [20, 40, 80, 140])
+        for (const degrees of [30, 60, 90, 120, -60, -90])
+          for (const width of [20, 50]) {
+            const out = (side * (routes - 1)) / 2
+            const [near, far] = [turnBy(degrees, change), turnBy(degrees, 400)]
+            const points = [
+              { x: 0, y: 0 },
+              { x: 400 - change, y: 0 },
+              { x: 400, y: 0 },
+              { x: 400 + near.x, y: near.y },
+              { x: 400 + far.x, y: far.y },
+            ]
+            for (const lanesAt of [
+              [out, out, -out, -out, -out],
+              [out, out, out, -out, -out],
+            ]) {
+              const places = checkNames({
+                points,
+                lanesAt,
+                routes,
+                width,
+                from: 200,
+                to: 420,
+                where: `lanes ${lanesAt} of ${routes}, ${change} px from turn ${degrees}, width ${width}`,
+              })
+              nearTurns += places.filter(({ x, y }) => Math.hypot(x - 400, y) < change + 30).length
             }
           }
-        }
   assert.ok(nearTurns > 500, `${nearTurns} names near turns`)
 })
 test("raw shapes and merged bundles stay on the street's line", () => {

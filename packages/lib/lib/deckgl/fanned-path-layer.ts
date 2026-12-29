@@ -1,7 +1,7 @@
 import { FAN_CODE_GAP_STEP, FAN_CODE_RAW, FAN_CODE_SIZE } from "./fan-code.js"
 
 /** Pieces in each half of a round turn. */
-const TURN_STEPS = 4
+export const TURN_STEPS = 4
 
 /** deck.gl's own shape of a path segment: a quad and two corners. */
 const SHARP_SEGMENT = {

@@ -1,5 +1,5 @@
 import { FAN_CODE_GAP_STEP, FAN_CODE_SIZE } from "./fan-code.js"
-import { FAN_LAYER_DEFAULT_PROPS } from "./fanned-path-layer.js"
+import { FAN_LAYER_DEFAULT_PROPS, TURN_STEPS } from "./fanned-path-layer.js"
 
 /** Pixels of the whole map at zoom 0. Lines here are in these, x to the east and y to the north. */
 const WORLD = 512
@@ -85,21 +85,21 @@ const lanePx = (lane: number, laneGap: number, openLanes: number, reach: number)
   )
 
 type Joint = {
-  /** Pixels from the vertex to the east and to the north. */
+  /** Where the lane before the vertex meets the lane after it: pixels from the vertex, east and north. */
   beside: Vector
-  /** The line leaves the straight one to the joint this many pixels before it, */
-  taken: number
-  /** and goes round with this radius, to be straight again as far behind it. */
-  radius: number
+  /** The line as it is drawn, up to the middle of the turn and from there on. */
+  before: Vector[]
+  after: Vector[]
 }
 
-const NO_JOINT: Joint = { beside: [0, 0], taken: 0, radius: 0 }
+const NO_JOINT: Joint = { beside: [0, 0], before: [[0, 0]], after: [[0, 0]] }
 
 /**
  * Where a lane passes a vertex, and how it turns there. `code` is the vertex's fan code, `into` and `out`
  * are the pixels from the vertex before and to the next one, zero at the ends of a path. The same as the
  * shader's parts `lane` and `turn` in fanned-path-layer.ts, which explain it; a test compares them. The
- * shader draws a straight line between two joints, with round turns, for lines up to 16 pixels wide.
+ * shader draws a straight line from the end of one turn to the start of the next one. Turns are for lines
+ * up to 16 pixels wide.
  */
 export const laneAtVertex = (
   code: ArrayLike<number>,
@@ -161,7 +161,7 @@ export const laneAtVertex = (
   if (differenceKept !== differenceAlong) difference *= differenceKept / differenceAlong
   const x = -sum * (inY + outY) - difference * (outY - inY)
   const y = sum * (inX + outX) + difference * (outX - inX)
-  if (noTurn) return { beside: [x, y], taken: 0, radius: 0 }
+  const beside: Vector = [x, y]
 
   // Lanes that turn together share the centre of the turn, so the outer ones turn wide.
   const tanHalf =
@@ -169,15 +169,30 @@ export const laneAtVertex = (
       ? Math.abs(turnSin) / (1 + turnCos)
       : (1 - turnCos) / Math.max(Math.abs(turnSin), 0.001)
   const nest = back ? 0 : Math.min(reach, Math.min(halfLanes, 3) * laneGap)
-  const outwards = nest - 0.5 * (turnSin < 0 ? -1 : 1) * (before + after)
-  const radius = 8 + clamp(outwards, 0, 2 * nest)
+  const leftwards = turnSin < 0 ? -1 : 1
+  const widest = 8 + clamp(nest - 0.5 * leftwards * (before + after), 0, 2 * nest)
   const spaceBefore = 0.5 * inLength + x * inX + y * inY
   const spaceAfter = 0.5 * outLength - x * outX - y * outY
+  // The line leaves the lane this many pixels before the place where the two lanes meet.
   const taken = Math.min(
-    radius * Math.min(tanHalf, 3.5 / Math.max(tanHalf, 0.001)),
+    widest * Math.min(tanHalf, 3.5 / Math.max(tanHalf, 0.001)),
     Math.max(Math.min(spaceBefore, spaceAfter), 0),
   )
-  return { beside: [x, y], taken, radius: taken / Math.max(tanHalf, 0.001) }
+  if (noTurn || taken < 0.1) return { beside, before: [beside], after: [beside] }
+
+  const radius = taken / Math.max(tanHalf, 0.001)
+  const halfTurn = 0.5 * Math.atan2(Math.abs(turnSin), turnCos)
+  // A turn that cuts off next to nothing of the corner needs no more than its middle.
+  const steps = Math.hypot(radius, taken) - radius < 0.25 ? 1 : TURN_STEPS
+  const joint = { beside, before: [] as Vector[], after: [] as Vector[] }
+  for (let step = 0; step <= steps; step++) {
+    const angle = (halfTurn * step) / steps
+    const along = taken - radius * Math.sin(angle)
+    const across = leftwards * radius * (1 - Math.cos(angle))
+    joint.before.push([x - inX * along - inY * across, y - inY * along + inX * across])
+    joint.after.unshift([x + outX * along - outY * across, y + outY * along + outX * across])
+  }
+  return joint
 }
 
 type Line = {
@@ -213,10 +228,6 @@ const lineOf = (path: Float64Array): Line => {
   return line
 }
 
-/** Pixels from the straight line to the joint to the round one, so many pixels after they part. */
-const besideTurn = (radius: number, after: number): number =>
-  after > 0 ? Math.hypot(radius, after) - radius : 0
-
 const jointOf = (row: LabelRow, vertex: number, scale: number, lanes?: LaneView): Joint => {
   const codes = row.fanCodes
   const { x, y } = lineOf(row.path)
@@ -235,15 +246,42 @@ const jointOf = (row: LabelRow, vertex: number, scale: number, lanes?: LaneView)
   )
 }
 
+/**
+ * Follows the drawn line of a segment up to a part of the street. Returns that point, and which point of
+ * the line comes next.
+ */
+const pointOnLane = (lane: Vector[], from: Vector, to: Vector, part: number) => {
+  const [dx, dy] = [to[0] - from[0], to[1] - from[1]]
+  const along = ([x, y]: Vector) => (x - from[0]) * dx + (y - from[1]) * dy
+  const target = part * (dx * dx + dy * dy)
+  let next = 1
+  while (next < lane.length - 1 && along(lane[next]) < target) next++
+  const [a, b] = [lane[next - 1], lane[next]]
+  const long = along(b) - along(a)
+  const t = long > 0 ? clamp((target - along(a)) / long, 0, 1) : 0
+  return { x: mix(a[0], b[0], t), y: mix(a[1], b[1], t), next }
+}
+
+/** The drawn line of a segment from its joints: from the middle of one turn to the middle of the next. */
+const laneBetween = (from: Vector, start: Joint, to: Vector, end: Joint): Vector[] => [
+  ...start.after.map(([x, y]): Vector => [from[0] + x, from[1] + y]),
+  ...end.before.map(([x, y]): Vector => [to[0] + x, to[1] + y]),
+]
+
 /** From a label's `position` to its place on the route's own lane: pixels to the right and down. */
 export const routeLabelOffset = (
   { row, segment, part }: RouteLabel,
   zoom: number,
   lanes?: LaneView,
 ): [number, number] => {
-  const from = jointOf(row, segment, 2 ** zoom, lanes).beside
-  const to = jointOf(row, segment + 1, 2 ** zoom, lanes).beside
-  return [mix(from[0], to[0], part), -mix(from[1], to[1], part)]
+  const scale = 2 ** zoom
+  const { x, y } = lineOf(row.path)
+  const from: Vector = [0, 0]
+  const to: Vector = [(x[segment + 1] - x[segment]) * scale, (y[segment + 1] - y[segment]) * scale]
+  const start = jointOf(row, segment, scale, lanes)
+  const end = jointOf(row, segment + 1, scale, lanes)
+  const place = pointOnLane(laneBetween(from, start, to, end), from, to, part)
+  return [place.x - part * to[0], part * to[1] - place.y]
 }
 
 /** A label on the screen: its middle, the direction it runs in, half its length and half its height. */
@@ -310,66 +348,76 @@ export function placeRouteLabels<R extends LabelRow>({
   const cells = new Map<number, Box[]>()
   const ofRoute = new Map<string, { x: number; y: number }[]>()
 
-  // The joints of the lanes, in pixels. Many places are tried on the same few joints.
-  type Pass = { x: number; y: number; taken: number; radius: number }
-  const passes = new Map<R, Pass[]>()
-  const passAt = (row: R, vertex: number): Pass => {
-    let known = passes.get(row)
-    if (!known) passes.set(row, (known = []))
-    let pass = known[vertex]
-    if (!pass) {
-      const { x, y } = lineOf(row.path)
-      const { beside, taken, radius } = jointOf(row, vertex, scale, lanes)
-      pass = { x: x[vertex] * scale + beside[0], y: y[vertex] * scale + beside[1], taken, radius }
-      known[vertex] = pass
-    }
-    return pass
+  // The joints and the drawn lines, in pixels. Many places are tried on the same few segments.
+  const known = new Map<R, { joints: Joint[]; lanes: Vector[][] }>()
+  const vertexAt = (row: R, vertex: number): Vector => {
+    const { x, y } = lineOf(row.path)
+    return [x[vertex] * scale, y[vertex] * scale]
   }
-  const lanePoint = (row: R, segment: number, part: number): Vector => {
-    const from = passAt(row, segment)
-    const to = passAt(row, segment + 1)
-    return [mix(from.x, to.x, part), mix(from.y, to.y, part)]
+  const laneOf = (row: R, segment: number): Vector[] => {
+    let drawn = known.get(row)
+    if (!drawn) known.set(row, (drawn = { joints: [], lanes: [] }))
+    const { joints } = drawn
+    const start = (joints[segment] ??= jointOf(row, segment, scale, lanes))
+    const end = (joints[segment + 1] ??= jointOf(row, segment + 1, scale, lanes))
+    return (drawn.lanes[segment] ??= laneBetween(
+      vertexAt(row, segment),
+      start,
+      vertexAt(row, segment + 1),
+      end,
+    ))
   }
+  const placeOn = (row: R, segment: number, part: number) =>
+    pointOnLane(laneOf(row, segment), vertexAt(row, segment), vertexAt(row, segment + 1), part)
 
-  /**
-   * Follows the lane for some pixels from a point between two joints. Returns where that ends and the
-   * joints on the way, or null at the end of the path and where the lane is already in a turn.
-   */
-  const follow = (row: R, from: Vector, next: number, step: 1 | -1, length: number) => {
-    const count = lineOf(row.path).x.length
-    const joints: Pass[] = []
-    let [x, y] = from
+  /** The points of the drawn line for so many pixels from a place, or null if the path ends before. */
+  const follow = (
+    row: R,
+    from: number,
+    place: { x: number; y: number; next: number },
+    step: 1 | -1,
+    length: number,
+  ): Vector[] | null => {
+    const last = lineOf(row.path).x.length - 2
+    const passed: Vector[] = []
+    let { x, y } = place
     let left = length
-    for (let i = next; i >= 0 && i < count; i += step) {
-      const joint = passAt(row, i)
-      const long = Math.hypot(joint.x - x, joint.y - y)
-      if (long >= left) {
-        if (besideTurn(joint.radius, joint.taken - (long - left)) > BEND_PX) return null
-        const part = long > 0 ? left / long : 0
-        return { x: mix(x, joint.x, part), y: mix(y, joint.y, part), joints }
+    let i = step > 0 ? place.next : place.next - 1
+    for (let segment = from; segment >= 0 && segment <= last; segment += step) {
+      const lane = laneOf(row, segment)
+      if (segment !== from) i = step > 0 ? 0 : lane.length - 1
+      for (; i >= 0 && i < lane.length; i += step) {
+        const [toX, toY] = lane[i]
+        const long = Math.hypot(toX - x, toY - y)
+        if (long >= left) {
+          const part = long > 0 ? left / long : 0
+          passed.push([mix(x, toX, part), mix(y, toY, part)])
+          return passed
+        }
+        passed.push(lane[i])
+        left -= long
+        x = toX
+        y = toY
       }
-      // A turn takes some of the line on both of its sides, even when it is close to the label's end.
-      if (besideTurn(joint.radius, joint.taken) > BEND_PX) return null
-      joints.push(joint)
-      left -= long
-      ;({ x, y } = joint)
     }
     return null
   }
 
   /** The direction of the lane around a place, or null if a label of this length does not fit there. */
-  const straight = (row: R, segment: number, part: number, half: number) => {
-    const middle = lanePoint(row, segment, part)
-    const start = follow(row, middle, segment, -1, half + CLEAR_ACROSS_PX)
-    const end = start && follow(row, middle, segment + 1, 1, half + CLEAR_ACROSS_PX)
+  const straight = (row: R, segment: number, place: ReturnType<typeof placeOn>, half: number) => {
+    const start = follow(row, segment, place, -1, half + CLEAR_ACROSS_PX)
+    const end = start && follow(row, segment, place, 1, half + CLEAR_ACROSS_PX)
     if (!end) return null
-    const chord = Math.hypot(end.x - start.x, end.y - start.y)
+    const [fromX, fromY] = start[start.length - 1]
+    const [toX, toY] = end[end.length - 1]
+    const chord = Math.hypot(toX - fromX, toY - fromY)
     if (chord < 2 * half) return null
-    const cos = (end.x - start.x) / chord
-    const sin = (end.y - start.y) / chord
-    // Of the straight lines between the joints, no part is farther off the chord than a joint.
-    const bends = ({ x, y }: Pass) => Math.abs((y - start.y) * cos - (x - start.x) * sin) > BEND_PX
-    if (start.joints.some(bends) || end.joints.some(bends)) return null
+    const cos = (toX - fromX) / chord
+    const sin = (toY - fromY) / chord
+    // Between these points the line is straight, so no part of it is farther off the label than they are.
+    const bends = ([x, y]: Vector) =>
+      Math.abs((y - place.y) * cos - (x - place.x) * sin) > BEND_PX
+    if (start.some(bends) || end.some(bends)) return null
     // Lines that are almost upright all read upwards, or labels side by side would face both ways.
     const upsideDown = cos < -UPRIGHT || (cos < UPRIGHT && sin < 0)
     return upsideDown ? { cos: -cos, sin: -sin } : { cos, sin }
@@ -405,13 +453,14 @@ export function placeRouteLabels<R extends LabelRow>({
   const tryPlace = (row: R, segment: number, part: number, repeat: number): boolean => {
     const text = getText(row)
     if (!text) return false
-    const [x, y] = lanePoint(row, segment, part)
+    const place = placeOn(row, segment, part)
+    const { x, y } = place
     const key = getKey(row)
     const same = ofRoute.get(key) ?? []
     if (same.some((other) => Math.hypot(other.x - x, other.y - y) < repeat)) return false
     if (isTaken(x, y)) return false
     const half = getWidth(text) / 2
-    const direction = straight(row, segment, part, half)
+    const direction = straight(row, segment, place, half)
     if (!direction) return false
     const box: Box = {
       x,
@@ -440,9 +489,9 @@ export function placeRouteLabels<R extends LabelRow>({
     return true
   }
 
-  const known = new Set(rows)
+  const present = new Set(rows)
   for (const { row, segment, part } of previous) {
-    if (!known.has(row)) continue
+    if (!present.has(row)) continue
     const seen = partInView(lineOf(row.path), segment, view)
     if (seen && part >= seen[0] && part <= seen[1]) {
       tryPlace(row, segment, part, REPEAT_PX * KEEP_REPEAT)
