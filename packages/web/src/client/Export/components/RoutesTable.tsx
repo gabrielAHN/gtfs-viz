@@ -1,7 +1,6 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from "react"
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import { useRouter } from "@tanstack/react-router"
-import { PathLayer } from "@deck.gl/layers"
 import { useDuckDB } from "@/context/duckdb.client"
 import { logger } from "@/lib/logger"
 import { Button } from "@/components/ui/button"
@@ -18,6 +17,7 @@ import { mutationExportFn } from "@/lib/duckdb/DataEditing/editingFn"
 import { refreshRoutesTables } from "@/lib/extensions"
 import { parseRouteLineValue } from "@/components/forms/RouteLineInput/routeLine"
 import MapContainer from "@/components/maps/MapContainer"
+import { outlinedLine } from "@/components/maps/outlinedLine"
 import RouteLineSwitches from "@/components/maps/RouteLineSwitches"
 import { useOtherRoutes } from "@/components/maps/useOtherRoutes"
 import DeckglMap from "@/components/maps/DeckglMap.lazy"
@@ -55,19 +55,12 @@ function ShapeMiniMap({
 
   const layers = useMemo(() => {
     if (points.length < 2) return []
-    return [
-      new PathLayer({
-        id: `shape-compare-${label}`,
-        data: [{ path: points.map((p) => [p.lon, p.lat]) }],
-        getPath: (d: any) => d.path,
-        getColor: color,
-        getWidth: 4,
-        widthUnits: "pixels" as const,
-        capRounded: true,
-        jointRounded: true,
-        pickable: false,
-      }),
-    ]
+    return outlinedLine({
+      id: `shape-compare-${label}`,
+      path: points.map((p) => [p.lon, p.lat]),
+      color,
+      width: 4,
+    })
   }, [points, color, label])
   const otherRoutes = useOtherRoutes({
     routeIds: [routeId],

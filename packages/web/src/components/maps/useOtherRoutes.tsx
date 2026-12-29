@@ -19,7 +19,7 @@ const RAW_WIDTH_PX = 3
 const NONE: any[] = []
 
 // How much of a line's color is left; the rest is the color of the map.
-const STRENGTH = 0.5
+const STRENGTH = 0.4
 const MAP_COLORS = { dark: [15, 20, 30], light: [249, 250, 252] }
 
 /**

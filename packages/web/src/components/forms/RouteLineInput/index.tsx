@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useFormContext } from "react-hook-form"
 import { BiHide, BiMap, BiReset, BiTrash, BiUndo } from "react-icons/bi"
-import { PathLayer, ScatterplotLayer } from "@deck.gl/layers"
+import { ScatterplotLayer } from "@deck.gl/layers"
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form"
 import { Button } from "@/components/ui/button"
 import MapContainer from "@/components/maps/MapContainer"
+import { outlinedLine } from "@/components/maps/outlinedLine"
 import { OtherRoutesLegend, useOtherRoutes } from "@/components/maps/useOtherRoutes"
 import DeckglMap from "@/components/maps/DeckglMap.lazy"
 import { fitBoundsToPoints, DEFAULT_BOUNDS } from "@/functions/mapComponent/fitBounds"
@@ -287,21 +288,11 @@ function RouteLineInput({
         .filter(([lon, lat]) => Number.isFinite(lon) && Number.isFinite(lat))
       if (pathCoords.length > 1)
         nextLayers.push(
-          new PathLayer({
+          ...outlinedLine({
             id: "route-line-drawn-path",
-            data: [{ path: pathCoords }],
-            getPath: (row: any) => row.path,
-            getColor: [lineColor[0] || 79, lineColor[1] || 70, lineColor[2] || 229, 255] as [
-              number,
-              number,
-              number,
-              number,
-            ],
-            getWidth: 5,
-            widthUnits: "pixels" as const,
-            capRounded: true,
-            jointRounded: true,
-            pickable: false,
+            path: pathCoords,
+            color: lineColor,
+            width: 5,
           }),
         )
     }
