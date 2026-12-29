@@ -208,9 +208,10 @@ test("a route without lanes has its plain line among the separate ones", async (
   const rowsOf = (sql) => {
     const separate = /RouteShapeBandsTable/.test(sql)
     asked.push([separate ? "separate" : "plain", [...sql.matchAll(/'(\w+)'/g)].map((m) => m[1])])
-    return separate
+    if (!separate) return [line("new")]
+    return /'A'/.test(sql)
       ? [line("A", { band_count: 2, slots: [0, 0], turn_radii: [9, 9], band_counts: [2, 2] })]
-      : [line("new")]
+      : []
   }
   const originalFetch = globalThis.fetch
   globalThis.fetch = async (_url, { body }) => {
@@ -241,7 +242,11 @@ test("a route without lanes has its plain line among the separate ones", async (
       ["A"],
       "the separate lines stay without the plain ones",
     )
-    await assert.rejects(routeData.fetchRouteShapePaths(conn, ["new"]), /Out of Memory/)
+    // With no separate lines to keep, the error is not hidden.
+    await assert.rejects(
+      routeData.fetchRouteShapePaths(conn, ["new"], { offset: true }),
+      /Out of Memory/,
+    )
   } finally {
     globalThis.fetch = originalFetch
   }
