@@ -224,9 +224,10 @@ function MapSection({
       ? pathsByRoute.get(hoverRouteId) || EMPTY
       : EMPTY
 
-  // Names on the lines when zoomed in. While a route is selected the others are faded, so only that
-  // one has its name.
-  const labelView = routeLabelView(viewState)
+  // Names on the lines when zoomed in, only while routes are separated: on raw shapes, names of
+  // routes that share a street would all be on one line. While a route is selected the others are
+  // faded, so only that one has its name.
+  const labelView = isCleaned ? routeLabelView(viewState) : null
   const labelRows = selectedRouteId ? selectedPaths : linePaths
   const labelsRef = useRef<PlacedRouteLabel[]>([])
   const labels = useMemo(() => {
@@ -235,7 +236,7 @@ function MapSection({
           ...labelView,
           rows: labelRows,
           lanes: {
-            fanZoom: isCleaned ? labelView.zoom : 0,
+            fanZoom: labelView.zoom,
             fanBundleRef,
             fanMaxPx: fanMaxPxForZoom(labelView.zoom),
           },
@@ -244,14 +245,7 @@ function MapSection({
       : []
     labelsRef.current = placed
     return placed
-  }, [
-    labelRows,
-    isCleaned,
-    fanBundleRef,
-    labelView?.zoom,
-    labelView?.longitude,
-    labelView?.latitude,
-  ])
+  }, [labelRows, fanBundleRef, labelView?.zoom, labelView?.longitude, labelView?.latitude])
   const labelLayer = useMemo(
     () =>
       labels.length > 0
