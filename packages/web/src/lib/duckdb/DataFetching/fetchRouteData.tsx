@@ -191,15 +191,18 @@ export const prepareRouteShapeLanes = async (
   }
 }
 
+// Laying out the lanes of a feed takes some seconds if it is large. All other turns are short.
+const layOuts = new WeakMap<object, Promise<boolean>>()
+
 /**
  * The routes whose separated lines are finished, or null if the lanes of the feed are not laid out yet.
- * Also null while another map works on them: this does not wait, so that a map can have its plain lines.
+ * This does not wait while another map lays them out, so that a map can have its plain lines.
  */
 export const finishedRouteLanes = async (
   conn: any,
   routeIds: string[],
 ): Promise<Set<string> | null> => {
-  if (turns.has(conn)) return null
+  if (layOuts.has(conn)) return null
   return inTurn(conn, async () => {
     const finished = await bandedRouteIds(conn)
     if (routeIds.every((id) => finished.has(id))) return finished
@@ -208,17 +211,23 @@ export const finishedRouteLanes = async (
 }
 
 /** Lays out the lanes of all routes if that is not done yet. Returns null if it is not possible. */
-export const layOutRouteLanes = (
+export const layOutRouteLanes = async (
   conn: any,
   routeIds: string[],
   onStep?: (done: number, total: number) => void,
-): Promise<Set<string> | null> =>
-  inTurn(conn, async () => {
-    const finished = await bandedRouteIds(conn)
-    if (routeIds.every((id) => finished.has(id))) return finished
-    if (await routeShapeLanesReady(conn)) return finished
-    return (await prepareRouteShapeLanes(conn, onStep)) ? new Set<string>() : null
-  })
+): Promise<Set<string> | null> => {
+  const finished = await finishedRouteLanes(conn, routeIds)
+  if (finished) return finished
+  // Maps that ask at the same time share one layout.
+  let layOut = layOuts.get(conn)
+  if (!layOut) {
+    layOut = inTurn(conn, () => prepareRouteShapeLanes(conn, onStep)).finally(() =>
+      layOuts.delete(conn),
+    )
+    layOuts.set(conn, layOut)
+  }
+  return (await layOut) ? new Set<string>() : null
+}
 
 export const finishRouteShapeBands = (conn: any, routeIds: string[]): Promise<void> =>
   inTurn(conn, async () => {
@@ -1128,7 +1137,13 @@ export const fetchRouteShapePaths = async (
     const done = new Set(separated.map((record) => String(record.route_id)))
     const others = routeIds.filter((id) => !done.has(String(id)))
     if (others.length === 0) return separated
-    return [...separated, ...(await read(rawSql(routeIdListSql(others)), false))]
+    try {
+      return [...separated, ...(await read(rawSql(routeIdListSql(others)), false))]
+    } catch (error) {
+      if (separated.length === 0) throw error
+      logger.warn("Some routes have no line on the map:", error)
+      return separated
+    }
   }
   return read(rawSql(routeIdListSql(routeIds)), false)
 }
