@@ -17,6 +17,7 @@ import { useRouteLineOptions } from "./routeLineOptions"
 
 const RAW_WIDTH_PX = 3
 const NONE: any[] = []
+const ALL_LINES = ["fetchRouteShapes", "all-lines"]
 
 // How much of a line's color is left; the rest is the color of the map.
 const STRENGTH = 0.4
@@ -42,8 +43,17 @@ export function useOtherRoutes({
   const edits = useSyncExternalStore(subscribeEditsChanged, editsVersion)
   const { data } = useQuery({
     // Saving a route also refreshes everything under "fetchRouteShapes", once its tables are ready.
-    queryKey: ["fetchRouteShapes", "all-lines", separate, edits],
-    queryFn: ({ signal }) => fetchRouteLines(conn, separate, signal),
+    queryKey: [...ALL_LINES, separate, edits],
+    queryFn: async ({ signal, client }) => {
+      const lines = await fetchRouteLines(conn, separate, signal)
+      // No map reads the lines from before an edit again, and there are many in a large feed.
+      client.removeQueries({
+        queryKey: ALL_LINES,
+        type: "inactive",
+        predicate: ({ queryKey }) => queryKey.at(-1) !== edits,
+      })
+      return lines
+    },
     // The map comes first: its own queries would wait for this one.
     enabled: !!conn && !!hasShapes && !!routeIds && !!viewState,
     placeholderData: keepPreviousData,

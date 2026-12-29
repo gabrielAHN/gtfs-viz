@@ -83,11 +83,18 @@ const loadSpatial = async (conn: any): Promise<void> => {
 }
 
 // Several maps fill the tables of the separated route lines. They take turns: two at once would insert
-// the same lines twice, or empty a table that the other one is reading.
-let lastTurn: Promise<unknown> = Promise.resolve()
-const inTurn = <T,>(work: () => Promise<T>): Promise<T> => {
-  const turn = lastTurn.then(work)
-  lastTurn = turn.catch(() => {})
+// the same lines twice, or empty a table that the other one is reading. Each connection has its own
+// turns, because a query never ends if its worker dies, and the next connection must not wait for it.
+const turns = new WeakMap<object, Promise<void>>()
+const inTurn = <T,>(conn: any, work: () => Promise<T>): Promise<T> => {
+  const turn = (turns.get(conn) ?? Promise.resolve()).then(work).finally(() => {
+    if (turns.get(conn) === done) turns.delete(conn)
+  })
+  const done = turn.then(
+    () => {},
+    () => {},
+  )
+  turns.set(conn, done)
   return turn
 }
 
@@ -184,13 +191,21 @@ export const prepareRouteShapeLanes = async (
   }
 }
 
-/** The routes whose separated lines are finished, or null if the lanes of the feed are not laid out. */
-export const finishedRouteLanes = (conn: any, routeIds: string[]): Promise<Set<string> | null> =>
-  inTurn(async () => {
+/**
+ * The routes whose separated lines are finished, or null if the lanes of the feed are not laid out yet.
+ * Also null while another map works on them: this does not wait, so that a map can have its plain lines.
+ */
+export const finishedRouteLanes = async (
+  conn: any,
+  routeIds: string[],
+): Promise<Set<string> | null> => {
+  if (turns.has(conn)) return null
+  return inTurn(conn, async () => {
     const finished = await bandedRouteIds(conn)
     if (routeIds.every((id) => finished.has(id))) return finished
     return (await routeShapeLanesReady(conn)) ? finished : null
   })
+}
 
 /** Lays out the lanes of all routes if that is not done yet. Returns null if it is not possible. */
 export const layOutRouteLanes = (
@@ -198,7 +213,7 @@ export const layOutRouteLanes = (
   routeIds: string[],
   onStep?: (done: number, total: number) => void,
 ): Promise<Set<string> | null> =>
-  inTurn(async () => {
+  inTurn(conn, async () => {
     const finished = await bandedRouteIds(conn)
     if (routeIds.every((id) => finished.has(id))) return finished
     if (await routeShapeLanesReady(conn)) return finished
@@ -206,7 +221,7 @@ export const layOutRouteLanes = (
   })
 
 export const finishRouteShapeBands = (conn: any, routeIds: string[]): Promise<void> =>
-  inTurn(async () => {
+  inTurn(conn, async () => {
     if (routeIds.length === 0) return
     const rows = await executeQuery(
       conn,
@@ -1003,10 +1018,9 @@ export const fetchRouteShapePaths = async (
   options?: { offset?: boolean },
 ): Promise<ShapePathRecord[]> => {
   if (routeIds.length === 0) return []
-  const idList = routeIdListSql(routeIds)
   const maxPointsPerShape = routeIds.length > 50 ? 400 : routeIds.length > 10 ? 600 : 900
   // Bands made by an older extension have no `bundle` column.
-  const bandedSql = `
+  const bandedSql = (idList: string) => `
     WITH bands AS (
       SELECT * FROM RouteShapeBandsTable
       UNION ALL BY NAME
@@ -1028,7 +1042,7 @@ export const fetchRouteShapePaths = async (
       AND b.shape_pt_lat IS NOT NULL AND b.shape_pt_lon IS NOT NULL
     GROUP BY 1, 2, 3, 4, 5, 6
     ORDER BY 1, 2`
-  const rawSql = `
+  const rawSql = (idList: string) => `
     WITH requested_routes AS (SELECT unnest(${idList}) AS route_id),
     route_shapes AS (
       SELECT DISTINCT tv.route_id, tv.shape_id
@@ -1106,12 +1120,17 @@ export const fetchRouteShapePaths = async (
   }
 
   if (options?.offset) {
+    let separated: ShapePathRecord[] = []
     try {
-      const recs = await read(bandedSql, true)
-      if (recs.length > 0) return recs
+      separated = await read(bandedSql(routeIdListSql(routeIds)), true)
     } catch {}
+    // A route has no lanes if it was new after they were laid out. It has its plain lines then.
+    const done = new Set(separated.map((record) => String(record.route_id)))
+    const others = routeIds.filter((id) => !done.has(String(id)))
+    if (others.length === 0) return separated
+    return [...separated, ...(await read(rawSql(routeIdListSql(others)), false))]
   }
-  return read(rawSql, false)
+  return read(rawSql(routeIdListSql(routeIds)), false)
 }
 
 export const shapeRowsToPaths = (rows: any[]): ShapePathRecord[] => {
@@ -1197,7 +1216,7 @@ export const fetchTripShapeBands = async (
   tripIds: string[],
 ): Promise<Record<string, ShapePathRecord>> => {
   if (!tripIds || tripIds.length === 0) return {}
-  return inTurn(() => layOutTripLanes(conn, tripIds))
+  return inTurn(conn, () => layOutTripLanes(conn, tripIds))
 }
 
 const layOutTripLanes = async (

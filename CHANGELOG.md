@@ -8,17 +8,18 @@ Notable changes to GTFS Viz: the web app, the docs site, `@gtfs-viz/duckdb-clien
 
 ### Added
 
-- Maps about one route, trip or shape have the other routes behind it, faint, with the same parallel lines and names as on the Routes map: the trip maps (also when you reroute a trip and in the trip form), the map of a Validation notice, the map where you draw or edit a route, and the shape comparison on the Export page. Their legend has the switches of the Routes map.
+- Maps about one route, trip or shape have the other routes behind it, faint, with the same parallel lines and names as on the Routes map: the trip maps (also when you reroute a trip and in the trip form), the map of a Validation notice, the map where you draw or edit a route, and the shape comparison on the Export page. They have the switches of the Routes map in their legend, or above the maps on the Export page.
 - **Route Labels** in the legend turns the names on the lines off. It is on by default.
 - On the Routes map, with **Separate Route(s)** on, routes have their name on their line once you zoom in: a tag in the color of the line, turned along it and repeated every few hundred pixels. Where routes share a street, each name is on its own line and the names follow each other along the street. A click on a name selects the route; while a route is selected, only that one has its name. Names that the map cannot draw correctly, such as those in Arabic or Hebrew, are left out.
 - `@gtfs-viz/lib`: `placeRouteLabels` chooses the places for such names, and `routeLabelOffset` moves one from the middle of the street to its route's lane.
 
 ### Changed
 
-- **Separate Route(s)** is on by default. If the parallel lines take a moment, as in a large feed, the map has the plain lines until all of them are ready. The switches count for all maps until you reload the page.
+- **Separate Route(s)** is on by default. If the lanes of the feed are not laid out yet, which takes some seconds in a large one, the map has the plain lines until all of the new ones are ready. The switches count for all maps until you reload the page.
 
 ### Fixed
 
+- With **Separate Route(s)** on, a route that was added after the parallel lines were made is on the Routes map too, with its plain line. It was missing.
 - On the Routes and Trips maps, a line in a shared street keeps its lane up to its first and last point. It slid back to the middle of the street along its last segment.
 
 ## 2026-12-27

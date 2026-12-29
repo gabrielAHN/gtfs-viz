@@ -195,6 +195,46 @@ test("bundles of a current extension reach the route paths", async () => {
   }
 })
 
+test("a route without lanes has its plain line among the separate ones", async () => {
+  const asked = []
+  const line = (route_id, more) => ({
+    route_id,
+    shape_id: route_id,
+    lons: [0, 1],
+    lats: [0, 1],
+    ...more,
+  })
+  const rowsOf = (sql) => {
+    const separate = /RouteShapeBandsTable/.test(sql)
+    asked.push([separate ? "separate" : "plain", [...sql.matchAll(/'(\w+)'/g)].map((m) => m[1])])
+    return separate
+      ? [line("A", { band_count: 2, slots: [0, 0], turn_radii: [9, 9], band_counts: [2, 2] })]
+      : [line("new")]
+  }
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (_url, { body }) => ({
+    ok: true,
+    json: async () => ({ rows: rowsOf(JSON.parse(body).sql) }),
+  })
+  try {
+    const conn = nativeDuckDb.createCliNativeConnection({ sessionId: "s" })
+    const paths = await routeData.fetchRouteShapePaths(conn, ["A", "new"], { offset: true })
+    assert.deepEqual(
+      paths.map((path) => [path.route_id, path.band_count]),
+      [
+        ["A", 2],
+        ["new", null],
+      ],
+    )
+    assert.deepEqual(asked, [
+      ["separate", ["A", "new"]],
+      ["plain", ["new"]],
+    ])
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
 const duckdb = process.env.DUCKDB_BIN || "duckdb"
 const noDuckDb = spawnSync(duckdb, ["-version"]).status === 0 ? false : "needs DUCKDB_BIN"
 test("lanes are read from the tables of any extension version", { skip: noDuckDb }, async () => {
@@ -426,6 +466,28 @@ test("a map knows whether separate lines need the lanes to be laid out first", a
   assert.deepEqual([...(await routeData.finishedRouteLanes(conn, ["1", "2"]))], [])
   await routeData.finishRouteShapeBands(conn, ["1"])
   assert.deepEqual([...(await routeData.finishedRouteLanes(conn, ["1", "2"]))], ["1"])
+})
+
+test("a map does not wait for its plain lines while another one lays out the lanes", async () => {
+  const conn = lineTables(["1"])
+  const order = []
+  const layingOut = routeData.layOutRouteLanes(conn, ["1"]).then(() => order.push("lanes"))
+  assert.equal(await routeData.finishedRouteLanes(conn, ["1"]), null)
+  order.push("plain lines")
+  await layingOut
+  assert.deepEqual(order, ["plain lines", "lanes"])
+  assert.deepEqual([...(await routeData.finishedRouteLanes(conn, ["1"]))], [])
+})
+
+test("a query that never ends does not stop later maps", { timeout: 5000 }, async () => {
+  // A worker that dies does not answer; the app then opens a new connection.
+  const dead = { query: () => new Promise(() => {}) }
+  routeData.finishRouteShapeBands(dead, ["1"])
+  assert.equal(await routeData.finishedRouteLanes(dead, ["1"]), null)
+  const conn = lineTables(["1"])
+  assert.deepEqual([...(await routeData.layOutRouteLanes(conn, ["1"]))], [])
+  await routeData.finishRouteShapeBands(conn, ["1"])
+  assert.deepEqual(conn.tables.bands, ["1"])
 })
 
 test("a map that fails does not stop the maps after it", async () => {

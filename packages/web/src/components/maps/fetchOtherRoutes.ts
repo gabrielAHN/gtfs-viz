@@ -1,3 +1,4 @@
+import { logger } from "@/lib/logger"
 import {
   fetchRouteShapePaths,
   fetchServiceRoutesData,
@@ -36,11 +37,16 @@ export const fetchRouteLines = async (
   for (let i = 0; i < routeIds.length; i += CHUNK_SIZE) {
     signal?.throwIfAborted()
     const chunk = routeIds.slice(i, i + CHUNK_SIZE)
-    if (finished)
-      await finishRouteShapeBands(
-        conn,
-        chunk.filter((id) => !finished.has(id)),
-      )
+    if (finished) {
+      try {
+        await finishRouteShapeBands(
+          conn,
+          chunk.filter((id) => !finished.has(id)),
+        )
+      } catch (error) {
+        logger.warn("Some routes keep their plain lines:", error)
+      }
+    }
     signal?.throwIfAborted()
     records.push(...(await fetchRouteShapePaths(conn, chunk, { offset: finished !== null })))
   }

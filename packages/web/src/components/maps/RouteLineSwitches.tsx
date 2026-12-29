@@ -39,7 +39,18 @@ export default function RouteLineSwitches({ id, className }: { id?: string; clas
           >
             {text}
           </Label>
-          <Switch id={id} checked={checked} disabled={disabled} onCheckedChange={set} />
+          {hint && (
+            <span id={`${id}-hint`} className="sr-only">
+              {hint}
+            </span>
+          )}
+          <Switch
+            id={id}
+            checked={checked}
+            disabled={disabled}
+            onCheckedChange={set}
+            aria-describedby={hint && `${id}-hint`}
+          />
         </div>
       ))}
     </div>

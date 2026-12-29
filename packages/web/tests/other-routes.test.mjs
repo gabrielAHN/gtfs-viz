@@ -53,12 +53,15 @@ const shapeOf = (route_id, separate) => ({
     : {}),
 })
 
-const open = ({ lanes = new Set() } = {}) => {
+const open = ({ lanes = new Set(), finish = () => {} } = {}) => {
   const calls = { finished: [], read: [] }
   const data = {
     fetchServiceRoutesData: async () => FEED,
     layOutRouteLanes: async () => lanes,
-    finishRouteShapeBands: async (_conn, ids) => calls.finished.push(...ids),
+    finishRouteShapeBands: async (_conn, ids) => {
+      finish()
+      calls.finished.push(...ids)
+    },
     fetchRouteShapePaths: async (_conn, ids, { offset }) => {
       calls.read.push({ ids, offset })
       return ids.map((id) => shapeOf(id, offset))
@@ -86,6 +89,7 @@ const open = ({ lanes = new Set() } = {}) => {
   })
   const { fetchRouteLines } = load("../src/components/maps/fetchOtherRoutes.ts", {
     "@/lib/duckdb/DataFetching/fetchRouteData": data,
+    "@/lib/logger": { logger: { warn: () => {} } },
     "@/client/Routes/AllRoutes/RoutesMap/Components/routeLines": routeLines,
     "@/client/Routes/AllRoutes/RoutesMap/Components/FannedPathLayer": layers,
   })
@@ -119,6 +123,17 @@ test("other maps have the plain lines where separate ones are off or not possibl
     assert.deepEqual(idsOf(lines), ["drawn_3", "shape-1", "shape-2"])
     assert.ok(lines.rows.every((row) => !row.fanCodes))
   }
+})
+
+test("other maps keep their lines when some cannot be finished", async () => {
+  const { calls, fetchRouteLines } = open({
+    finish: () => {
+      throw new Error("Out of Memory Error")
+    },
+  })
+  const lines = await fetchRouteLines({}, true)
+  assert.equal(calls.read.length, 1)
+  assert.deepEqual(idsOf(lines), ["drawn_3", "shape-1", "shape-2"])
 })
 
 test("a map that is closed stops reading lines", async () => {
