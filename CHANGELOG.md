@@ -15,10 +15,11 @@ Notable changes to GTFS Viz: the web app, the docs site, `@gtfs-viz/duckdb-clien
 
 ### Changed
 
-- **Separate Route(s)** is on by default. If the lanes of the feed are not laid out yet, which takes some seconds in a large one, the map has the plain lines until all of the new ones are ready. The switches count for all maps until you reload the page.
+- **Separate Route(s)** is on by default. If the lanes of the feed are not laid out yet, which takes some seconds in a large one, the Routes map has the plain lines until all of the new ones are ready. The other maps have no other routes until then. The switches count for all maps until you reload the page.
 
 ### Fixed
 
+- If the parallel lines of some routes could not be made, for example because memory was short, the Routes map tries again after a change of the filter or the switch. They stayed plain until you reloaded the page.
 - With **Separate Route(s)** on, a route that was added after the parallel lines were made is on the Routes map too, with its plain line. It was missing.
 - On the Routes and Trips maps, a line in a shared street keeps its lane up to its first and last point. It slid back to the middle of the street along its last segment.
 

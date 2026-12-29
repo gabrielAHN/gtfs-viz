@@ -208,14 +208,18 @@ function RoutesMapPage() {
         const swap = drawnRoutesRef.current === routeIdsKey
         setShapeProgress({ done: 0, total: chunks.length, phase })
         const produce = async (i: number): Promise<any[]> => {
+          let failed = false
           if (finished) {
             const missing = chunks[i].filter((id) => !finished.has(id) && !attempted.has(id))
             if (missing.length > 0) {
               try {
                 await finishRouteShapeBands(conn, missing)
-              } catch {}
+              } catch {
+                failed = true
+              }
               if (cancelled) return []
-              missing.forEach((id) => attempted.add(id))
+              // After an error, the next change of the filter or the switch tries again.
+              if (!failed) missing.forEach((id) => attempted.add(id))
             }
           }
           const key = `${finished ? "band" : "raw"}|${routeTypeKey}|${chunks[i].join(",")}`
@@ -227,7 +231,7 @@ function RoutesMapPage() {
               recs = []
             }
             if (cancelled) return []
-            if (keep && recs.length > 0) cache.set(key, recs)
+            if (keep && !failed && recs.length > 0) cache.set(key, recs)
           }
           return recs
         }
