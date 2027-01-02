@@ -12,16 +12,14 @@ import MapSection from "./Components/MapSection"
 import { getRouteTypeColor, getRouteTypeLegendItems } from "@/client/Routes/routeTypeColors"
 import { useDuckDB } from "@/context/duckdb.client"
 import { fetchRouteMapBounds, fetchFitZoom } from "@/lib/duckdb/DataFetching/fetchRouteData"
-import { Switch } from "@/components/ui/switch"
-import { Label } from "@/components/ui/label"
+import RouteLineSwitches from "@/components/maps/RouteLineSwitches"
+import { useRouteLineOptions } from "@/components/maps/routeLineOptions"
 
 function RoutesMap({
   routes,
   shapeChunks,
   stopRows,
   routeIds,
-  cleanup,
-  setCleanup,
   ClickInfo,
   setClickInfo,
   externalViewState,
@@ -34,6 +32,7 @@ function RoutesMap({
   const conn = duckDB?.conn
   const hasStopTimes = duckDB?.hasStopTimes ?? false
   const route = ClickInfo
+  const { labels: showLabels } = useRouteLineOptions()
 
   // Fetch bounds from SQL — no large array processing in JS
   const { data: allRoutesFit } = useQuery({
@@ -160,20 +159,10 @@ function RoutesMap({
   return (
     <MapContainer
       instructionText="Click a route to view details"
-      showLegend={legendItems.length > 0 || typeof setCleanup === "function"}
+      showLegend
       legendContent={
         <MapLegend title="Routes" items={legendItems} collapsible={true} defaultExpanded={true}>
-          {typeof setCleanup === "function" && (
-            <div className="mb-1.5 flex items-center justify-between gap-2 border-b pb-1.5">
-              <Label
-                htmlFor="route-cleanup-toggle"
-                className="cursor-pointer text-xs text-muted-foreground"
-              >
-                Separate Route(s)
-              </Label>
-              <Switch id="route-cleanup-toggle" checked={cleanup} onCheckedChange={setCleanup} />
-            </div>
-          )}
+          <RouteLineSwitches id="route" className="mb-1.5 border-b pb-1.5" />
         </MapLegend>
       }
       clickPopup={
@@ -285,6 +274,7 @@ function RoutesMap({
           BoundBox={BoundBox}
           setBoundBox={setBoundBox}
           onInteraction={onInteraction}
+          showLabels={showLabels}
         />
       ) : (
         <div className="flex h-full w-full items-center justify-center">

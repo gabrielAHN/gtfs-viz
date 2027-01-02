@@ -43,10 +43,15 @@ export const readHasEdits = async (conn: any): Promise<boolean> => {
 }
 
 const listeners = new Set<() => void>()
+let changes = 0
+
+/** Goes up with each change of the Edit tables, for the key of data that depends on them. */
+export const editsVersion = (): number => changes
 
 // The Edit tables changed: every writer calls this after its statements (a save, a revert, a delete's
 // cascade), and the header reads the state again.
 export const notifyEditsChanged = (): void => {
+  changes++
   for (const listener of listeners) listener()
 }
 

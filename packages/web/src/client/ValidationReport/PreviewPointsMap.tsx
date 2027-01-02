@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { LineLayer, PathLayer, ScatterplotLayer, TextLayer } from "@deck.gl/layers"
 import MapContainer from "@/components/maps/MapContainer"
+import { OtherRoutesLegend, useOtherRoutes } from "@/components/maps/useOtherRoutes"
 import DeckglMap from "@/components/maps/DeckglMap.lazy"
 import { useThemeContext } from "@/context/theme.client"
 import type { ResolvedPreview } from "@/lib/duckdb/DataFetching/fetchNoticeGeometry"
@@ -64,9 +65,12 @@ export const fitView = (
 
 export default function PreviewPointsMap({
   preview,
+  shapeId,
   heightClassName = "h-72 sm:h-96",
 }: {
   preview: Points
+  /** The shape in the preview, if it has one. */
+  shapeId?: string
   heightClassName?: string
 }) {
   const { theme } = useThemeContext()
@@ -209,6 +213,12 @@ export default function PreviewPointsMap({
       )
     return list
   }, [preview, isDark])
+  const otherRoutes = useOtherRoutes({
+    routeIds: [],
+    shapeIds: shapeId ? [shapeId] : [],
+    viewState,
+  })
+  const mapLayers = useMemo(() => [...otherRoutes.layers, ...layers], [otherRoutes.layers, layers])
 
   const hasShape = preview.shape !== null
   const hasMatches = preview.matches.length > 0
@@ -245,12 +255,16 @@ export default function PreviewPointsMap({
       </div>
       <div className="rounded-md border shadow-sm">
         <div ref={frame} className={`${heightClassName} overflow-hidden`}>
-          <MapContainer instructionText="Drag to move, scroll to zoom">
+          <MapContainer
+            instructionText="Drag to move, scroll to zoom"
+            showLegend={otherRoutes.types.length > 0}
+            legendContent={<OtherRoutesLegend types={otherRoutes.types} />}
+          >
             <div className="h-full w-full">
               <DeckglMap
                 viewState={viewState}
                 setViewState={setViewState}
-                MapLayers={layers}
+                MapLayers={mapLayers}
                 BoundBox={fit.boundBox}
                 BoundPadding={2}
                 MinZoom={Math.max(1, fit.zoom - 4)}

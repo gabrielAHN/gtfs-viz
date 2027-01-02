@@ -4,6 +4,38 @@ Notable changes to GTFS Viz: the web app, the docs site, `@gtfs-viz/duckdb-clien
 
 [GTFS Tools](https://github.com/gabrielAHN/gtfs-tools) has its own changelog.
 
+## 2026-12-28
+
+### Added
+
+- Maps about one route, trip or shape have the other routes behind it, faint, with the same parallel lines and names as on the Routes map: the trip maps (also when you reroute a trip and in the trip form), the map of a Validation notice, the map where you draw or edit a route, and the shape comparison on the Export page. They have the switches of the Routes map in their legend, or above the maps on the Export page.
+- **Route Labels** in the legend turns the names on the lines off. It is on by default.
+- On the Routes map, with **Separate Route(s)** on, routes have their name on their line once you zoom in: a tag in the color of the line, turned along it and repeated every few hundred pixels. Where routes share a street, each name is on its own line and the names follow each other along the street. A click on a name selects the route; while a route is selected, only that one has its name. Names that the map cannot draw correctly, such as those in Arabic or Hebrew, are left out.
+- `@gtfs-viz/lib`: `placeRouteLabels` chooses the places for such names, and `routeLabelOffset` moves one from the middle of the street to its route's lane.
+
+### Changed
+
+- **Separate Route(s)** is on by default. If the lanes of the feed are not laid out yet, which takes some seconds in a large one, the Routes map has the plain lines until all of the new ones are ready. The other maps have no other routes until then. The switches count for all maps until you reload the page.
+
+### Fixed
+
+- If the parallel lines of some routes could not be made, for example because memory was short, the Routes map tries again after a change of the filter or the switch. They stayed plain until you reloaded the page.
+- With **Separate Route(s)** on, a route that was added after the parallel lines were made is on the Routes map too, with its plain line. It was missing.
+- On the Routes and Trips maps, a line in a shared street keeps its lane up to its first and last point. It slid back to the middle of the street along its last segment.
+
+## 2026-12-27
+
+### Changed
+
+- On the Routes and Trips maps, routes that share a street are evenly spaced parallel lines, in one order along the whole street, and turn corners together in round turns. Before, each route followed its own version of the street, so lines drifted apart, ran into each other and swapped sides in the middle of a block. Both directions of a wide avenue are one bundle. This needs GTFS DuckDB 1.3.0; with an older one the lines keep their old places.
+- With GTFS DuckDB 1.3.0, the branches of a route have lines of their own while **Separate Route(s)** is on, as does the street of the other direction. Before, a route had one line then, along its longest variant: in Boston's feed, for example, the Red Line did not go to Ashmont, and Newburyport, Foxboro, Stoughton and New Bedford had no line.
+- Where two routes have to cross, one line goes visibly over the other on the Routes map: each line is drawn with its own outline, instead of all outlines under all lines. In very large feeds, bus and ferry lines have no outline.
+- `@gtfs-viz/lib`: a fan code is four floats per vertex (`FAN_CODE_SIZE`) instead of one, `encodeFanCode` returns them as an array, and `writeFanCode` writes them into one of yours. `FAN_CODE_RAW` is such an array too. The second argument of `encodeFanCode` is now how many meters a lane may be from the middle of the street, not a turn radius that merges lanes below 20. Records can carry `bundles`.
+
+### Fixed
+
+- Also with an older GTFS DuckDB, routes that share a street draw as smooth lines at every zoom level. At medium zooms their lanes jumped sideways every few dozen meters, wherever the number of routes on the street changed. The lines also have far fewer points, so the map has less to draw.
+
 ## 2026-12-22
 
 ### Changed

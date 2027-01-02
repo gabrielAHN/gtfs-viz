@@ -1,7 +1,6 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from "react"
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import { useRouter } from "@tanstack/react-router"
-import { PathLayer } from "@deck.gl/layers"
 import { useDuckDB } from "@/context/duckdb.client"
 import { logger } from "@/lib/logger"
 import { Button } from "@/components/ui/button"
@@ -18,6 +17,9 @@ import { mutationExportFn } from "@/lib/duckdb/DataEditing/editingFn"
 import { refreshRoutesTables } from "@/lib/extensions"
 import { parseRouteLineValue } from "@/components/forms/RouteLineInput/routeLine"
 import MapContainer from "@/components/maps/MapContainer"
+import { outlinedLine } from "@/components/maps/outlinedLine"
+import RouteLineSwitches from "@/components/maps/RouteLineSwitches"
+import { useOtherRoutes } from "@/components/maps/useOtherRoutes"
 import DeckglMap from "@/components/maps/DeckglMap.lazy"
 import { fitBoundsToPoints, DEFAULT_BOUNDS } from "@/functions/mapComponent/fitBounds"
 
@@ -26,11 +28,13 @@ import EditeTables from "./TableComponent"
 const DEFAULT_VIEW = { longitude: 0, latitude: 0, zoom: 2, pitch: 0, bearing: 0 }
 
 function ShapeMiniMap({
+  routeId,
   points,
   color,
   label,
   conn,
 }: {
+  routeId: string
   points: { lat: number; lon: number }[]
   color: number[]
   label: string
@@ -51,20 +55,18 @@ function ShapeMiniMap({
 
   const layers = useMemo(() => {
     if (points.length < 2) return []
-    return [
-      new PathLayer({
-        id: `shape-compare-${label}`,
-        data: [{ path: points.map((p) => [p.lon, p.lat]) }],
-        getPath: (d: any) => d.path,
-        getColor: color,
-        getWidth: 4,
-        widthUnits: "pixels" as const,
-        capRounded: true,
-        jointRounded: true,
-        pickable: false,
-      }),
-    ]
+    return outlinedLine({
+      id: `shape-compare-${label}`,
+      path: points.map((p) => [p.lon, p.lat]),
+      color,
+      width: 4,
+    })
   }, [points, color, label])
+  const otherRoutes = useOtherRoutes({
+    routeIds: [routeId],
+    viewState: points.length > 0 ? viewState : undefined,
+  })
+  const mapLayers = useMemo(() => [...otherRoutes.layers, ...layers], [otherRoutes.layers, layers])
 
   const [boundBox, setBoundBox] = useState<any>(DEFAULT_BOUNDS)
 
@@ -101,7 +103,7 @@ function ShapeMiniMap({
             MinZoom={2}
             dragRotate={false}
             maxPitch={0}
-            MapLayers={layers}
+            MapLayers={mapLayers}
             BoundBox={boundBox}
             viewState={viewState}
             setViewState={setViewState}
@@ -292,14 +294,24 @@ const RoutesTable = ({ FileTypes, setFileTypes }: any) => {
     return (
       <TableRow className="bg-muted/30 border-l-4 border-l-blue-500">
         <TableCell colSpan={columns.length} className="p-3">
+          {duckDB?.hasShapes && (
+            <RouteLineSwitches className="mb-3 flex flex-wrap gap-x-6 gap-y-1.5 space-y-0" />
+          )}
           <div className="grid grid-cols-2 gap-4">
             <ShapeMiniMap
+              routeId={routeId}
               points={originalPoints}
               color={[100, 140, 200, 255]}
               label="Original"
               conn={conn}
             />
-            <ShapeMiniMap points={editedPoints} color={routeColor} label="Edited" conn={conn} />
+            <ShapeMiniMap
+              routeId={routeId}
+              points={editedPoints}
+              color={routeColor}
+              label="Edited"
+              conn={conn}
+            />
           </div>
         </TableCell>
       </TableRow>

@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useFormContext } from "react-hook-form"
 import { BiHide, BiMap, BiReset, BiTrash, BiUndo } from "react-icons/bi"
-import { PathLayer, ScatterplotLayer } from "@deck.gl/layers"
+import { ScatterplotLayer } from "@deck.gl/layers"
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form"
 import { Button } from "@/components/ui/button"
 import MapContainer from "@/components/maps/MapContainer"
+import { outlinedLine } from "@/components/maps/outlinedLine"
+import { OtherRoutesLegend, useOtherRoutes } from "@/components/maps/useOtherRoutes"
 import DeckglMap from "@/components/maps/DeckglMap.lazy"
 import { fitBoundsToPoints, DEFAULT_BOUNDS } from "@/functions/mapComponent/fitBounds"
 import { parseRouteLineValue, serializeRouteLineValue } from "./routeLine"
@@ -286,21 +288,11 @@ function RouteLineInput({
         .filter(([lon, lat]) => Number.isFinite(lon) && Number.isFinite(lat))
       if (pathCoords.length > 1)
         nextLayers.push(
-          new PathLayer({
+          ...outlinedLine({
             id: "route-line-drawn-path",
-            data: [{ path: pathCoords }],
-            getPath: (row: any) => row.path,
-            getColor: [lineColor[0] || 79, lineColor[1] || 70, lineColor[2] || 229, 255] as [
-              number,
-              number,
-              number,
-              number,
-            ],
-            getWidth: 5,
-            widthUnits: "pixels" as const,
-            capRounded: true,
-            jointRounded: true,
-            pickable: false,
+            path: pathCoords,
+            color: lineColor,
+            width: 5,
           }),
         )
     }
@@ -350,6 +342,12 @@ function RouteLineInput({
     selectedPointIndex,
     theme,
   ])
+  const otherRoutes = useOtherRoutes({
+    // For a new route, this is still the route that was selected before.
+    routeIds: isEditMode && parts.route?.route_id ? [String(parts.route.route_id)] : [],
+    viewState: isMapVisible ? viewState : undefined,
+  })
+  const mapLayers = useMemo(() => [...otherRoutes.layers, ...layers], [otherRoutes.layers, layers])
 
   return (
     <FormField
@@ -449,12 +447,16 @@ function RouteLineInput({
               {isMapVisible && (
                 <div className="mt-3 h-72 w-full overflow-hidden rounded-md">
                   {viewState ? (
-                    <MapContainer instructionText="">
+                    <MapContainer
+                      instructionText=""
+                      showLegend={otherRoutes.types.length > 0}
+                      legendContent={<OtherRoutesLegend types={otherRoutes.types} />}
+                    >
                       <DeckglMap
                         MinZoom={3}
                         dragRotate={false}
                         maxPitch={0}
-                        MapLayers={layers}
+                        MapLayers={mapLayers}
                         BoundBox={boundBox}
                         viewState={viewState}
                         setViewState={setViewState}

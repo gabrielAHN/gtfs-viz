@@ -212,6 +212,7 @@ export function TripForm({
               <PointsMapEditor
                 points={shapePoints}
                 onUpdatePoints={setShapePoints}
+                routeId={routeId}
                 contextStops={routeStops}
                 originalPoints={isEdit && existingShapePoints ? existingShapePoints : undefined}
               />

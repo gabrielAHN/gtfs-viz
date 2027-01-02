@@ -4,6 +4,7 @@ import {
   buildRouteShapePaths,
   isRouteShapePath,
   largestBundleIn,
+  recordIsCleaned,
   type RouteShapePath,
   type RouteShapeRecord,
 } from "./route-shape-paths.js"
@@ -37,7 +38,7 @@ export const routeShapeLayerState = (
   const cleaned =
     options.cleaned ??
     data.some((row) =>
-      isRouteShapePath(row) ? row.fanCodes != null : (row as RouteShapeRecord).slots != null,
+      isRouteShapePath(row) ? row.fanCodes != null : recordIsCleaned(row as RouteShapeRecord),
     )
   const largest = options.largestBundle ?? (cleaned ? largestBundleIn(data) : 0)
   return {

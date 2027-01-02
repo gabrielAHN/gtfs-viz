@@ -1,12 +1,15 @@
 export {
   FAN_CODE_MAX_ROUTES,
   FAN_CODE_RAW,
+  FAN_CODE_ROOM,
+  FAN_CODE_SIZE,
   encodeFanCode,
   fanBundleRefFor,
   fanMaxPxForZoom,
   laneGapPxForRouteType,
   laneWidthPxForRouteType,
   routeModeRank,
+  writeFanCode,
 } from "./fan-code.js"
 
 export {
@@ -39,3 +42,12 @@ export {
   type RouteShapeLayerProps,
   type RouteShapeLayerState,
 } from "./route-shape-layer.js"
+
+export {
+  placeRouteLabels,
+  routeLabelOffset,
+  type LabelRow,
+  type LaneView,
+  type PlaceRouteLabelsOptions,
+  type RouteLabel,
+} from "./route-labels.js"
